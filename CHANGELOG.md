@@ -59,8 +59,9 @@ Replay behavior changes: release this as 0.6.0 at least.
   find the same element on both trees. An assertion must hold on both and read
   the same elements: the first match for `textEquals`, `numberEquals` and
   `stateIs`, every element read otherwise; `absent` and `countAtLeast` only have
-  to hold. Nothing the pruned tree alone refused is accepted, and the tree sent
-  to the model does not change. Third-party drivers are resolved as in 0.5.0.
+  to hold. Nothing the pruned tree alone refused is accepted, and this check
+  does not change the tree sent to the model. Third-party drivers are resolved
+  as in 0.5.0.
 
 The visibility change was measured on every page of `fixtures/` and
 `examples/`, the previous and the new observation side by side on the same
