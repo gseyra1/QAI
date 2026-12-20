@@ -30,6 +30,15 @@ Replay behavior changes: release this as 0.6.0 at least.
   although it lies inside the application is read as clipped. The source does
   not say whether a view clips, so this is the only evidence; it is not yet
   validated on a device.
+- A refusal caused by the full tree alone gets one fixed message, which quotes
+  nothing from that tree: replay would read another element, so name it by a
+  stable part of its name or within a named container rather than with `nth`.
+- With the built-in drivers, "already true before the gesture" also counts a
+  check true on the full tree, and the self-comparison warning is computed on
+  both trees.
+- The built-in drivers are read once per look, the pruned tree being derived
+  from the full one. With them, a verification-only step no longer reads the
+  screen before it.
 
 ### Fixed
 
@@ -43,9 +52,19 @@ Replay behavior changes: release this as 0.6.0 at least.
   block is above it, a fixed element with no transformed ancestor in between,
   a modal dialog or an open popover.
 - The content of a closed `<details>` was shown to the model as visible.
+- **With the built-in drivers, captures and assertions are verified on the tree
+  replay reads, too.** They were judged on the pruned tree the model is shown
+  only, so a target with no name, unique while resolving, was ambiguous on replay
+  next to an unnamed icon: green, then red, on identical data. A capture must now
+  find the same element on both trees. An assertion must hold on both and read
+  the same elements: the first match for `textEquals`, `numberEquals` and
+  `stateIs`, every element read otherwise; `absent` and `countAtLeast` only have
+  to hold. Nothing the pruned tree alone refused is accepted, and the tree sent
+  to the model does not change. Third-party drivers are resolved as in 0.5.0.
 
-Measured on every page of `fixtures/` and `examples/`, the previous and the new
-observation side by side on the same screen: the three shop scenarios against
+The visibility change was measured on every page of `fixtures/` and
+`examples/`, the previous and the new observation side by side on the same
+screen: the three shop scenarios against
 the healthy demo and each of its four regressions, the library scenario, the
 driver test page — 54 distinct screens — and the six iOS sources in each mode.
 No rendered tree, no `visible` flag, no replay verdict and none of the 1,043
