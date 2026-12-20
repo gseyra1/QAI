@@ -90,10 +90,14 @@ on replay, on identical data.
 
 With the built-in drivers (web and iOS), each look reads the full tree once and
 derives the pruned tree from it by the drivers' own rules (`src/driver/prune.ts`).
-Tests check that the derived tree, and the text the model receives, are exactly
-what `observe({ interactiveOnly: true })` returns, on every demo page and every
-iOS source fixture. An element carries the same id in both trees, and every
-capture and assertion is verified on both:
+It takes each element's `visible` flag from the full tree and never reads the
+screen again, so both trees follow the same
+[visibility](driver.md#what-visible-means). Tests check that the derived tree,
+and the text the model receives, are exactly what
+`observe({ interactiveOnly: true })` returns, on every demo page, every iOS
+source fixture, and a page and a source that exercise each visibility rule. An
+element carries the same id in both trees, and every capture and assertion is
+verified on both:
 
 - A capture is judged on the model's tree first, as before, then must find the
   same element on the full tree.

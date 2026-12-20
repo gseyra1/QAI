@@ -324,6 +324,90 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
   });
 
   /**
+   * Chaque règle de visibilité de l'observation 5. L'élagage ne relit pas la
+   * page : il prend le drapeau `visible` de l'arbre complet, et doit rendre ce
+   * que le collecteur élague sous les mêmes règles, y compris quand un emballage
+   * sans boîte n'est visible que par son contenu.
+   */
+  const VISIBILITY = `<!doctype html><html lang="en"><body>
+    <h2>Visibility</h2>
+    <div data-testid="contents" style="display:contents"><h1>Inside contents</h1><p>Second line</p></div>
+    <div data-testid="contents-alone" style="display:contents"><p>Alone in contents</p></div>
+    <button data-testid="contents-button" style="display:contents">Contents button</button>
+    <div data-testid="floats"><div style="float:left">Float A</div><div style="float:left">Float B</div></div>
+    <div style="clear:both"></div>
+    <div data-testid="accordion" style="height:0;overflow:hidden"><p>Collapsed text</p><button>Collapsed button</button></div>
+    <div data-testid="clip-x" style="height:0;overflow-x:clip"><p>Overflows downward</p></div>
+    <div data-testid="contained" style="height:0;contain:paint"><p>Contained text</p></div>
+    <div data-testid="transparent" style="opacity:0"><p>Transparent text</p><button>Transparent button</button></div>
+    <div data-testid="skipped" style="content-visibility:hidden"><p>Skipped content</p></div>
+    <details data-testid="closed"><summary>Closed summary</summary><p>Closed content</p><button>Closed button</button></details>
+    <details open data-testid="open"><summary>Open summary</summary><p>Open content</p></details>
+    <div data-testid="vis-hidden" style="visibility:hidden"><p>Hidden text</p><p style="visibility:visible">Visible again</p></div>
+    <div data-testid="clipper" style="height:0;overflow:hidden">
+      <div data-testid="between"><span style="position:absolute;top:500px;left:10px">Escaped absolute</span></div>
+      <p>Clipped sibling</p>
+      <span style="position:fixed;top:520px;left:10px">Escaped fixed</span>
+      <div popover="manual" id="pop" data-testid="pop"><button>Popover button</button></div>
+    </div>
+    <div data-testid="positioned" style="position:relative;height:0;overflow:hidden"><span style="position:absolute;top:0">Contained absolute</span></div>
+    <div data-testid="transformed" style="transform:translateX(0);height:0;overflow:hidden"><span style="position:fixed;top:540px">Contained fixed</span></div>
+    <div data-testid="dialog-host" style="opacity:0"><div><dialog id="dlg"><button>Dialog button</button></dialog></div><p>Behind the dialog</p></div>
+    <script>document.getElementById('pop').showPopover(); document.getElementById('dlg').showModal();</script>
+  </body></html>`;
+
+  it('rend exactement ce qu\'élague le pilote, sur chaque règle de visibilité', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(VISIBILITY);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const driver = new PlaywrightWebDriver(() => chromium.launch());
+    try {
+      await driver.launch({ entry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
+      const pair = await readBoth(driver);
+      const full = (await driver.observe()).root;
+      // Chaque règle a bien jugé : sinon la comparaison ne prouverait rien.
+      const nodes = everyNode(full);
+      const byTestId = new Map(nodes.flatMap((each) => (each.testId === undefined ? [] : [[each.testId, each] as const])));
+      const names = new Set(nodes.map((each) => each.name));
+      // Sans boîte, ou de taille nulle, et visibles par leur contenu.
+      for (const testId of ['contents', 'contents-alone', 'contents-button', 'floats', 'clip-x', 'clipper', 'between']) {
+        const found = byTestId.get(testId);
+        assert.ok(found !== undefined && found.state.visible, testId);
+        assert.ok(found.rect.width === 0 || found.rect.height === 0, testId);
+      }
+      // Échappés du rognage ou de l'opacité, et ce qui reste montré.
+      for (const name of [
+        'Inside contents', 'Alone in contents', 'Float A', 'Overflows downward', 'Closed summary', 'Open content',
+        'Visible again', 'Escaped absolute', 'Escaped fixed', 'Popover button', 'Dialog button',
+      ]) {
+        assert.ok(names.has(name), name);
+      }
+      // Cachés par un ancêtre : hors des deux arbres, avec l'ancêtre qui ne montre rien.
+      for (const name of [
+        'Collapsed text', 'Collapsed button', 'Contained text', 'Transparent text', 'Transparent button',
+        'Skipped content', 'Closed content', 'Closed button', 'Hidden text', 'Clipped sibling',
+        'Contained absolute', 'Contained fixed', 'Behind the dialog',
+      ]) {
+        assert.equal(names.has(name), false, name);
+      }
+      for (const testId of ['accordion', 'contained', 'transparent', 'skipped', 'positioned', 'transformed']) {
+        assert.equal(byTestId.has(testId), false, testId);
+      }
+      // L'élagage efface un emballage sans boîte à enfant unique, et lui prend son identifiant.
+      const shown = renderTree(pair.pruned);
+      assert.match(shown, /text "Alone in contents" #contents-alone/);
+      assert.match(shown, /text "Escaped absolute" #between/);
+      assert.match(shown, /group #clipper/);
+      assertSame([pair], 'visibility');
+    } finally {
+      await driver.dispose();
+    }
+  });
+
+  /**
    * La racine est gardée telle quelle : sans nom et à enfant unique, comme une page
    * d'application montée dans un seul conteneur, ou sans aucun enfant qui reste.
    */
@@ -400,7 +484,65 @@ const IOS_BARE_ROOT = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosEle
   iosElement('Window', '', iosElement('StaticText', 'label="Alone"') + iosElement('Button', 'label="Go"')),
 )}</AppiumAUT>`;
 
+/**
+ * Les règles de visibilité de l'observation 5 sur iOS : une boîte vide rendue
+ * par ses descendants, et le rognage déduit sous elle seulement, quand XCUITest
+ * dit hors de l'écran un élément dont la boîte est dans l'application.
+ */
+const iosAt = (type: string, attributes: string, box: string, children = ''): string =>
+  `<XCUIElementType${type} type="XCUIElementType${type}" ${attributes} enabled="true" ${box}>${children}</XCUIElementType${type}>`;
+const at = (y: number, height: number, visible?: boolean): string =>
+  `${visible === undefined ? '' : `visible="${visible}" `}x="0" y="${y}" width="${height === 0 ? 0 : 390}" height="${height}"`;
+const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt(
+  'Application',
+  'name="Visibility" label="Visibility" bundleId="com.example.visibility"',
+  at(0, 844, true),
+  iosAt(
+    'Window',
+    '',
+    at(0, 844, true),
+    [
+      // Rendue par ses descendants.
+      iosAt('Other', 'label=""', at(100, 0, true), iosAt('StaticText', 'label="Through an empty frame"', at(100, 20, true)) + iosAt('Button', 'label="Inside an empty frame"', at(120, 40, true))),
+      // …et effacée par l'élagage devant son unique enfant.
+      iosAt('Other', 'label=""', at(160, 0, true), iosAt('StaticText', 'label="Inherits from an empty frame"', at(160, 20, true))),
+      // Repliée : tout est rogné, elle ne rend rien.
+      iosAt('Other', 'label=""', at(200, 0, true), iosAt('StaticText', 'label="Clipped row"', at(200, 44, false)) + iosAt('Button', 'label="Clipped button"', at(250, 44, false))),
+      // Rognée en partie : rendue par ce qui reste.
+      iosAt('Other', 'label=""', at(300, 0, true), iosAt('StaticText', 'label="Half clipped"', at(300, 44, false)) + iosAt('StaticText', 'label="Half shown"', at(300, 20, true))),
+      // Sous le pli, ou sans l'attribut : rien n'est déduit.
+      iosAt('Other', 'label=""', at(400, 0, true), iosAt('StaticText', 'label="Below the fold"', at(2000, 44, false))),
+      iosAt('Other', 'label=""', at(420, 0, true), iosAt('StaticText', 'label="No visible attribute"', at(420, 20))),
+      // Hors d'une boîte vide : une ligne sortie d'une liste intérieure reste rendue.
+      iosAt('Table', 'label=""', at(450, 100, true), iosAt('Cell', 'label="Scrolled out of its list"', at(600, 44, false))),
+      // Sous une boîte vide, même à travers une boîte pleine.
+      iosAt('Other', 'label=""', at(700, 0, true), iosAt('Other', 'label=""', at(700, 100, true), iosAt('StaticText', 'label="Nested clipped"', at(700, 44, false)))),
+    ].join(''),
+  ),
+)}</AppiumAUT>`;
+
 describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
+  it('rend exactement ce qu\'élague readScreen, sur chaque règle de visibilité', () => {
+    const full = readScreen(IOS_VISIBILITY, { mode: 'observe' }).root;
+    const pruned = readScreen(IOS_VISIBILITY, { mode: 'observe', interactiveOnly: true }).root;
+    // Chaque règle a bien jugé : sinon la comparaison ne prouverait rien.
+    const nodes = everyNode(full);
+    const names = new Set(nodes.map((each) => each.name));
+    for (const name of ['Through an empty frame', 'Inside an empty frame', 'Inherits from an empty frame', 'Half shown', 'Below the fold', 'No visible attribute', 'Scrolled out of its list']) {
+      assert.ok(names.has(name), name);
+    }
+    for (const name of ['Clipped row', 'Clipped button', 'Half clipped', 'Nested clipped']) {
+      assert.equal(names.has(name), false, name);
+    }
+    const empty = nodes.filter((each) => each.rect.height === 0);
+    assert.ok(empty.length >= 5 && empty.every((each) => each.state.visible), 'empty frames rendered by their descendants');
+    const parentOf = (root: UINode, name: string): UINode | undefined =>
+      everyNode(root).find((each) => each.children.some((child) => child.name === name));
+    assert.equal(parentOf(full, 'Inherits from an empty frame')?.rect.height, 0);
+    assert.equal(parentOf(pruned, 'Inherits from an empty frame')?.rect.height, 844);
+    assertSame([{ derived: pruneInteractive(full), pruned }], 'visibility');
+  });
+
   it('rend exactement ce qu\'élague readScreen, sur une racine sans nom à enfant unique', () => {
     const full = readScreen(IOS_BARE_ROOT, { mode: 'observe' }).root;
     const pruned = readScreen(IOS_BARE_ROOT, { mode: 'observe', interactiveOnly: true }).root;
@@ -456,7 +598,7 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
 
     it('rend exactement ce qu\'il élague lui-même, sur chaque source d\'exemple', async () => {
       const sources = (await readdir(FIXTURES)).filter((name) => name.endsWith('.xml')).sort().map((file) => [file, fixture(file)]);
-      for (const [file, source] of [...sources, ['matrix', IOS_MATRIX], ['bare root', IOS_BARE_ROOT]] as const) {
+      for (const [file, source] of [...sources, ['matrix', IOS_MATRIX], ['bare root', IOS_BARE_ROOT], ['visibility', IOS_VISIBILITY]] as const) {
         fake.source = source;
         const full = (await driver.observe()).root;
         const pruned = (await driver.observe({ interactiveOnly: true })).root;
