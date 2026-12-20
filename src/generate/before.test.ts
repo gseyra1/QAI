@@ -583,6 +583,8 @@ describe('capture nommée par l\'attente, figée en littéral', () => {
     assert.deepEqual(result.steps[1]?.rejections, []);
     assert.deepEqual(result.steps[1]?.warnings, [
       `assertion "${LOAN_KEY}" compares the literal "EMP-4418", only part of today's value of {{reference}} ("Référence EMP-4418"): replay keeps comparing against today's value — capture exactly that part at the step that reads it, then use {{reference}}`,
+      // Une vérification déjà signalée en 0.5.0, qui n'emploie pas {{reference}}, lue à l'étape s1.
+      `assertion "${LOAN_KEY}" names {{reference}} but its check does not use it: it compares "EMP-4418"; check capture reference (read "Référence EMP-4418" at step s1)`,
     ]);
     assert.equal(
       (result.resolution.steps['s2']?.assertions?.[LOAN_KEY] as { value?: unknown }).value,
@@ -1696,6 +1698,8 @@ steps:
         captures: { reference: { from: { role: 'text', nth: 0 }, extract: 'text' } },
         assertions: { [key]: { check: 'visible', target: { role: 'text', name: { contains: 'CMD-1042' } } } },
       },
+      // Située par sa seule position : la question qui suit, confirmée (voir captures.test.ts).
+      { captures: { reference: { from: { role: 'text', nth: 0 }, extract: 'text' } } },
     ]);
     const result = await generateResolution({ scenario, driver: new StagedDriver(screen), provider });
     assert.ok(result.steps[0]?.warnings.some((w) => w.includes('cannot fail')), JSON.stringify(result.steps));
@@ -1708,6 +1712,8 @@ steps:
         captures: { reference: { from: { role: 'text', nth: 0 }, extract: 'text' } },
         assertions: { [key]: { check: 'textEquals', target: { nth: 0, role: 'text' }, value: 'CMD-1042' } },
       },
+      // Située par sa seule position : la question qui suit, confirmée (voir captures.test.ts).
+      { captures: { reference: { from: { role: 'text', nth: 0 }, extract: 'text' } } },
     ]);
     const result = await generateResolution({ scenario, driver: new StagedDriver(screen), provider });
     assert.ok(result.steps[0]?.warnings.some((w) => w.includes('cannot fail')), JSON.stringify(result.steps));

@@ -608,6 +608,25 @@ export function locatorNames(locator: Record<string, unknown>): string[] {
   return [...(isString(literal) ? [literal] : []), ...(isRecord(within) ? locatorNames(within) : [])];
 }
 
+/** Un `nth` à un niveau du locator, `within` compris. */
+export function hasNth(locator: Locator): boolean {
+  return locator.nth !== undefined || (locator.within !== undefined && hasNth(locator.within));
+}
+
+/**
+ * Une capture située par sa seule position : un `nth` à un niveau de son `from`,
+ * et aucun nom non vide, ni le sien ni celui d'un conteneur (`{ "contains": "" }`
+ * n'en est pas un).
+ *
+ * Mesuré avec DeepSeek (#49) : sur une fiche sans conteneur nommé, le prix finit
+ * en `{ role: text, nth: 0 }`, qui compte depuis le haut de la page et lit le
+ * compteur du panier. Un rôle seul, sans `nth`, n'est pas concerné : il n'est
+ * accepté que s'il ne désigne qu'un élément.
+ */
+export function locatedByPosition(from: Locator): boolean {
+  return hasNth(from) && locatorNames(from as Record<string, unknown>).every((name) => name.trim() === '');
+}
+
 function mapNames(locator: Record<string, unknown>, map: (name: string) => string): Record<string, unknown> {
   const out = { ...locator };
   const name = locator['name'];

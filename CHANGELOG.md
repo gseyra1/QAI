@@ -5,6 +5,36 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 
 ## [Unreleased]
 
+### Added
+
+- **A check that does not use a capture of an earlier step, which its
+  expectation names, is reported**: `{{x}}` in neither its value, nor its
+  target's name, nor any `within` name. The warning names what the check compares
+  (its literal, or "no value, only" the check), the capture, its value and the
+  step that read it. A capture that read the cart badge made "the total equals
+  {{prix}}" false, and the model copied 129 from the screen. Never refused, and
+  never sent to the model: refusing left `textContains "{{prix}}"`, green at every
+  price. A capture read at the same step is never reported. Known limits: a check
+  that does use a short, wrong capture by containment ("0" inside "129,00 €") is
+  not reported, as in 0.5.0; a check that cannot use the capture (a count, "twice
+  {{prix}}") is reported, so `--strict` stops on it.
+- **A capture located by position only is asked about once**: an `nth` at some
+  level of its `from`, and no non-blank name in it or any `within`. The model is
+  shown what it read, where, and its own tree, never the full tree; secrets
+  masked. The answer is adopted only if it passes every check again (on both
+  trees with the built-in drivers), has no `nth`, has a non-blank name, holds in
+  no name a digit, a value read at this step or a part of a known secret, reads
+  another element than the proposed capture, and leaves the step's warnings as
+  they were; only the asked captures are taken from it. Otherwise the capture
+  stays as proposed, with a note that `--strict` ignores: the question never adds
+  a warning, never removes one, never refuses a step. At most two model calls per
+  step, outside the attempts, asked even on the last one, counted by
+  `--max-cost`; with the whole-text question, at most four model calls beyond a
+  step's attempts. Every driver, with no extra screen read. Known limits: a
+  positional capture the model confirms stays; an answer that names another
+  element by data with no digit that the step did not read is adopted, and
+  finds nothing once that data changes.
+
 ### Fixed
 
 - **With the built-in drivers, captures and assertions are verified on the tree
