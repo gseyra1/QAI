@@ -127,7 +127,10 @@ gesture.
 
 The agreement applies to the built-in drivers only. A third-party driver is
 resolved as before: one `interactiveOnly` read per look, and every capture and
-assertion judged on that tree alone, with the same messages and warnings.
+assertion judged on that tree alone, with the same messages and warnings. The
+warning about a capture an expectation names but its check does not use, and the
+question about a capture located by position only (both below), apply to every
+driver.
 
 One limit follows: a bare value whose only identity is its position, after an
 unnamed element of the same role, has no `nth` that reads it on both trees. It
@@ -253,6 +256,37 @@ refused. Equality with every named capture is tried before containment, the
 longest value first: `EMP-4418` is `{{reference}}`, not `{{prefix}}-4418`.
 Values from `{{env.…}}` are masked as `[secret]` in the message.
 
+**A check that does not use a capture of an earlier step, which its expectation
+names, is reported.** The expectation names `{{x}}`, `x` was captured at an
+earlier step, and the check uses `{{x}}` nowhere: not in its value, not in its
+target's name, not in the name of any `within`. The warning names what the check
+compares, the capture, and the value read at the step that read it:
+
+```
+assertion "le total est égal à {{prix}}" names {{prix}} but its check does not use it: it compares 129; check capture prix (read "0" at step s2)
+```
+
+A check without a value says `it compares no value, only visible`. Measured on a
+checkout journey: the price capture read the cart badge, "the total equals
+{{prix}}" was false, and the model copied 129 from the screen. Refusing that
+literal, as an earlier attempt did, left one form that passed: `textContains
+"{{prix}}"`, true on "129,00 €" while the capture reads "0", green at every price.
+The literal goes red at the first price change, and the warning points at the
+capture, the actual fault. So it is a warning, never a refusal, and nothing of it
+reaches the model. A capture read at the same step as the check is never
+reported: the check may use it through its target, by reading the very element it
+was read from, and writing `{{x}}` there would compare the element with itself.
+
+Known limits. A check that does use the capture, by containment, is not judged on
+what the capture read: a short, wrong capture searched with `textContains`,
+`urlContains` or a `contains` name ("0", read from the cart badge, inside
+"129,00 €") passes at resolving and at every price on replay, with no warning, as
+in 0.5.0. Telling such a capture from a correct one (the same "129" inside
+"129,00 €", a day inside a date) is not certain enough to report. A check that
+cannot use the capture is reported all the same: "the cart lists {{quantite}}
+items" as `countAtLeast 3`, or "the total is twice {{prix}}" as a literal, so
+`--strict` stops on them. A capture read at the same step is not checked at all.
+
 **A value inside a sentence is captured between fixed words.** A capture reads
 a whole element, and "Order CMD-1042 is confirmed" is one element. `after` and
 `before` keep what stands between two literals:
@@ -279,6 +313,71 @@ copied wrong gets one correction. Only the bounds of that capture are taken from
 the answer, and they must pass every check again. Anything else in the answer is
 ignored. A failed call, or bounds refused twice, leaves the capture whole, with a
 warning.
+
+**A capture located by position only is asked about once.** Measured with
+DeepSeek: on a product page with no named container, the price ended as
+`{ "role": "text", "nth": 0 }`, which counts from the top of the page and reads the
+cart badge. It is accepted, an element exists, and the error only shows at the
+step that compares, where nothing can fix it. So a capture with an `nth` at some
+level of its `from` and no non-blank name, neither its own nor any `within`'s
+(`{ "contains": "" }` is no name), goes back to the model with what it read,
+where, and the model's own tree:
+
+```
+- capture "prix" is located by position only, and read "0" from text "0" #cart-count, inside link "Panier 0"; it is meant to hold "le prix affiché": …
+```
+
+The question also quotes the capture's description and the asked captures as
+proposed. Nothing of the full tree is sent, and secrets are masked as in every
+request. A capture located by its role alone, with no `nth` (`{ "role": "heading" }`),
+is not asked about: it is only accepted when it is the only element of its role,
+on both trees with the built-in drivers.
+
+It is asked last, after everything 0.5.0 does, the whole-text question included:
+that question goes out exactly as in 0.5.0, on the same captures, and is never
+asked again. A capture that still reads a whole text then is not asked about:
+no answer could be adopted (see the last rule below).
+
+The answer is adopted only if all of these hold, and only the asked captures are
+taken from it:
+
+- it passes every check again, by the same rule as any proposal (on both trees
+  with the built-in drivers), on the same look, with no question raised;
+- it has no `nth` anywhere, and a non-blank name, its own or a container's;
+- no name in it holds a digit, a value read by a capture of this step (ignoring
+  case, before or after the answer), or a part of a known secret (three
+  characters or more, or the `[secret]` mask);
+- it reads another element than the proposed capture: an answer that reads the
+  same element changes nothing today, and a name taken from the data ("Contre"
+  for "Contrevent") would find nothing tomorrow;
+- nothing the whole-text question settled or reported moves: the step gives
+  exactly the warnings it gave before, the answer reads no whole text, and every
+  other capture of the step keeps its form, its value, and whether it reads a
+  whole text. A capture located through the asked one (`"name": { "contains":
+  "{{article}}" }`) would follow it to another element.
+
+An answer that is malformed, leaves out an asked capture, fails a check, or
+breaks the second or third rule is shown the refusal once. One that reads the
+same element counts as a confirmation. One set aside by the last rule, or for a
+question it would raise, is not retried: the model never sees warnings. After a
+failed call, a confirmation, or an answer not adopted, the capture stays as
+proposed, with a note (not a warning: `--strict` does not stop on it) that it is
+located by position only, quoting what it reads once bounded.
+
+So the question never adds a warning, never removes one, and never refuses a
+step. It comes on top of the attempts, even on the last one, costs at most two
+model calls per step, counted against `--max-cost`, and reads nothing more from
+the screen. It applies to every driver, a third-party one included. With the
+whole-text question, a step makes at most four model calls beyond its attempts.
+
+Known limits. A positional capture the model confirms stays as it is, with a
+note: replay reads whatever stands at that position. So does one that still
+reads a whole text after the whole-text question (a title), which is not asked.
+An answer that reads another element and names it by data with no digit and no
+whole value read at this step is adopted: a product title in a container's name,
+or a fragment of a title another capture read ("Fiche Chaise" when "Chaise de
+bureau" was read). It finds nothing once that data changes: red on replay, never
+green.
 
 **An action target whose name holds a number is reported.** "Panier 1" no longer
 exists when the cart changes, and the prompt alone does not stop the copy. "Étape
@@ -333,10 +432,11 @@ QAI older than the file refuses it. `qai check` and `qai run` warn about v1
 files only: a v2 file is a valid v3 and v4 file.
 
 `qai resolve --strict` writes nothing when a warning remains, and exits 1.
-Without it, warnings are printed and the file is written. It turns every signal
+Without it, warnings are printed and the file is written. It turns every warning
 of this page into a stop, including a label that really holds a number, so it
-suits a pipeline that resolves unattended better than a first draft. It is a flag
-only: `strict` in `qai.config.json` speaks of repairs at replay.
+suits a pipeline that resolves unattended better than a first draft. A note (a
+rewrite, a capture located by position only) never stops it. It is a flag only:
+`strict` in `qai.config.json` speaks of repairs at replay.
 
 ## The limits, plainly
 
