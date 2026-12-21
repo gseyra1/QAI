@@ -182,7 +182,12 @@ describe('visibilité observée sur Chromium', () => {
     });
   });
 
-  describe('ce qui échappe au rognage reste visible', () => {
+  /**
+   * Un élément positionné hors du flux, ou dans la top layer : le chemin
+   * jusqu'au rogneur ou à l'ancêtre transparent n'est pas simple, l'élément
+   * garde le jugement de 0.5.0 — visible, ce qu'il est quand il s'échappe.
+   */
+  describe('un élément positionné ou dans la top layer garde le jugement de 0.5.0', () => {
     it('un absolute dont le bloc conteneur est au-dessus du rogneur', () => {
       assert.ok(check(root, 'visible', { role: 'text', name: 'Échappe en absolu' }));
       assert.equal(check(root, 'absent', { role: 'text', name: 'Échappe en absolu' }), false);
