@@ -245,8 +245,8 @@ function intersects(rect: Rect, viewport: Rect): boolean {
 /** Un cadre complet : ses quatre attributs, lisibles. Sans lui, rien n'est déduit. */
 function framed(element: XmlElement): boolean {
   return ['x', 'y', 'width', 'height'].every((name) => {
-    const raw = element.attributes[name];
-    return raw !== undefined && raw.trim() !== '' && Number.isFinite(Number(raw));
+    const raw = element.attributes[name] ?? '';
+    return raw.trim() !== '' && Number.isFinite(Number(raw));
   });
 }
 
@@ -394,11 +394,8 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
     const boxed = isRendered(rect);
     const known = framed(element);
     const visibleAttribute = element.attributes['visible'];
-    const clipped =
-      known &&
-      boxed &&
-      visibleAttribute === 'false' &&
-      (clippedAbove || (underEmpty && isRendered(overlap(rect, shown))));
+    const offScreen = known && boxed && visibleAttribute === 'false';
+    const clipped = offScreen && (clippedAbove || (underEmpty && isRendered(overlap(rect, shown))));
     // `visible` est fixé une fois les enfants lus : une boîte vide est rendue
     // par ses descendants.
     const state = stateOf(element, role, traits, false);
