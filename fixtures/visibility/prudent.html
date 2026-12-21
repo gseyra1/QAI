@@ -1,0 +1,70 @@
+<!doctype html>
+<!--
+  The findings of the first review of the prudent visibility, one block each
+  (rN: the finding's index). As in findings.html, each element carrying a
+  data-testid is a probe: QAI's verdict is either 0.5.0's or what Chromium
+  paints, never one that is both new and wrong; data-expect gives the verdict
+  expected, data-legacy says it must be 0.5.0's. Served over HTTP: declarative
+  shadow roots are only parsed in a document load. Escaping elements sit at
+  distinct places on the right so that no probe covers another.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Prudent</title>
+<style>
+  body { margin: 0; padding: 8px; font: 14px/18px sans-serif; width: 600px; }
+  p, b, span, li, button, a, h2, h3, rt, div[role] { background: #c00; color: #fff; }
+  section { margin: 0 0 12px; }
+  .fade:not(.show) { opacity: 0; }
+  #d-fixed::details-content { position: fixed; top: 300px; left: 900px; }
+  #d-absolute::details-content { position: absolute; top: 330px; left: 900px; }
+  #d-transparent::details-content { opacity: 0; }
+  #d-filtered::details-content { filter: opacity(0); }
+</style></head>
+<body>
+
+<!-- r0: an element whose own opacity is 0 holds its own text. -->
+<section><div data-testid="r0-alert" data-expect="0" class="alert fade" role="alert">Card declined</div></section>
+<section><button data-testid="r0-button" data-expect="0" style="opacity:0">Delete account</button></section>
+<section><a href="#" data-testid="r0-link" data-expect="0" style="opacity:0">Transparent link</a></section>
+<section><h2 data-testid="r0-heading" data-expect="0" style="opacity:0;margin:0">Transparent heading</h2></section>
+<section><p data-testid="r0-status" data-expect="0" role="status" style="opacity:0;height:0;margin:0">Zero height status</p></section>
+<section style="height:20px"><p data-testid="r0-relative" data-expect="0" style="opacity:0;position:relative;margin:0">Relative and transparent</p></section>
+<section><div data-testid="r0-wrapper" data-expect="0" style="display:contents"><span data-testid="r0-span" data-expect="0" style="opacity:0">Transparent in a box-less wrapper</span></div></section>
+<section><div data-testid="r0-hidden-parent" data-expect="0" style="visibility:hidden"><p data-testid="r0-visible-transparent" data-expect="0" style="visibility:visible;opacity:0;margin:0">Visible again but transparent</p></div></section>
+<section><ruby>Kan<rt data-testid="r0-rt" data-expect="0" style="opacity:0">kan</rt></ruby></section>
+
+<!-- r1, r6: a closed shadow root on an element that is not a defined custom element. -->
+<section><div style="height:0;overflow:hidden"><div><template shadowrootmode="closed"><div style="position:fixed;top:40px;left:900px"><slot></slot></div></template><p data-testid="r1-div-fixed" data-expect="1" style="margin:0">Payment accepted</p></div></div></section>
+<section><div style="height:0;overflow:hidden"><div><template shadowrootmode="closed"><div style="position:absolute;top:70px;left:900px"><slot></slot></div></template><p data-testid="r1-div-absolute" data-expect="1" style="margin:0">Absolute through a closed root</p></div></div></section>
+<section><div style="height:0;overflow:hidden"><x-card><template shadowrootmode="closed"><div style="position:fixed;top:100px;left:900px"><slot></slot></div></template><p data-testid="r1-undefined-fixed" data-expect="1" style="margin:0">Undefined custom element</p></x-card></div></section>
+<section><div style="height:0;overflow:hidden"><span><template shadowrootmode="closed"><span style="position:fixed;top:130px;left:900px"><slot></slot></span></template><b data-testid="r1-span-fixed" data-expect="1">Span host</b></span></div></section>
+<section><div style="height:0;overflow:hidden"><div id="imperative"><p data-testid="r1-imperative" data-expect="1" style="margin:0">Saved as draft</p></div></div></section>
+<section><div style="opacity:0"><div id="closed-popover"><p data-testid="r1-popover" data-expect="1" style="margin:0">In a closed popover</p></div></div></section>
+<section><h2 data-testid="r1-heading" data-expect="0" style="height:0;margin:0"><template shadowrootmode="closed"><div style="opacity:0"><slot></slot></div></template><span data-testid="r1-heading-span" data-legacy>Order summary</span></h2></section>
+
+<!-- r2: the parts of a user-agent shadow root an author can style. -->
+<section><div style="height:0;overflow:hidden"><details id="d-fixed" open><summary>Returns</summary><p data-testid="r2-fixed" data-expect="1" style="margin:0">Returns within 30 days</p></details></div></section>
+<section><div style="height:0;overflow:hidden"><details id="d-absolute" open><summary>Exchanges</summary><p data-testid="r2-absolute" data-expect="1" style="margin:0">Exchanges within 60 days</p></details></div></section>
+<section><details id="d-transparent" open><summary>Shipping</summary><span data-testid="r2-transparent" data-expect="0" role="alert" aria-label="Free shipping" style="display:contents"><p data-testid="r2-transparent-text" data-legacy style="margin:0">Free shipping today</p></span></details></section>
+<section><details id="d-filtered" open><summary>Taxes</summary><span data-testid="r2-filtered" data-expect="0" role="alert" aria-label="Taxes included" style="display:contents"><p data-testid="r2-filtered-text" data-legacy style="margin:0">Taxes included</p></span></details></section>
+
+<!-- r3: what the allowlist missed, and content painted where no scroll reaches. -->
+<section><div style="-webkit-mask-box-image: linear-gradient(transparent, transparent) 0 fill"><h3 data-testid="r3-mask-heading" data-expect="0" style="display:contents">Offer expired</h3><div data-testid="r3-mask-floats" data-expect="0" role="alert" aria-label="Promo"><span style="float:left">Promo code</span></div><div style="clear:both"></div></div></section>
+<section><span data-testid="r3-fill" data-expect="0" style="display:contents;-webkit-text-fill-color:transparent">Fill transparent</span></section>
+<section><span data-testid="r3-color" data-expect="0" style="display:contents;color:transparent">Color transparent</span></section>
+<section><div data-testid="r3-indent" data-expect="0" role="heading" style="height:0;text-indent:-9999px">Indented heading</div></section>
+<section><div data-testid="r3-shifted" data-expect="0" style="display:contents"><p data-testid="r3-shifted-text" data-legacy style="position:relative;left:-5000px;margin:0">Shifted far left</p></div></section>
+<section><span data-testid="r3-plain" data-expect="1" style="display:contents;color:#c00">Plain box-less text</span></section>
+
+<!-- r7: opacity and skipped content cross a non-plain element, and hide. -->
+<section><div style="opacity:0"><div style="transform:translateX(0)"><p data-testid="r7-transform" data-expect="0" style="margin:0">Faded through a transform</p></div></div></section>
+<section><div style="opacity:0"><svg width="200" height="20"><text data-testid="r7-svg" data-expect="0" x="0" y="15" fill="#c00">Faded SVG text</text></svg></div></section>
+<section><details><summary>Closed</summary><div style="transform:translateX(0)"><p data-testid="r7-details" data-expect="0">Skipped through a transform</p></div></details></section>
+
+<script>
+  const imperative = document.getElementById('imperative').attachShadow({ mode: 'closed' });
+  imperative.innerHTML = '<div style="position:fixed;top:160px;left:900px"><slot></slot></div>';
+  const popover = document.getElementById('closed-popover').attachShadow({ mode: 'closed' });
+  popover.innerHTML = '<div popover="manual" style="margin:0;top:200px;left:900px;padding:0;border:0"><slot></slot></div>';
+  popover.querySelector('div').showPopover();
+</script>
+</body></html>

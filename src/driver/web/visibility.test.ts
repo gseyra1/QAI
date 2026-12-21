@@ -533,17 +533,25 @@ interface Probe {
 /**
  * Chaque sonde d'une page, jugée par QAI, par 0.5.0 et par les pixels.
  *
- * La vérité peinte vient de Chromium lui-même : une capture de la page entière,
- * puis une autre où l'élément et ses descendants sont en `visibility:hidden`.
- * Une capture n'est prise comme référence qu'une fois stable — la première
- * diffère parfois de la suivante, et une modale cachée puis remontrée déplace le
- * focus.
+ * La page est servie : une racine shadow déclarative ne se lit qu'au
+ * chargement d'un document. La vérité peinte vient de Chromium lui-même : une
+ * capture, puis une autre où l'élément et ses descendants sont en
+ * `visibility:hidden`. Les verdicts lus, la fenêtre est agrandie une fois à la
+ * page entière : une capture « pleine page » la redimensionne à chaque prise,
+ * et `content-visibility:auto` redécide alors ce qu'il saute. Une mesure n'est
+ * retenue que si la capture de référence est la même avant et après ; un
+ * verdict ni de 0.5.0 ni peint est mesuré trois fois, et la majorité l'emporte.
  */
 async function probe(html: string): Promise<Probe[]> {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch();
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await tab.setContent(html);
+    await tab.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
     await tab.evaluate(`globalThis.__collect = ${collectTree.toString()}`);
     const rows: Probe[] = await tab.evaluate(() => {
       const collect = (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect;
@@ -574,7 +582,12 @@ async function probe(html: string): Promise<Probe[]> {
         };
       });
     });
-    const capture = () => tab.screenshot({ fullPage: true, caret: 'hide', animations: 'disabled' });
+    for (let last = 0, height = 800; height !== last; ) {
+      last = height;
+      await tab.setViewportSize({ width: 1280, height });
+      height = Math.max(800, await tab.evaluate(() => document.documentElement.scrollHeight));
+    }
+    const capture = () => tab.screenshot({ caret: 'hide', animations: 'disabled' });
     const stable = async (): Promise<Buffer> => {
       let last = await capture();
       for (let next = await capture(); !next.equals(last); next = await capture()) last = next;
@@ -596,23 +609,28 @@ async function probe(html: string): Promise<Probe[]> {
           else each.setAttribute('style', style);
         }
       });
-    let reference = await stable();
-    for (const row of rows) {
-      // Une référence qui a bougé pendant la sonde (charge de la machine) la fait recommencer.
+    const painted = async (id: string): Promise<boolean> => {
       for (let tries = 0; ; tries += 1) {
-        await hide(row.id);
+        const before = await stable();
+        await hide(id);
         const hidden = await stable();
         await restore();
         const after = await stable();
-        row.painted = !hidden.equals(reference) && !hidden.equals(after);
-        const moved = !after.equals(reference);
-        reference = after;
-        if (!moved || tries === 2) break;
+        if (before.equals(after)) return !hidden.equals(before);
+        assert.ok(tries < 5, `${id}: the page never held still around the probe`);
+      }
+    };
+    for (const row of rows) {
+      row.painted = await painted(row.id);
+      if (row.tree !== row.legacy && row.tree !== row.painted) {
+        const again = [await painted(row.id), await painted(row.id)];
+        row.painted = again.filter(Boolean).length + (row.painted ? 1 : 0) >= 2;
       }
     }
     return rows;
   } finally {
     await browser.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }
 
@@ -653,6 +671,102 @@ describe('visibilité prudente : chaque constat des relectures de #53', () => {
     const changed = rows.filter((row) => row.tree !== row.legacy);
     assert.ok(changed.some((row) => row.tree), 'shown where 0.5.0 hid');
     assert.ok(changed.some((row) => !row.tree), 'hidden where 0.5.0 showed');
+  });
+});
+
+/**
+ * Chaque constat de la première relecture de la visibilité prudente
+ * (fixtures/visibility/prudent.html, un bloc par constat) : un élément dont la
+ * propre opacité est nulle et qui porte son texte, une racine shadow fermée sur
+ * un élément qui n'est pas un élément personnalisé défini, les parties d'une
+ * racine d'agent utilisateur qu'un auteur stylise, ce que la liste blanche
+ * oubliait, un contenu peint là où aucun défilement n'amène.
+ */
+describe('visibilité prudente : chaque constat de sa première relecture', () => {
+  let rows: Probe[];
+  before(async () => {
+    rows = await probe(await fixturePage('prudent.html'));
+  });
+
+  it('jamais un verdict nouveau et faux, le même seul et dans l\'arbre', () => {
+    assertPrudent(rows);
+  });
+});
+
+describe('visibilité prudente : ce que lisent visible, absent et resolve sur ces constats', async () => {
+  const page = observedPage(await fixturePage('prudent.html'));
+
+  /** Le motif de Bootstrap `.fade:not(.show)`, un toast statique, une action révélée au survol. */
+  it('un élément transparent porteur de son propre texte : absent avant le geste, et resolve refuse', async () => {
+    for (const target of [
+      { role: 'alert', name: 'Card declined' },
+      { role: 'button', name: 'Delete account' },
+      { role: 'link', name: 'Transparent link' },
+      { role: 'heading', name: 'Transparent heading' },
+      { role: 'text', name: 'Zero height status' },
+      { role: 'text', name: 'Transparent in a box-less wrapper' },
+    ] as const) {
+      assert.equal(check(page.root(), 'visible', target), false, target.name);
+      assert.ok(check(page.root(), 'absent', target), target.name);
+    }
+    assert.doesNotMatch(page.rendered(), /Card declined|Delete account|Transparent link|Zero height status/);
+    const outcome = await page.driver().resolve({ primary: { role: 'button', name: 'Delete account' } });
+    assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
+  });
+
+  it('une racine fermée qui peint son contenu ailleurs : le jugement de 0.5.0, visible et résolu', async () => {
+    for (const name of ['Payment accepted', 'Absolute through a closed root', 'Undefined custom element', 'Saved as draft', 'In a closed popover']) {
+      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
+      assert.equal(check(page.root(), 'absent', { role: 'text', name }), false, name);
+    }
+    const outcome = await page.driver().resolve({ primary: { role: 'text', name: 'Payment accepted' } });
+    assert.equal(outcome.found, true);
+    // Une racine fermée transparente ne montre pas l'hôte vide qui la porte.
+    assert.equal(check(page.root(), 'visible', { role: 'heading', name: 'Order summary' }), false);
+  });
+
+  it('::details-content positionné : visible ; transparent ou filtré : l\'emballage n\'est pas montré', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Returns within 30 days' }));
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Exchanges within 60 days' }));
+    assert.equal(check(page.root(), 'visible', { role: 'alert', name: 'Free shipping' }), false);
+    assert.equal(check(page.root(), 'visible', { role: 'alert', name: 'Taxes included' }), false);
+  });
+
+  it('un masque de bordure, une encre transparente, un texte hors d\'atteinte ne montrent pas leur emballage', () => {
+    assert.equal(check(page.root(), 'visible', { role: 'heading', name: 'Offer expired' }), false);
+    assert.equal(check(page.root(), 'visible', { role: 'alert', name: 'Promo' }), false);
+    for (const name of ['Fill transparent', 'Color transparent']) {
+      assert.equal(check(page.root(), 'visible', { role: 'text', name }), false, name);
+    }
+    assert.equal(check(page.root(), 'visible', { role: 'heading', name: 'Indented heading' }), false);
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Plain box-less text' }));
+  });
+});
+
+/**
+ * Un `<select>` personnalisable peint ses options dans un `::picker(select)` de
+ * la top layer, hors d'atteinte de l'opacité de ses ancêtres : elles gardent le
+ * jugement de 0.5.0, le bouton transparent qui l'ouvre est caché.
+ */
+describe('visibilité prudente : un select personnalisable ouvert sous opacity:0', () => {
+  it('ses options, peintes dans la top layer, gardent le jugement de 0.5.0', async () => {
+    const browser = await chromium.launch();
+    try {
+      const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await tab.setContent(`<!doctype html><html><head><style>.picker, .picker::picker(select) { appearance: base-select; }</style></head>
+        <body><div style="opacity:0"><select class="picker" aria-label="Plan"><option>Alpha plan</option><option>Beta plan</option></select></div></body></html>`);
+      await tab.click('select', { force: true });
+      assert.ok(await tab.evaluate(() => document.querySelector('select')?.matches(':open')), 'the picker must be open');
+      await tab.evaluate(`globalThis.__collect = ${collectTree.toString()}`);
+      const tree = await tab.evaluate(() =>
+        (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect(document.body, { interactiveOnly: false }),
+      );
+      assert.ok(check(tree, 'visible', { role: 'text', name: 'Alpha plan' }));
+      assert.ok(check(tree, 'visible', { role: 'text', name: 'Beta plan' }));
+      assert.equal(check(tree, 'visible', { role: 'combobox', name: 'Plan' }), false);
+    } finally {
+      await browser.close();
+    }
   });
 });
 
@@ -709,7 +823,7 @@ describe('visibilité prudente : les pièges du banc restent corrigés', async (
   });
 
   it('a7, v1, v2, v3 : ce qui est transparent, replié ou fermé est absent avant le geste', () => {
-    for (const name of ['Rapport enregistré', 'Livraison offerte', 'Code BIENVENUE10', 'Retour sous 30 jours']) {
+    for (const name of ['Rapport enregistré', 'Brouillon enregistré', 'Livraison offerte', 'Code BIENVENUE10', 'Retour sous 30 jours']) {
       assert.equal(check(page.root(), 'visible', text(name)), false, name);
       assert.ok(check(page.root(), 'absent', text(name)), name);
       assert.doesNotMatch(page.rendered(), new RegExp(name), name);
@@ -734,7 +848,7 @@ describe('visibilité prudente : les pièges du banc restent corrigés', async (
   it('a7, v1, v2, v3 : après le geste, le même contenu est visible', async () => {
     await page.driver().act({ kind: 'click', target: { primary: { role: 'button', name: 'Tout montrer' } } });
     const after = (await page.driver().observe()).root;
-    for (const name of ['Rapport enregistré', 'Livraison offerte', 'Code BIENVENUE10', 'Retour sous 30 jours']) {
+    for (const name of ['Rapport enregistré', 'Brouillon enregistré', 'Livraison offerte', 'Code BIENVENUE10', 'Retour sous 30 jours']) {
       assert.ok(check(after, 'visible', text(name)), name);
     }
   });

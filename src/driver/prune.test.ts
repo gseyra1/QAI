@@ -249,7 +249,7 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     <div><div><div></div></div></div>
     <div style="width:0;height:0"><span style="display:block;width:20px;height:20px">Escaping a zero box</span></div>
     <button style="opacity:0"><span style="display:inline-block;width:8px;height:8px"></span></button>
-    <h3 aria-label="Ghost heading" style="opacity:0"><span style="display:inline-block;width:8px;height:8px"></span></h3>
+    <h3 aria-label="Ghost heading" style="visibility:hidden"><span style="position:absolute;visibility:visible;display:inline-block;width:8px;height:8px"></span></h3>
     <script>document.querySelector('textarea').focus();</script>
   </body></html>`;
 
@@ -374,6 +374,19 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     <x-collapse role="group" aria-label="Shadow collapse" style="display:block"><p>Shadow collapsed</p><p>Shadow collapsed too</p></x-collapse>
     <div style="height:0;overflow:hidden"><x-toast><p>Shadow toast</p></x-toast></div>
     <c-collapse role="group" aria-label="Closed host" style="display:block"><p>Closed slotted</p><button>Closed slotted button</button></c-collapse>
+    <div style="height:0;overflow:hidden"><div><template shadowrootmode="closed"><div style="position:fixed;top:580px;left:10px"><slot></slot></div></template><p>Closed declarative</p><p>Closed declarative too</p></div></div>
+    <button style="opacity:0">Transparent own text</button>
+    <div style="height:30px;overflow:hidden"><div role="group" aria-label="Shifted out" style="display:contents"><p style="position:relative;top:200px;margin:0">Shifted A</p><p style="position:relative;top:200px;margin:0">Shifted B</p></div></div>
+    <div role="heading" aria-label="Hidden link" style="display:contents"><span aria-hidden="true" style="display:contents"><link style="display:block;width:40px;height:40px"></span></div>
+    <details><summary>Closed two</summary><div role="group" aria-label="In closed details" style="display:contents"><p>Closed A</p><p>Closed B</p></div></details>
+    <style>#filtered::details-content { filter: opacity(0); }</style>
+    <details id="filtered" open><summary>Filtered</summary><div role="group" aria-label="Filtered content" style="display:contents"><p>Filtered A</p><p>Filtered B</p></div></details>
+    <div style="opacity:0"><div id="closed-popover"><p>Closed popover</p><p>Closed popover too</p></div></div>
+    <script>
+      const popover = document.getElementById('closed-popover').attachShadow({ mode: 'closed' });
+      popover.innerHTML = '<div popover="manual" style="top:620px;left:10px;margin:0"><slot></slot></div>';
+      popover.querySelector('div').showPopover();
+    </script>
     <script>document.getElementById('pop').showPopover(); document.getElementById('dlg').showModal();</script>
   </body></html>`;
 
@@ -403,6 +416,18 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     // Derrière une frontière shadow : le jugement de 0.5.0.
     'Shadow collapse': false, 'Shadow collapsed': true, 'Shadow toast': true,
     'Closed host': false, 'Closed slotted button': true,
+    // Une racine fermée déclarative, que seul Chromium voit : peint ailleurs, le jugement de 0.5.0.
+    'Closed declarative': true,
+    // Transparent par sa propre opacité, malgré son texte.
+    'Transparent own text': false,
+    // Un emballage dont le contenu sort d'une boîte qui rogne, ou n'est fait que de balises écartées.
+    'Shifted out': false, 'Shifted A': true, 'Hidden link': false,
+    // Le contenu d'un <details> fermé, derrière la racine d'agent utilisateur.
+    'In closed details': false, 'Closed A': false,
+    // Une partie d'agent utilisateur filtrée : l'emballage n'est pas montré, le contenu garde 0.5.0.
+    'Filtered content': false, 'Filtered A': true,
+    // Une top layer derrière une racine fermée échappe à l'opacité : le jugement de 0.5.0.
+    'Closed popover': true,
   };
 
   it('rend exactement ce qu\'élague le pilote, sur chaque règle de visibilité, simple ou non', async () => {
@@ -430,8 +455,8 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     }
   });
 
-  /** Les pages des tests de visibilité : chaque constat de #53, la CSS exotique, les pièges du banc. */
-  for (const page of ['findings.html', 'exotic.html', 'traps.html']) {
+  /** Les pages des tests de visibilité : chaque constat de #53 et de sa forme prudente, la CSS exotique, les pièges du banc. */
+  for (const page of ['findings.html', 'prudent.html', 'exotic.html', 'traps.html']) {
     it(`rend exactement ce qu'élague le pilote, sur fixtures/visibility/${page}`, async () => {
       const html = await readFile(`fixtures/visibility/${page}`, 'utf8');
       const server = createServer((_request, response) => {
@@ -586,6 +611,8 @@ const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt
       iosAt('Other', 'label=""', at(720, 0, true), iosAt('Other', 'label=""', at(900, 100, false), iosAt('StaticText', 'label="Outside its parent frame"', at(720, 20, false)))),
       // Une boîte pleine à l'écran arrête la déduction : la ligne sortie de sa liste reste rendue.
       iosAt('Other', 'label=""', at(760, 0, true), iosAt('Table', 'label=""', at(760, 80, true), iosAt('Cell', 'label="Scrolled out under an empty frame"', at(700, 44, false)))),
+      // …même quand la ligne recouvre cette boîte et la fenêtre : seule la boîte à l'écran la garde rendue.
+      iosAt('Other', 'label=""', at(700, 0, true), iosAt('Table', 'label=""', at(700, 100, true), iosAt('Cell', 'label="Inside an on-screen frame"', at(720, 44, false)))),
       // Une liste intérieure sous le pli : l'intersection est d'aire nulle, rien n'est déduit.
       iosAt('Other', 'label=""', at(780, 0, true), iosAt('ScrollView', 'label=""', at(900, 300, false), iosAt('Cell', 'label="Row over the edge"', at(880, 88, false)))),
       // Un texte défilé dans sa vue de texte, hors de son cadre.
@@ -609,7 +636,7 @@ const IOS_JUDGED: Record<string, boolean> = {
   Half: true, 'Half clipped': false, 'Half shown': true,
   'Above the fold': false, 'Below the fold': true, 'Without the attribute': false, 'No visible attribute': true,
   'Scrolled out of its list': true, 'Nested clipped': false, 'Outside its parent frame': true,
-  'Scrolled out under an empty frame': true, 'Row over the edge': true, 'Scrolled in a text view': true,
+  'Scrolled out under an empty frame': true, 'Inside an on-screen frame': true, 'Row over the edge': true, 'Scrolled in a text view': true,
   'No frame': false, 'Under a frameless element': true, 'Clipped through a frameless element': true,
   Contradicted: true, 'On screen inside': true, 'Go through an image': true, 'Caption through an image': true,
 };
