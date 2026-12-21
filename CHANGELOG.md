@@ -32,6 +32,10 @@ Replay behavior changes: release this as 0.6.0 at least.
   with the newly exported `observedUnder(resolution)` (`observation`, else
   `version`), not with `version`: a file written today has `version: 2`.
   `FORMAT_FLOOR` is exported too.
+- `serializeResolution` and `saveResolution` take an optional options object,
+  `{ observation }`: the current observation by default, `null` for none. Passed
+  to `map`, `serializeResolution` still writes the current observation, never the
+  index.
 - On iOS, a zero-frame element holding a rendered descendant is rendered, as on
   the web. Under such an element, a descendant XCUITest reports off screen
   although it lies inside the application is read as clipped, unless a

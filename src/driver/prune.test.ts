@@ -535,6 +535,9 @@ const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt
       iosAt('Other', 'label=""', at(720, 0, true), iosAt('Other', 'label=""', at(900, 100, false), iosAt('StaticText', 'label="Clipped through an off-screen box"', at(720, 20, false)))),
       // Une boîte pleine à l'écran arrête la déduction : la ligne sortie de sa liste reste rendue.
       iosAt('Other', 'label=""', at(760, 0, true), iosAt('Table', 'label=""', at(760, 80, true), iosAt('Cell', 'label="Scrolled out under an empty frame"', at(700, 44, false)))),
+      // Rendus par un descendant que l'élagage efface : une image sans libellé.
+      iosAt('Button', 'label="Go through an image"', at(800, 0, true), iosAt('Image', 'label=""', 'visible="true" x="0" y="800" width="44" height="44"')),
+      iosAt('StaticText', 'label="Caption through an image"', at(800, 0, true), iosAt('Image', 'label=""', 'visible="true" x="50" y="800" width="44" height="44"')),
     ].join(''),
   ),
 )}</AppiumAUT>`;
@@ -558,6 +561,11 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
       everyNode(root).find((each) => each.children.some((child) => child.name === name));
     assert.equal(parentOf(full, 'Inherits from an empty frame')?.rect.height, 0);
     assert.equal(parentOf(pruned, 'Inherits from an empty frame')?.rect.height, 844);
+    // Rendus par un descendant élagué : seule la règle sur les enfants rendus,
+    // et non sur les enfants gardés, les garde dans l'arbre élagué.
+    for (const name of ['Go through an image', 'Caption through an image']) {
+      for (const root of [full, pruned]) assert.equal(everyNode(root).find((each) => each.name === name)?.state.visible, true, name);
+    }
     assertSame([{ derived: pruneInteractive(full), pruned }], 'visibility');
   });
 

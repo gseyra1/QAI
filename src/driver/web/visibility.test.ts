@@ -8,6 +8,7 @@ import { renderTree } from '../../generate/render.ts';
 import type { Check } from '../../resolution/types.ts';
 import type { Locator, UINode } from '../types.ts';
 import { PlaywrightWebDriver } from './PlaywrightWebDriver.ts';
+import { collectTree } from './observe-script.ts';
 
 /**
  * Une boîte vide ne dit pas, à elle seule, si son contenu se voit.
@@ -433,5 +434,150 @@ describe('visibilité observée sur Chromium, sous un body en overflow:hidden', 
   it('un flottant reste visible', () => {
     assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Float in a hidden body' }));
     assert.match(page.rendered(), /button "Float in a hidden body"/);
+  });
+});
+
+/**
+ * Une propriété ne cache que là où Chromium l'applique. `opacity` ne
+ * s'applique pas à un élément sans boîte ; `content-visibility` pas davantage,
+ * ni à une boîte en ligne, ni à une ligne de table, ni à un `::details-content`
+ * en `display:contents`. Les cacher quand même donnait un faux rouge — et
+ * `absent` vert — sur ce que l'utilisateur voit, là où 0.5.0 voyait juste.
+ *
+ * `content-visibility:auto` loin de l'écran saute son contenu : sa boîte vide
+ * vient de la containment, pas de l'auteur, et le contenu reste rendu une fois
+ * la page défilée.
+ */
+const APPLIES = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Applies</title>
+<style>details.flat::details-content { display: contents; }</style></head>
+<body>
+  <div style="display:contents;opacity:0"><button onclick="document.title = 'bought'">Buy now</button></div>
+  <div style="display:contents;content-visibility:hidden"><p>Contents ignores content-visibility</p></div>
+  <span style="content-visibility:hidden"><b>Inline ignores content-visibility</b></span>
+  <table><tr style="content-visibility:hidden"><td>Row ignores content-visibility</td></tr></table>
+  <details class="flat"><summary>Flat</summary><p>Shown through a flat details content</p></details>
+  <div style="content-visibility:hidden"><p>Block applies content-visibility</p></div>
+  <svg width="200" height="20"><g style="content-visibility:hidden"><text x="0" y="15">Hidden SVG group</text></g></svg>
+  <div style="height:0;overflow:hidden;border-top:1px solid"><p>Clipped under a border</p></div>
+  <div style="height:0;width:0;overflow:hidden;border:1px solid"><p>Clipped in an empty padding box</p></div>
+  <div style="height:0;overflow:hidden"><div style="transform-style:preserve-3d"><p style="position:fixed;top:300px;margin:0">Held by preserve-3d</p></div></div>
+  <div style="height:0;overflow:hidden"><div style="will-change:contain"><p style="position:fixed;top:330px;margin:0">Held by will-change contain</p></div></div>
+  <button style="display:contents" aria-label="Copy"><link style="display:block;width:40px;height:40px"></button>
+  <button style="display:contents" aria-label="Paste"><span aria-hidden="true" style="display:contents"><link style="display:block;width:40px;height:40px"></span></button>
+  <div style="height:3000px"></div>
+  <section data-testid="plus" style="content-visibility:auto"><button onclick="document.title = 'more'">Load more</button><p>Order total 42</p></section>
+</body></html>`;
+
+describe('visibilité observée sur Chromium, seulement là où la propriété s\'applique', () => {
+  const page = observedPage(APPLIES);
+
+  it('opacity:0 sur un élément sans boîte ne cache rien : visible, résolu, cliquable', async () => {
+    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Buy now' }));
+    assert.equal(check(page.root(), 'absent', { role: 'button', name: 'Buy now' }), false);
+    assert.match(page.rendered(), /button "Buy now"/);
+    const target = { primary: { role: 'button' as const, name: 'Buy now' } };
+    assert.equal((await page.driver().resolve(target)).found, true);
+    await page.driver().act({ kind: 'click', target });
+  });
+
+  it('content-visibility:hidden ne cache que là où la containment de taille s\'applique', async () => {
+    for (const name of [
+      'Contents ignores content-visibility',
+      'Inline ignores content-visibility',
+      'Shown through a flat details content',
+    ]) {
+      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
+      assert.match(page.rendered(), new RegExp(`text "${name}"`), name);
+    }
+    assert.ok(check(page.root(), 'visible', { role: 'cell', name: 'Row ignores content-visibility' }));
+    const outcome = await page.driver().resolve({ primary: { role: 'cell', name: 'Row ignores content-visibility' } });
+    assert.equal(outcome.found, true);
+    // Là où elle s'applique, elle cache : sur un bloc, et sur un groupe SVG.
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Block applies content-visibility' }));
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Hidden SVG group' }));
+  });
+
+  /** `overflow` rogne au bord de la boîte de remplissage : une bordure ne la remplit pas. */
+  it('une boîte bordée dont la boîte de remplissage est vide cache son contenu', () => {
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Clipped under a border' }));
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Clipped in an empty padding box' }));
+  });
+
+  it('preserve-3d et will-change:contain retiennent le fixed dans le rogneur', () => {
+    for (const name of ['Held by preserve-3d', 'Held by will-change contain']) {
+      assert.ok(check(page.root(), 'absent', { role: 'text', name }), name);
+      assert.doesNotMatch(renderTree(page.root()), new RegExp(name), name);
+    }
+  });
+
+  /**
+   * L'arbre ne rend jamais une balise écartée (`link`, `style`…) : seule, elle ne
+   * rend pas visible l'emballage sans boîte qui la porte — ni dans l'arbre, ni
+   * pour `resolve`, ni sous un enfant `aria-hidden`. Le jugement de 0.5.0.
+   */
+  it('une balise écartée ne rend visible son parent ni dans l\'arbre, ni seul', async () => {
+    assert.equal(check(page.root(), 'visible', { role: 'button', name: 'Copy' }), false);
+    const outcome = await page.driver().resolve({ primary: { role: 'button', name: 'Copy' } });
+    assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
+    assert.equal(check(page.root(), 'visible', { role: 'button', name: 'Paste' }), false);
+  });
+
+  it('content-visibility:auto loin de l\'écran : le contenu reste visible, résolu et cliquable', async () => {
+    assert.equal(byTestId(page.root(), 'plus')?.rect.height, 0, 'la section doit bien sauter son contenu');
+    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Load more' }));
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Order total 42' }));
+    assert.equal(check(page.root(), 'absent', { role: 'text', name: 'Order total 42' }), false);
+    assert.match(page.rendered(), /button "Load more"/);
+    const target = { primary: { role: 'button' as const, name: 'Load more' } };
+    assert.equal((await page.driver().resolve(target)).found, true);
+    await page.driver().act({ kind: 'click', target });
+  });
+});
+
+/**
+ * Le contexte au bout d'un slot ne dépend pas de l'enfant slotté : calculé une
+ * fois par slot, et chaque maillon de la racine shadow jugé une fois. Sans cela,
+ * chaque enfant refaisait la chaîne entière — un coût en enfants × profondeur.
+ */
+describe('visibilité à travers un slot profond, jugée une fois par slot', () => {
+  it('le nombre de boîtes lues ne croît pas avec la profondeur du slot', async () => {
+    const browser = await chromium.launch();
+    try {
+      const tab = await browser.newPage();
+      const rows = 200;
+      await tab.setContent(`<!doctype html><html><body>
+        <script>customElements.define('x-deep', class extends HTMLElement {
+          constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<div><div><div><div><div><div><slot></slot></div></div></div></div></div></div>'; }
+        });</script>
+        <x-deep>${Array.from({ length: rows }, (_, index) => `<p>Row ${index}</p>`).join('')}</x-deep></body></html>`);
+      await tab.evaluate(`globalThis.__collect = ${collectTree.toString()}`);
+      const { reads, visible } = await tab.evaluate(() => {
+        const original = Element.prototype.getBoundingClientRect;
+        let count = 0;
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+          count += 1;
+          return original.call(this);
+        };
+        try {
+          const collect = (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect;
+          const tree = collect(document.body, {});
+          const all: UINode[] = [];
+          const visit = (node: UINode): void => {
+            all.push(node);
+            node.children.forEach(visit);
+          };
+          visit(tree);
+          return { reads: count, visible: all.filter((node) => node.name.startsWith('Row ') && node.state.visible).length };
+        } finally {
+          Element.prototype.getBoundingClientRect = original;
+        }
+      });
+      assert.equal(visible, rows);
+      // Une lecture par élément de la page, plus la chaîne du slot une fois.
+      assert.ok(reads < rows + 30, `${reads} boîtes lues pour ${rows} lignes`);
+    } finally {
+      await browser.close();
+    }
   });
 });

@@ -61,17 +61,25 @@ is visible, unless an ancestor hides it. An empty box alone decides nothing:
 | collapsed accordion, `height:0; overflow:hidden` | zero height, clips | hidden: the children keep their own box, the ancestor decides |
 
 On the web, an ancestor hides its descendants when it is `display:none`,
-`opacity:0` or `content-visibility:hidden`, when it is an outer `<svg>` of zero
-width or height, when it is the content of a closed `<details>` (its first
-`<summary>` excepted, and unless a style sheet makes its `::details-content`
-visible), or when its box is empty on an axis where `overflow` (or paint
-containment: `contain: paint`, `content-visibility:auto`) clips, with no
-`overflow-clip-margin`. `visibility:hidden` is read on each element: it is
-inherited, and a descendant that sets `visible` again is painted, so it stays
-visible. What the browser paints outside the clipping ancestor stays visible
-too: a `position:absolute` whose containing block is above it, a
-`position:fixed` with no ancestor in between that contains it (a filter, a
-containment, or a transform where it applies: not on an inline box, nor on a
+`opacity:0` or `content-visibility:hidden` where the property applies, when it
+is an outer `<svg>` of zero width or height, when it is the content of a closed
+`<details>` (its first `<summary>` excepted, and unless a style sheet makes its
+`::details-content` visible), or when its padding box (borders excluded) is
+empty on an axis where `overflow` (or paint containment: `contain: paint`,
+`content-visibility:auto`) clips, with no `overflow-clip-margin`. `opacity`
+does not apply to a `display:contents` element, which has no box;
+`content-visibility` applies neither there, nor to an inline box, a table, a
+table box other than a cell or a caption, or a ruby — it does apply to any
+rendered SVG element —, and a `::details-content` given such a display shows
+its content. A `content-visibility:auto` element that skips its content, far
+from the screen, owes its empty box to that and not to the author: it hides
+nothing until its content is rendered. `visibility:hidden` is read on each
+element: it is inherited, and a descendant that sets `visible` again is
+painted, so it stays visible. What the browser paints outside the clipping
+ancestor stays visible too: a `position:absolute` whose containing block is
+above it, a `position:fixed` with no ancestor in between that contains it (a
+filter, a containment — `will-change: contain` included —, or a transform or
+`transform-style: preserve-3d` where it applies: not on an inline box, nor on a
 `display:contents` element, which has no box), and the top layer — a modal
 `<dialog>`, an open popover — which escapes the opacity of its ancestors as
 well. The root never clips, and neither does `body` while the root leaves its
@@ -88,10 +96,11 @@ one place where an invisible node can hold a visible descendant.
 `resolve()` describes one element without walking the page, so it computes the
 context its ancestors impose first: an element is judged the same way in the
 full tree and alone. Elements with `aria-hidden` stay out of the tree, but a
-wrapper with no box still counts them when deciding whether it is visible.
+wrapper with no box still counts them when deciding whether it is visible. The
+tags the tree never renders (`script`, `style`, `link`…) never count.
 
-Not covered: content clipped by `clip`, `clip-path` or a box of 1×1 pixel
-(the usual "visually hidden" class), content covered by another element,
+Not covered: content clipped by `clip`, `clip-path`, a `mask` or a box of 1×1
+pixel (the usual "visually hidden" class), content covered by another element,
 content scrolled out of an inner scroll container, and a closed shadow root on
 an element that is not a defined custom element (declarative shadow DOM). These
 read as visible, as before, except the last, judged by the host's ancestors.

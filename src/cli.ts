@@ -701,7 +701,7 @@ export async function main(argv: string[]): Promise<number> {
     // l'avertissement qui explique peut-être son rouge.
     const observation =
       entry.report?.status === 'healed' ? OBSERVATION_VERSION : (item.resolution.observation ?? null);
-    await saveResolution(entry.resolutionPath, applyHeals(item.resolution, heals), observation);
+    await saveResolution(entry.resolutionPath, applyHeals(item.resolution, heals), { observation });
   }
 
   if (report.status === 'failed') return 1;

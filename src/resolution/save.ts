@@ -65,15 +65,34 @@ function print(value: unknown, depth: number): string {
   return compact;
 }
 
+export interface SerializeOptions {
+  /**
+   * L'observation sous laquelle le contenu a été résolu ou rejoué, par défaut
+   * celle de ce moteur ; `null` n'en écrit aucune — un fichier d'avant le
+   * champ reste alors lu comme observé sous sa `version`.
+   */
+  observation?: number | null;
+}
+
 /**
- * `observation` : celle sous laquelle le contenu a été résolu ou rejoué, par
- * défaut celle de ce moteur ; `null` n'en écrit aucune — un fichier d'avant le
- * champ reste alors lu comme observé sous sa `version`.
+ * Les options passent par un objet, pas par une position : la signature de
+ * 0.5.0 se passe en rappel — `resolutions.map(serializeResolution)` —, et
+ * l'index du tableau ne doit jamais devenir une observation. Tout ce qui
+ * n'est pas un objet est ignoré.
  */
-export function serializeResolution(
-  resolution: Resolution,
-  observation: number | null = OBSERVATION_VERSION,
-): string {
+function observationOf(options: SerializeOptions | undefined): number | null {
+  if (typeof options !== 'object' || options === null || options.observation === undefined) {
+    return OBSERVATION_VERSION;
+  }
+  const { observation } = options;
+  if (observation !== null && !(Number.isInteger(observation) && observation >= 1)) {
+    throw new TypeError(`invalid observation ${String(observation)} (expected an integer ≥ 1, or null)`);
+  }
+  return observation;
+}
+
+export function serializeResolution(resolution: Resolution, options?: SerializeOptions): string {
+  const observation = observationOf(options);
   const document: Record<string, unknown> = {
     $comment: HEADER,
     // Jamais la version du fichier d'origine : on n'écrit une résolution
@@ -99,12 +118,7 @@ export function serializeResolution(
   return `${print(document, 0)}\n`;
 }
 
-/** Voir `serializeResolution` pour `observation`. */
-export async function saveResolution(
-  path: string,
-  resolution: Resolution,
-  observation: number | null = OBSERVATION_VERSION,
-): Promise<void> {
+export async function saveResolution(path: string, resolution: Resolution, options?: SerializeOptions): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, serializeResolution(resolution, observation), 'utf8');
+  await writeFile(path, serializeResolution(resolution, options), 'utf8');
 }

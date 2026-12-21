@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import type { AppliedHeal } from '../engine/run.ts';
 import { applyHeals } from './apply.ts';
 import { loadResolution, parseResolution } from './load.ts';
+import { OBSERVATION_VERSION } from './types.ts';
 import { serializeResolution } from './save.ts';
 
 const EXAMPLE = 'examples/.qai/resolutions/checkout-guest.web.json';
@@ -74,6 +75,31 @@ describe('sérialisation d\'une résolution', () => {
     );
 
     assert.ok(changed <= 6, `${changed} lignes de diff, attendu au plus 6`);
+  });
+
+  /**
+   * La signature de 0.5.0 se passe en rappel : l'index que `map` fournit en
+   * second argument ne doit jamais s'écrire comme observation — 0 donnait un
+   * fichier illisible, 1 à 4 un faux avertissement d'observation périmée.
+   * TypeScript refuse désormais ce rappel ; un appelant JavaScript, non.
+   */
+  it('se passe en rappel à map sans écrire l\'index comme observation', async () => {
+    const resolution = await loadResolution(EXAMPLE);
+    const direct = serializeResolution(resolution);
+    const untyped = serializeResolution as (...args: unknown[]) => string;
+    const mapped = [resolution, resolution, resolution].map(untyped);
+    for (const written of mapped) {
+      assert.equal(written, direct);
+      assert.equal(parseResolution(written).observation, OBSERVATION_VERSION);
+    }
+  });
+
+  it('écrit l\'observation demandée, aucune sur null, et refuse une observation invalide', async () => {
+    const resolution = await loadResolution(EXAMPLE);
+    assert.equal(parseResolution(serializeResolution(resolution, { observation: 3 })).observation, 3);
+    assert.doesNotMatch(serializeResolution(resolution, { observation: null }), /"observation"/);
+    assert.throws(() => serializeResolution(resolution, { observation: 0 }), TypeError);
+    assert.throws(() => serializeResolution(resolution, { observation: 4.5 }), TypeError);
   });
 
   it('signale une dégradation du ciblage dans la note', async () => {
