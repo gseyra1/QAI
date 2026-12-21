@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { after, before, describe, it } from 'node:test';
-import { RESOLUTION_VERSION } from './resolution/types.ts';
+import { FORMAT_FLOOR, OBSERVATION_VERSION, RESOLUTION_VERSION } from './resolution/types.ts';
 
 const run = promisify(execFile);
 
@@ -106,6 +106,7 @@ describe('the packaged binary', () => {
       'ModelHealer', 'PlaywrightWebDriver', 'IosDriver', 'parseScenario', 'loadScenario', 'loadResolution',
       'saveResolution', 'serializeResolution', 'applyHeals', 'artifactWriter', 'formatSuite',
       'formatReport', 'formatMarkdown', 'formatJUnit', 'loadConfig', 'BudgetedProvider', 'costOf', 'runsOn',
+      'observedUnder',
     ];
 
     for (const name of expected) {
@@ -115,6 +116,8 @@ describe('the packaged binary', () => {
     // c'est que le bundle expose bien la constante — pas sa valeur du jour,
     // qui obligerait à retoucher ce fichier à chaque changement de format.
     assert.equal(api['RESOLUTION_VERSION'], RESOLUTION_VERSION);
+    assert.equal(api['OBSERVATION_VERSION'], OBSERVATION_VERSION);
+    assert.equal(api['FORMAT_FLOOR'], FORMAT_FLOOR);
     assert.equal(typeof api['COMMENT_MARKER'], 'string');
   });
 
