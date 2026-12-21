@@ -250,6 +250,9 @@ function framed(element: XmlElement): boolean {
   });
 }
 
+/** Une région vide : rien n'y recoupe un cadre sur une aire non nulle. */
+const NOWHERE: Rect = { x: 0, y: 0, width: 0, height: 0 };
+
 /** L'intersection de deux cadres, vide s'ils sont disjoints. */
 function overlap(a: Rect, b: Rect): Rect {
   const x = Math.max(a.x, b.x);
@@ -426,7 +429,9 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
         within,
         known && (!boxed || (underEmpty && visibleAttribute !== 'true')),
         clipped,
-        known && boxed ? overlap(shown, rect) : shown,
+        // Sous un cadre inconnu, rien n'est montré avec certitude : aucun
+        // rognage n'est déduit, à aucune profondeur.
+        known ? (boxed ? overlap(shown, rect) : shown) : NOWHERE,
       );
       if (built.shows) shownByChild = true;
       if (built.node !== null) children.push(built.node);

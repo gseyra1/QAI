@@ -359,6 +359,19 @@ describe('XCUITest page source → visibility under an empty frame', () => {
       ),
     );
     assert.equal(named(readScreen(through, { mode: 'complete' }).root, 'button', 'Through a frameless element').state.visible, true);
+
+    // Une boîte vide plus bas ne relance pas la déduction : ce que montre
+    // l'élément sans cadre, qui a peut-être fait défiler la ligne, est inconnu.
+    const deeper = app(
+      '<XCUIElementTypeScrollView type="XCUIElementTypeScrollView" visible="true">' +
+        wrapper(
+          button('Row 1', 'visible="true" x="0" y="100" width="400" height="88"') +
+            button('Row 7', 'visible="false" x="0" y="400" width="400" height="88"'),
+        ) +
+        '</XCUIElementTypeScrollView>',
+    );
+    assert.equal(named(readScreen(deeper, { mode: 'complete' }).root, 'button', 'Row 7').state.visible, true);
+    assert.match(renderTree(readScreen(deeper, { mode: 'observe', interactiveOnly: true }).root), /button "Row 7"/);
   });
 
   /**
