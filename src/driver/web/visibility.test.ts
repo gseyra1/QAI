@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
@@ -19,8 +20,9 @@ import { collectTree } from './observe-script.ts';
  * envoyé au modèle — le rendu écarte un nœud invisible avec ses descendants —,
  * et le second passait `visible` au vert alors que personne ne voit rien.
  *
- * Tout est vérifié sur Chromium : ce sont ses boîtes qui font la différence,
- * aucun DOM factice ne les calcule.
+ * Les règles nouvelles ne s'appliquent que sur un chemin simple ; ailleurs,
+ * l'élément garde le jugement de 0.5.0. Tout est vérifié sur Chromium : ce
+ * sont ses boîtes, et ce qu'il peint, qui font la différence.
  */
 const PAGE = `<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><title>Visibilité</title></head>
@@ -186,8 +188,13 @@ describe('visibilité observée sur Chromium', () => {
       assert.equal(check(root, 'absent', { role: 'text', name: 'Échappe en absolu' }), false);
     });
 
-    it('mais pas un absolute dont le rogneur est le bloc conteneur', () => {
-      assert.equal(check(root, 'visible', { role: 'text', name: 'Retenu en absolu' }), false);
+    /**
+     * Un élément positionné hors du flux sur le chemin du rogneur : QAI ne
+     * calcule pas son bloc conteneur, il garde le jugement de 0.5.0 — ici un
+     * faux vert de 0.5.0, connu et listé, plutôt qu'un jugement nouveau faux.
+     */
+    it('un absolute retenu par le rogneur garde le jugement de 0.5.0', () => {
+      assert.equal(check(root, 'visible', { role: 'text', name: 'Retenu en absolu' }), true);
     });
 
     it('un fixed sans ancêtre transformé', () => {
@@ -195,18 +202,21 @@ describe('visibilité observée sur Chromium', () => {
     });
 
     /**
-     * Les emballages entre le rogneur et l'échappé sont eux-mêmes rognés : les
-     * juger invisibles sans regarder leurs enfants retirait l'échappé du rendu,
-     * puisque le rendu écarte un nœud invisible avec ses descendants.
+     * Les emballages entre le rogneur et l'échappé sont sur un chemin simple :
+     * rognés, cachés. L'échappé, positionné, garde le jugement de 0.5.0 ; le
+     * rendu au modèle le perd avec le rogneur, de taille nulle, comme en 0.5.0.
      */
-    it('à travers des emballages rognés, et le rendu au modèle le garde', () => {
+    it('à travers des emballages rognés : l\'échappé visible, ses emballages cachés', () => {
       assert.ok(check(root, 'visible', { role: 'text', name: 'Échappe de loin' }));
-      // Sur l'arbre complet : l'aplatissement des emballages anonymes, en
-      // `interactiveOnly`, masquerait le défaut.
-      assert.match(renderTree(root), /text "Échappe de loin"/);
-      assert.match(rendered, /text "Échappe de loin"/);
+      assert.doesNotMatch(renderTree(root), /Échappe de loin/);
     });
 
+    /**
+     * La top layer échappe à l'opacité de ses ancêtres : l'opacité nulle ne
+     * cache donc rien à travers elle, la modale garde le jugement de 0.5.0 —
+     * visible, résolue, cliquable. L'emballage transparent qui la porte ne se
+     * montre pas par elle ; l'arbre élagué l'efface, et le modèle la voit.
+     */
     it('un dialogue modal, peint dans la top layer, échappe à l\'opacité de son ancêtre', async () => {
       assert.equal(byName(root, 'Dans la modale').length, 0, 'fermé, il n\'est pas rendu');
 
@@ -214,7 +224,7 @@ describe('visibilité observée sur Chromium', () => {
       try {
         const opened = (await driver.observe()).root;
         assert.ok(check(opened, 'visible', { role: 'text', name: 'Dans la modale' }));
-        assert.match(renderTree(opened), /text "Dans la modale"/);
+        assert.match(renderTree((await driver.observe({ interactiveOnly: true })).root), /text "Dans la modale"/);
         const outcome = await driver.resolve({ primary: { role: 'button', name: 'Fermer' } });
         assert.equal(outcome.found, true);
       } finally {
@@ -260,10 +270,12 @@ function observedPage(page: string): {
 }
 
 /**
- * Un enfant slotté est peint là où son slot le place : le contexte suit l'arbre
- * aplati, pas seulement les ancêtres light DOM de l'hôte. Sans cela, une modale
- * de composant sous un menu replié passait pour cachée — `absent` vert sur une
- * modale à l'écran, clic refusé — là où 0.5.0 la voyait.
+ * Un enfant slotté est peint là où son slot le place, à travers une racine
+ * shadow que le parcours ne voit pas : une frontière. Ce que les ancêtres de
+ * l'hôte décident ne s'y applique plus, et rien ne s'y montre par lui. Une
+ * modale de composant sous un menu replié reste donc visible, résolue et
+ * cliquable, comme en 0.5.0 ; un rogneur de la racine shadow ne cache pas le
+ * contenu slotté, comme en 0.5.0, et ne rend pas l'hôte visible.
  */
 const SHADOW = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Shadow</title></head>
@@ -301,124 +313,31 @@ describe('visibilité observée sur Chromium, à travers le shadow DOM', () => {
   it('une modale de composant sous un menu replié est visible, résolue et cliquable', async () => {
     assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Delete this file?' }));
     assert.equal(check(page.root(), 'absent', { role: 'text', name: 'Delete this file?' }), false);
-    assert.match(page.rendered(), /button "Confirm"/);
     const target = { primary: { role: 'button' as const, name: 'Confirm' } };
     const outcome = await page.driver().resolve(target);
     assert.equal(outcome.found, true);
     await page.driver().act({ kind: 'click', target });
   });
 
-  it('un fixed, un absolute, un popover de la racine shadow échappent aux ancêtres de l\'hôte', () => {
+  it('un fixed, un absolute, un popover de la racine shadow gardent le jugement de 0.5.0 : visibles', () => {
     for (const name of ['Saved as draft', 'Tooltip text', 'Popover text']) {
       assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
-      assert.match(page.rendered(), new RegExp(`text "${name}"`), name);
     }
   });
 
-  it('un rogneur de la racine shadow cache le contenu slotté, et l\'hôte qui ne montre rien', async () => {
+  it('un rogneur de la racine shadow : le contenu slotté garde le jugement de 0.5.0, l\'hôte reste caché', async () => {
     assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Refund policy' }), false);
-    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Refunds within 30 days' }));
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Refunds within 30 days' }));
     assert.doesNotMatch(renderTree(page.root()), /Refund|Request refund/);
-    assert.doesNotMatch(page.rendered(), /Refund|Request refund/);
-    // `resolve` juge l'élément seul comme l'arbre : à travers l'hôte, jusqu'au slot.
+    // `resolve` juge l'élément seul comme l'arbre : derrière la même frontière.
     const outcome = await page.driver().resolve({ primary: { role: 'button', name: 'Request refund' } });
-    assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
-    // À travers deux slots imbriqués.
+    assert.equal(outcome.found, true);
     assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Nested policy' }), false);
-    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Slotted twice' }));
   });
 
-  /**
-   * Une racine fermée ne dit pas où elle peint ses enfants : jugés sur leur
-   * propre boîte, comme en 0.5.0, sans rendre l'hôte visible.
-   */
   it('sous une racine fermée, le jugement de 0.5.0', () => {
     assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Closed toast' }));
     assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Closed policy' }), false);
-  });
-});
-
-/**
- * Les règles là où la propriété s'applique, chacune vérifiée sur ce que
- * Chromium peint : une position ou un effet sur un élément sans boîte, une
- * transformation sur une boîte en ligne, un `container-type` ne retiennent pas
- * un `fixed` ; une marge de rognage, un `::details-content` rendu visible
- * laissent voir ; un `<svg>` de taille nulle, `content-visibility:auto` sur une
- * boîte vide cachent.
- */
-const RULES = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Rules</title>
-<style>details.teaser::details-content { content-visibility: visible; display: block; }</style></head>
-<body>
-  <div style="height:0;overflow:hidden"><div style="display:contents;position:relative"><p style="position:absolute;top:300px;margin:0">Escapes a positioned contents</p></div></div>
-  <div style="height:0;overflow:hidden"><span style="transform:translateX(0)"><b style="position:fixed;top:330px;left:10px">Escapes an inline transform</b></span></div>
-  <div style="height:0;overflow:hidden"><div style="container-type:inline-size"><p style="position:fixed;top:360px;left:10px;margin:0">Escapes a size container</p></div></div>
-  <div style="height:0;overflow:hidden"><span style="contain:paint"><b style="position:fixed;top:390px;left:10px">Escapes an inline containment</b></span></div>
-  <div style="height:0;overflow:hidden"><div style="will-change:transform"><p style="position:fixed;top:420px;left:10px;margin:0">Held by will-change</p></div></div>
-  <div style="height:0;overflow:hidden"><div style="translate:0 0"><p style="position:fixed;top:450px;left:10px;margin:0">Held by translate</p></div></div>
-  <div style="height:0;overflow:hidden"><span style="filter:blur(0)"><b style="position:fixed;top:480px;left:10px">Held by an inline filter</b></span></div>
-  <div style="height:0;overflow:hidden"><div style="content-visibility:auto"><p style="position:fixed;top:510px;left:10px;margin:0">Held by content-visibility</p></div></div>
-  <div style="height:0;overflow:clip;overflow-clip-margin:40px"><p style="margin:0">Painted in the clip margin</p></div>
-  <div style="height:40px"></div>
-  <div style="height:0;overflow:hidden;overflow-clip-margin:40px"><p style="margin:0">Hidden despite a clip margin</p></div>
-  <div style="height:0;content-visibility:auto"><p>Collapsed under content-visibility</p></div>
-  <details class="teaser"><summary>Teaser</summary><p>Shown although closed</p></details>
-  <svg width="0" height="0" role="img" aria-label="Brand"><text x="0" y="15">Brand mark</text></svg>
-  <button style="display:contents" aria-label="Close"><svg aria-hidden="true" width="16" height="16"><rect width="16" height="16"></rect></svg></button>
-  <div style="display:contents;overflow:hidden"><button>Inside a clipping contents</button></div>
-</body></html>`;
-
-describe('visibilité observée sur Chromium, là où chaque propriété s\'applique', () => {
-  const page = observedPage(RULES);
-
-  it('ce qui ne fournit pas de bloc conteneur laisse échapper un absolute ou un fixed', () => {
-    for (const name of [
-      'Escapes a positioned contents',
-      'Escapes an inline transform',
-      'Escapes a size container',
-      'Escapes an inline containment',
-    ]) {
-      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
-    }
-  });
-
-  it('ce qui en fournit un retient le fixed dans le rogneur', () => {
-    for (const name of ['Held by will-change', 'Held by translate', 'Held by an inline filter', 'Held by content-visibility']) {
-      assert.ok(check(page.root(), 'absent', { role: 'text', name }), name);
-    }
-  });
-
-  it('une marge de rognage laisse voir, overflow:hidden non', () => {
-    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Painted in the clip margin' }));
-    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Hidden despite a clip margin' }));
-  });
-
-  it('content-visibility:auto sur une boîte vide rogne comme contain:paint', () => {
-    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Collapsed under content-visibility' }));
-  });
-
-  it('un <details> fermé dont la feuille montre ::details-content laisse voir son contenu', () => {
-    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Shown although closed' }));
-    assert.match(page.rendered(), /text "Shown although closed"/);
-  });
-
-  it('un <svg> de taille nulle ne montre rien, ni lui ni son texte', () => {
-    assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Brand' }), false);
-    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Brand mark' }));
-    assert.doesNotMatch(renderTree(page.root()), /Brand/);
-  });
-
-  /**
-   * L'icône est `aria-hidden` : hors de l'arbre, mais c'est elle qui peint le
-   * bouton sans boîte. Ne pas la compter cachait un bouton que l'on voit.
-   */
-  it('un bouton sans boîte peint par une icône aria-hidden est visible', () => {
-    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Close' }));
-    assert.match(page.rendered(), /button "Close"/);
-  });
-
-  it('display:contents ne rogne pas, même en overflow:hidden', () => {
-    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Inside a clipping contents' }));
   });
 });
 
@@ -439,14 +358,15 @@ describe('visibilité observée sur Chromium, sous un body en overflow:hidden', 
 
 /**
  * Une propriété ne cache que là où Chromium l'applique. `opacity` ne
- * s'applique pas à un élément sans boîte ; `content-visibility` pas davantage,
- * ni à une boîte en ligne, ni à une ligne de table, ni à un `::details-content`
- * en `display:contents`. Les cacher quand même donnait un faux rouge — et
- * `absent` vert — sur ce que l'utilisateur voit, là où 0.5.0 voyait juste.
+ * s'applique pas à un élément sans boîte ; ce que `content-visibility:hidden`
+ * et un `<details>` fermé sautent, c'est Chromium qui le dit
+ * (`checkVisibility()`) : ni une boîte en ligne, ni une ligne de table, ni un
+ * groupe SVG, ni un `::details-content` en `display:contents`. Les cacher quand
+ * même donnait un faux rouge — et `absent` vert — sur ce que l'utilisateur
+ * voit, là où 0.5.0 voyait juste.
  *
- * `content-visibility:auto` loin de l'écran saute son contenu : sa boîte vide
- * vient de la containment, pas de l'auteur, et le contenu reste rendu une fois
- * la page défilée.
+ * `content-visibility:auto` loin de l'écran saute son contenu : la section,
+ * qui n'est pas simple, garde le jugement de 0.5.0, et son contenu aussi.
  */
 const APPLIES = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Applies</title>
@@ -493,9 +413,9 @@ describe('visibilité observée sur Chromium, seulement là où la propriété s
     assert.ok(check(page.root(), 'visible', { role: 'cell', name: 'Row ignores content-visibility' }));
     const outcome = await page.driver().resolve({ primary: { role: 'cell', name: 'Row ignores content-visibility' } });
     assert.equal(outcome.found, true);
-    // Là où elle s'applique, elle cache : sur un bloc, et sur un groupe SVG.
+    // Là où elle s'applique, elle cache : sur un bloc. Chromium peint le groupe SVG.
     assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Block applies content-visibility' }));
-    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Hidden SVG group' }));
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Hidden SVG group' }));
   });
 
   /** `overflow` rogne au bord de la boîte de remplissage : une bordure ne la remplit pas. */
@@ -504,9 +424,14 @@ describe('visibilité observée sur Chromium, seulement là où la propriété s
     assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Clipped in an empty padding box' }));
   });
 
-  it('preserve-3d et will-change:contain retiennent le fixed dans le rogneur', () => {
+  /**
+   * Un `fixed` sous un rogneur : QAI ne cherche pas son bloc conteneur. Le
+   * jugement de 0.5.0 — un faux vert connu —, et rien de plus : le rogneur et
+   * l'emballage restent cachés, le texte reste hors du rendu au modèle.
+   */
+  it('un fixed sous un rogneur garde le jugement de 0.5.0, et ses emballages aussi', () => {
     for (const name of ['Held by preserve-3d', 'Held by will-change contain']) {
-      assert.ok(check(page.root(), 'absent', { role: 'text', name }), name);
+      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
       assert.doesNotMatch(renderTree(page.root()), new RegExp(name), name);
     }
   });
@@ -528,7 +453,8 @@ describe('visibilité observée sur Chromium, seulement là où la propriété s
     assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Load more' }));
     assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Order total 42' }));
     assert.equal(check(page.root(), 'absent', { role: 'text', name: 'Order total 42' }), false);
-    assert.match(page.rendered(), /button "Load more"/);
+    // La section, de hauteur nulle, garde le jugement de 0.5.0 : hors du rendu, avec son contenu.
+    assert.equal(byTestId(page.root(), 'plus')?.state.visible, false);
     const target = { primary: { role: 'button' as const, name: 'Load more' } };
     assert.equal((await page.driver().resolve(target)).found, true);
     await page.driver().act({ kind: 'click', target });
@@ -536,11 +462,11 @@ describe('visibilité observée sur Chromium, seulement là où la propriété s
 });
 
 /**
- * Le contexte au bout d'un slot ne dépend pas de l'enfant slotté : calculé une
- * fois par slot, et chaque maillon de la racine shadow jugé une fois. Sans cela,
- * chaque enfant refaisait la chaîne entière — un coût en enfants × profondeur.
+ * Un slot est une frontière : aucun maillon de la racine shadow n'est lu. Le
+ * coût reste celui des éléments de la page, quelle que soit la profondeur du
+ * slot — il croissait en enfants × profondeur quand le contexte la traversait.
  */
-describe('visibilité à travers un slot profond, jugée une fois par slot', () => {
+describe('visibilité à travers un slot profond', () => {
   it('le nombre de boîtes lues ne croît pas avec la profondeur du slot', async () => {
     const browser = await chromium.launch();
     try {
@@ -574,10 +500,237 @@ describe('visibilité à travers un slot profond, jugée une fois par slot', () 
         }
       });
       assert.equal(visible, rows);
-      // Une lecture par élément de la page, plus la chaîne du slot une fois.
-      assert.ok(reads < rows + 30, `${reads} boîtes lues pour ${rows} lignes`);
+      // Une lecture par élément de la page, rien de la racine shadow.
+      assert.ok(reads < rows + 10, `${reads} boîtes lues pour ${rows} lignes`);
     } finally {
       await browser.close();
+    }
+  });
+});
+
+/** Ce qu'une sonde dit d'un élément marqué `data-testid`. */
+interface Probe {
+  id: string;
+  /** Le verdict de QAI dans l'arbre complet (absent de l'arbre : invisible). */
+  tree: boolean;
+  /** Le verdict de QAI sur l'élément seul, comme `resolve` le décrit. */
+  alone: boolean;
+  /** Le verdict de 0.5.0 : sa boîte et son propre style. */
+  legacy: boolean;
+  /** Ce que Chromium peint : cacher l'élément et ses descendants change la capture. */
+  painted: boolean;
+  /** `data-expect` : le verdict attendu. */
+  expect?: boolean;
+  /** `data-legacy` : un élément non simple est sur le chemin, le verdict doit être celui de 0.5.0. */
+  mustLegacy: boolean;
+}
+
+/**
+ * Chaque sonde d'une page, jugée par QAI, par 0.5.0 et par les pixels.
+ *
+ * La vérité peinte vient de Chromium lui-même : une capture de la page entière,
+ * puis une autre où l'élément et ses descendants sont en `visibility:hidden`.
+ * Une capture n'est prise comme référence qu'une fois stable — la première
+ * diffère parfois de la suivante, et une modale cachée puis remontrée déplace le
+ * focus.
+ */
+async function probe(html: string): Promise<Probe[]> {
+  const browser = await chromium.launch();
+  try {
+    const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await tab.setContent(html);
+    await tab.evaluate(`globalThis.__collect = ${collectTree.toString()}`);
+    const rows: Probe[] = await tab.evaluate(() => {
+      const collect = (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect;
+      const tree = new Map<string, boolean>();
+      const visit = (node: UINode): void => {
+        if (node.testId !== undefined) tree.set(node.testId, node.state.visible);
+        node.children.forEach(visit);
+      };
+      visit(collect(document.body, { interactiveOnly: false }));
+      return Array.from(document.querySelectorAll<HTMLElement>('[data-testid]')).map((el) => {
+        const id = el.dataset['testid'] ?? '';
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        const expect = el.dataset['expect'];
+        return {
+          id,
+          tree: tree.get(id) ?? false,
+          alone: collect(el, { interactiveOnly: false, maxDepth: 0 }).state.visible,
+          legacy:
+            rect.width > 0 &&
+            rect.height > 0 &&
+            style.visibility !== 'hidden' &&
+            style.display !== 'none' &&
+            Number.parseFloat(style.opacity) !== 0,
+          painted: false,
+          ...(expect === undefined ? {} : { expect: expect === '1' }),
+          mustLegacy: el.hasAttribute('data-legacy'),
+        };
+      });
+    });
+    const capture = () => tab.screenshot({ fullPage: true, caret: 'hide', animations: 'disabled' });
+    const stable = async (): Promise<Buffer> => {
+      let last = await capture();
+      for (let next = await capture(); !next.equals(last); next = await capture()) last = next;
+      return last;
+    };
+    const hide = (id: string) =>
+      tab.evaluate((target) => {
+        const el = document.querySelector(`[data-testid="${target}"]`);
+        if (el === null) return;
+        const saved = [el, ...Array.from(el.querySelectorAll('*'))].map((each) => [each, each.getAttribute('style')] as const);
+        (globalThis as unknown as { __saved: typeof saved }).__saved = saved;
+        for (const [each] of saved) (each as HTMLElement).style.setProperty('visibility', 'hidden', 'important');
+      }, id);
+    const restore = () =>
+      tab.evaluate(() => {
+        const saved = (globalThis as unknown as { __saved: (readonly [Element, string | null])[] }).__saved;
+        for (const [each, style] of saved) {
+          if (style === null) each.removeAttribute('style');
+          else each.setAttribute('style', style);
+        }
+      });
+    let reference = await stable();
+    for (const row of rows) {
+      // Une référence qui a bougé pendant la sonde (charge de la machine) la fait recommencer.
+      for (let tries = 0; ; tries += 1) {
+        await hide(row.id);
+        const hidden = await stable();
+        await restore();
+        const after = await stable();
+        row.painted = !hidden.equals(reference) && !hidden.equals(after);
+        const moved = !after.equals(reference);
+        reference = after;
+        if (!moved || tries === 2) break;
+      }
+    }
+    return rows;
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
+ * Les invariants de la visibilité prudente, sur chaque sonde : jamais un
+ * verdict à la fois différent de 0.5.0 et faux ; le même verdict seul et dans
+ * l'arbre ; celui de 0.5.0 dès qu'un élément non simple est sur le chemin.
+ */
+function assertPrudent(rows: readonly Probe[]): void {
+  assert.ok(rows.length > 0);
+  for (const row of rows) {
+    const where = `${row.id} (QAI ${row.tree}, 0.5.0 ${row.legacy}, painted ${row.painted})`;
+    assert.ok(row.tree === row.legacy || row.tree === row.painted, `${where}: a new verdict, and a wrong one`);
+    assert.equal(row.alone, row.tree, `${where}: judged otherwise alone`);
+    if (row.mustLegacy) assert.equal(row.tree, row.legacy, `${where}: not 0.5.0's verdict on a non-plain path`);
+    if (row.expect !== undefined) assert.equal(row.tree, row.expect, where);
+  }
+}
+
+const fixturePage = (name: string): Promise<string> => readFile(`fixtures/visibility/${name}`, 'utf8');
+
+/**
+ * Chaque constat des trois relectures de #53 sur la visibilité web
+ * (fixtures/visibility/findings.html, un bloc par constat) : la vérité peinte
+ * par une règle sûre, ou exactement le jugement de 0.5.0.
+ */
+describe('visibilité prudente : chaque constat des relectures de #53', () => {
+  let rows: Probe[];
+  before(async () => {
+    rows = await probe(await fixturePage('findings.html'));
+  });
+
+  it('jamais un verdict nouveau et faux, le même seul et dans l\'arbre', () => {
+    assertPrudent(rows);
+  });
+
+  it('la page exerce bien des jugements nouveaux, montrés et cachés', () => {
+    const changed = rows.filter((row) => row.tree !== row.legacy);
+    assert.ok(changed.some((row) => row.tree), 'shown where 0.5.0 hid');
+    assert.ok(changed.some((row) => !row.tree), 'hidden where 0.5.0 showed');
+  });
+});
+
+/**
+ * Une CSS exotique sur le chemin — positionnement, transformations, effets,
+ * SVG, top layer, `content-visibility:auto`, shadow DOM, iframes : le jugement
+ * de 0.5.0, à l'identique (fixtures/visibility/exotic.html).
+ */
+describe('visibilité prudente : le jugement de 0.5.0 sur tout chemin non simple', () => {
+  let rows: Probe[];
+  before(async () => {
+    rows = await probe(await fixturePage('exotic.html'));
+  });
+
+  it('jamais un verdict nouveau et faux, et celui de 0.5.0 partout où le chemin n\'est pas simple', () => {
+    assertPrudent(rows);
+    assert.ok(rows.filter((row) => row.mustLegacy).length >= 30);
+  });
+
+  /** `content-visibility:auto` loin de l'écran : non peint, mais à un défilement. */
+  it('content-visibility:auto loin de l\'écran : le jugement de 0.5.0', async () => {
+    const far = await probe(`<!doctype html><html><head><style>p, button { background: #c00; }</style></head><body>
+      <div style="height:1500px"></div>
+      <section data-testid="far-section" data-legacy style="content-visibility:auto"><button data-testid="far-button" data-legacy>Load more</button></section>
+      <section data-testid="far-collapsed" data-legacy style="content-visibility:auto;height:0;overflow:hidden"><p data-testid="far-collapsed-text" data-legacy>Collapsed answer</p></section>
+    </body></html>`);
+    assertPrudent(far);
+  });
+});
+
+/**
+ * Les pièges du banc de mesure que la visibilité prudente corrige, sur une page
+ * générique qui reproduit chaque motif (fixtures/visibility/traps.html). Les
+ * jugements nouveaux portent sur des chemins simples : chacun reste corrigé.
+ */
+
+
+describe('visibilité prudente : les pièges du banc restent corrigés', async () => {
+  const page = observedPage(await fixturePage('traps.html'));
+  const text = (name: string): Locator => ({ role: 'text', name });
+
+  it('a5 : le contenu d\'un emballage display:contents est visible et rendu au modèle', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'group', name: 'Tarif' }));
+    assert.ok(check(page.root(), 'visible', text('12,00 €')));
+    assert.match(page.rendered(), /group "Tarif"/);
+  });
+
+  it('a6 : le doublon replié avant l\'élément visible est caché, et seul le visible est rendu', () => {
+    // Caché, sans descendant visible : hors de l'arbre, comme toute feuille cachée.
+    const groups = byName(page.root(), 'Solde');
+    assert.deepEqual(groups.map((group) => group.state.visible), [true]);
+    assert.equal(page.rendered().match(/group "Solde"/g)?.length, 1);
+    assert.ok(check(page.root(), 'absent', text('350,00 € replié')));
+  });
+
+  it('a7, v1, v2, v3 : ce qui est transparent, replié ou fermé est absent avant le geste', () => {
+    for (const name of ['Rapport enregistré', 'Livraison offerte', 'Code BIENVENUE10', 'Retour sous 30 jours']) {
+      assert.equal(check(page.root(), 'visible', text(name)), false, name);
+      assert.ok(check(page.root(), 'absent', text(name)), name);
+      assert.doesNotMatch(page.rendered(), new RegExp(name), name);
+    }
+  });
+
+  it('v4 : un conteneur de hauteur nulle à enfants flottants est visible et rendu', () => {
+    const container = byTestId(page.root(), 'vignettes');
+    assert.equal(container?.rect.height, 0, 'la page doit bien produire une boîte de hauteur nulle');
+    assert.equal(container?.state.visible, true);
+    assert.ok(check(page.root(), 'visible', { role: 'group', name: 'Disponibilité' }));
+    assert.match(page.rendered(), /text "En stock"/);
+    assert.match(renderTree(page.root()), /text "2 ans"/);
+  });
+
+  it('v5 : l\'enfant visibility:visible d\'un parent caché est rendu, avec le parent', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'group', name: 'Offre membre' }));
+    assert.match(page.rendered(), /text "Prix membre 24,00 €"/);
+    assert.equal(check(page.root(), 'visible', { role: 'heading', name: 'Offre réservée' }), false);
+  });
+
+  it('a7, v1, v2, v3 : après le geste, le même contenu est visible', async () => {
+    await page.driver().act({ kind: 'click', target: { primary: { role: 'button', name: 'Tout montrer' } } });
+    const after = (await page.driver().observe()).root;
+    for (const name of ['Rapport enregistré', 'Livraison offerte', 'Code BIENVENUE10', 'Retour sous 30 jours']) {
+      assert.ok(check(after, 'visible', text(name)), name);
     }
   });
 });

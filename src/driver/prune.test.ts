@@ -324,35 +324,45 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
   });
 
   /**
-   * Les règles de visibilité de l'observation 5. L'élagage ne relit pas la
-   * page : il prend le drapeau `visible` de l'arbre complet, et doit rendre ce
-   * que le collecteur élague sous les mêmes règles, y compris quand un emballage
-   * sans boîte n'est visible que par son contenu.
+   * Les règles de visibilité de l'observation 5, chacune sur un chemin simple
+   * et sur un chemin qui ne l'est pas. L'élagage ne relit pas la page : il prend
+   * le drapeau `visible` de l'arbre complet, et doit rendre ce que le collecteur
+   * élague sous les mêmes règles, y compris quand un emballage n'est visible que
+   * par son contenu. Les emballages sont nommés, ou ont deux enfants : leur
+   * verdict décide de ce que l'élagage garde, et une règle appliquée autrement
+   * dans un mode que dans l'autre casse la comparaison.
    */
   const VISIBILITY = `<!doctype html><html lang="en"><body>
     <h2>Visibility</h2>
-    <div data-testid="contents" style="display:contents"><h1>Inside contents</h1><p>Second line</p></div>
-    <div data-testid="contents-alone" style="display:contents"><p>Alone in contents</p></div>
-    <button data-testid="contents-button" style="display:contents">Contents button</button>
-    <div data-testid="floats"><div style="float:left">Float A</div><div style="float:left">Float B</div></div>
+    <div role="group" aria-label="Contents wrapper" style="display:contents"><h1>Inside contents</h1><p>Second line</p></div>
+    <div role="group" aria-label="Bare text wrapper" style="display:contents">Bare text in contents</div>
+    <button style="display:contents">Contents button</button>
+    <button style="display:contents" aria-label="Icon button"><span aria-hidden="true" style="display:inline-block;width:16px;height:16px"></span></button>
+    <div role="group" aria-label="Floats"><div style="float:left">Float A</div><div style="float:left">Float B</div></div>
     <div style="clear:both"></div>
-    <div data-testid="accordion" style="height:0;overflow:hidden"><p>Collapsed text</p><button>Collapsed button</button></div>
-    <div data-testid="clip-x" style="height:0;overflow-x:clip"><p>Overflows downward</p></div>
-    <div data-testid="contained" style="height:0;contain:paint"><p>Contained text</p></div>
-    <div data-testid="transparent" style="opacity:0"><p>Transparent text</p><button>Transparent button</button></div>
-    <div data-testid="skipped" style="content-visibility:hidden"><p>Skipped content</p></div>
-    <details data-testid="closed"><summary>Closed summary</summary><p>Closed content</p><button>Closed button</button></details>
-    <details open data-testid="open"><summary>Open summary</summary><p>Open content</p></details>
-    <div data-testid="vis-hidden" style="visibility:hidden"><p>Hidden text</p><p style="visibility:visible">Visible again</p></div>
-    <div data-testid="clipper" style="height:0;overflow:hidden">
-      <div data-testid="between"><span style="position:absolute;top:500px;left:10px">Escaped absolute</span></div>
+    <div role="group" aria-label="Clip x" style="height:0;overflow-x:clip"><p>Overflows downward</p><p>Second overflow</p></div>
+    <div role="group" aria-label="Hidden parent" style="visibility:hidden"><p>Hidden text</p><p style="visibility:visible">Visible again</p></div>
+    <div role="group" aria-label="Accordion" style="height:0;overflow:hidden"><p>Collapsed text</p><button>Collapsed button</button></div>
+    <div style="height:0;overflow:hidden;border-top:1px solid"><p>Border clipped</p></div>
+    <div role="group" aria-label="Transparent" style="opacity:0"><p>Transparent text</p><button style="position:absolute;top:0">Transparent positioned</button></div>
+    <div style="content-visibility:hidden"><p>Skipped content</p></div>
+    <span style="content-visibility:hidden"><b>Inline not skipped</b></span>
+    <details><summary>Closed summary</summary><p>Closed content</p><button>Closed button</button></details>
+    <details open><summary>Open summary</summary><p>Open content</p></details>
+    <button style="display:contents" aria-label="Copy"><link style="display:block;width:40px;height:40px"></button>
+    <div role="group" aria-label="Clipper" style="height:0;overflow:hidden">
+      <div role="group" aria-label="Between"><span style="position:absolute;top:500px;left:10px">Escaped absolute</span><p>Inside between</p></div>
       <p>Clipped sibling</p>
       <span style="position:fixed;top:520px;left:10px">Escaped fixed</span>
-      <div popover="manual" id="pop" data-testid="pop"><button>Popover button</button></div>
+      <div popover="manual" id="pop"><div role="group" aria-label="Popover contents" style="display:contents"><button>Popover button</button><p>Popover text</p></div></div>
     </div>
-    <div data-testid="positioned" style="position:relative;height:0;overflow:hidden"><span style="position:absolute;top:0">Contained absolute</span></div>
-    <div data-testid="transformed" style="transform:translateX(0);height:0;overflow:hidden"><span style="position:fixed;top:540px">Contained fixed</span></div>
-    <div data-testid="dialog-host" style="opacity:0"><div><dialog id="dlg"><button>Dialog button</button></dialog></div><p>Behind the dialog</p></div>
+    <div style="position:relative;height:0;overflow:hidden"><span style="position:absolute;top:0">Contained absolute</span></div>
+    <div style="transform:translateX(0);height:0;overflow:hidden"><span style="position:fixed;top:540px">Contained fixed</span></div>
+    <div style="height:0;contain:paint"><p>Contained text</p></div>
+    <div role="group" aria-label="Transformed floats" style="transform:translateX(0)"><div style="float:left">Float C</div><div style="float:left">Float D</div></div>
+    <div style="clear:both"></div>
+    <div style="position:absolute;top:600px;left:10px"><div role="group" aria-label="Contents under absolute" style="display:contents"><p>Under absolute</p><p>Under absolute too</p></div></div>
+    <div role="group" aria-label="Faded host" style="opacity:0"><div><dialog id="dlg"><button>Dialog button</button><p>Dialog text</p></dialog></div><p>Behind the dialog</p></div>
     <script>
       const define = (name, mode, html) => customElements.define(name, class extends HTMLElement {
         constructor() { super(); this.attachShadow({ mode }).innerHTML = html; }
@@ -361,13 +371,41 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       define('x-toast', 'open', '<div style="position:fixed;top:560px;left:10px"><slot></slot></div>');
       define('c-collapse', 'closed', '<div style="height:0;overflow:hidden"><slot></slot></div>');
     </script>
-    <x-collapse data-testid="shadow-collapse" style="display:block"><p>Shadow collapsed</p></x-collapse>
+    <x-collapse role="group" aria-label="Shadow collapse" style="display:block"><p>Shadow collapsed</p><p>Shadow collapsed too</p></x-collapse>
     <div style="height:0;overflow:hidden"><x-toast><p>Shadow toast</p></x-toast></div>
-    <c-collapse data-testid="closed-host" style="display:block"><p>Closed slotted</p><button>Closed slotted button</button></c-collapse>
+    <c-collapse role="group" aria-label="Closed host" style="display:block"><p>Closed slotted</p><button>Closed slotted button</button></c-collapse>
     <script>document.getElementById('pop').showPopover(); document.getElementById('dlg').showModal();</script>
   </body></html>`;
 
-  it('rend exactement ce qu\'élague le pilote, sur chaque règle de visibilité', async () => {
+  /** Le verdict de chaque nom, sur un arbre : absent de l'arbre, il est invisible. */
+  function verdicts(root: UINode): Map<string, boolean> {
+    const out = new Map<string, boolean>();
+    for (const each of everyNode(root)) if (each.name !== '') out.set(each.name, (out.get(each.name) ?? false) || each.state.visible);
+    return out;
+  }
+
+  /** Le jugement attendu de chaque règle, sur un chemin simple ou non. */
+  const JUDGED: Record<string, boolean> = {
+    // Montrés par leur contenu, au bout d'un chemin simple.
+    'Contents wrapper': true, 'Bare text wrapper': true, 'Contents button': true, 'Icon button': true,
+    Floats: true, 'Clip x': true, 'Hidden parent': true, 'Visible again': true, 'Hidden text': false,
+    // Cachés par une règle sûre : rognés, transparents, sautés.
+    Accordion: false, 'Collapsed text': false, 'Collapsed button': false, 'Border clipped': false,
+    Transparent: false, 'Transparent text': false, 'Transparent positioned': false,
+    'Skipped content': false, 'Inline not skipped': true, 'Closed summary': true, 'Closed content': false,
+    'Closed button': false, 'Open content': true, Copy: false,
+    Clipper: false, Between: false, 'Inside between': false, 'Clipped sibling': false,
+    // Un chemin non simple : le jugement de 0.5.0, à l'identique.
+    'Escaped absolute': true, 'Escaped fixed': true, 'Popover button': true, 'Popover text': true,
+    'Popover contents': false, 'Contained absolute': true, 'Contained fixed': true, 'Contained text': true,
+    'Transformed floats': false, 'Contents under absolute': false, 'Under absolute': true,
+    'Faded host': false, 'Dialog button': true, 'Dialog text': true, 'Behind the dialog': false,
+    // Derrière une frontière shadow : le jugement de 0.5.0.
+    'Shadow collapse': false, 'Shadow collapsed': true, 'Shadow toast': true,
+    'Closed host': false, 'Closed slotted button': true,
+  };
+
+  it('rend exactement ce qu\'élague le pilote, sur chaque règle de visibilité, simple ou non', async () => {
     const server = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(VISIBILITY);
@@ -378,44 +416,55 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     try {
       await driver.launch({ entry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
       const pair = await readBoth(driver);
-      const full = (await driver.observe()).root;
-      // Chaque règle a bien jugé : sinon la comparaison ne prouverait rien.
-      const nodes = everyNode(full);
-      const byTestId = new Map(nodes.flatMap((each) => (each.testId === undefined ? [] : [[each.testId, each] as const])));
-      const names = new Set(nodes.map((each) => each.name));
-      // Sans boîte, ou de taille nulle, et visibles par leur contenu.
-      for (const testId of ['contents', 'contents-alone', 'contents-button', 'floats', 'clip-x', 'clipper', 'between']) {
-        const found = byTestId.get(testId);
-        assert.ok(found !== undefined && found.state.visible, testId);
-        assert.ok(found.rect.width === 0 || found.rect.height === 0, testId);
+      // Chaque règle a bien jugé, dans les deux arbres : sinon la comparaison ne prouverait rien.
+      for (const root of [(await driver.observe()).root, pair.pruned]) {
+        const judged = verdicts(root);
+        for (const [name, visible] of Object.entries(JUDGED)) {
+          if (root === pair.pruned && !judged.has(name)) continue;
+          assert.equal(judged.get(name) ?? false, visible, name);
+        }
       }
-      // Échappés du rognage ou de l'opacité, et ce qui reste montré.
-      for (const name of [
-        'Inside contents', 'Alone in contents', 'Float A', 'Overflows downward', 'Closed summary', 'Open content',
-        'Visible again', 'Escaped absolute', 'Escaped fixed', 'Popover button', 'Dialog button', 'Shadow toast',
-      ]) {
-        assert.ok(names.has(name), name);
-      }
-      // Cachés par un ancêtre : hors des deux arbres, avec l'ancêtre qui ne montre rien.
-      for (const name of [
-        'Collapsed text', 'Collapsed button', 'Contained text', 'Transparent text', 'Transparent button',
-        'Skipped content', 'Closed content', 'Closed button', 'Hidden text', 'Clipped sibling',
-        'Contained absolute', 'Contained fixed', 'Behind the dialog', 'Shadow collapsed',
-      ]) {
-        assert.equal(names.has(name), false, name);
-      }
-      for (const testId of ['accordion', 'contained', 'transparent', 'skipped', 'positioned', 'transformed', 'shadow-collapse']) {
-        assert.equal(byTestId.has(testId), false, testId);
-      }
-      // Sous une racine fermée : chacun sur sa boîte, comme en 0.5.0, l'hôte invisible gardé pour ses enfants.
-      assert.equal(byTestId.get('closed-host')?.state.visible, false);
-      assert.ok(nodes.some((each) => each.name === 'Closed slotted button' && each.state.visible));
-      // L'élagage efface un emballage sans boîte à enfant unique, et lui prend son identifiant.
-      const shown = renderTree(pair.pruned);
-      assert.match(shown, /text "Alone in contents" #contents-alone/);
-      assert.match(shown, /text "Escaped absolute" #between/);
-      assert.match(shown, /group #clipper/);
       assertSame([pair], 'visibility');
+    } finally {
+      await driver.dispose();
+    }
+  });
+
+  /** Les pages des tests de visibilité : chaque constat de #53, la CSS exotique, les pièges du banc. */
+  for (const page of ['findings.html', 'exotic.html', 'traps.html']) {
+    it(`rend exactement ce qu'élague le pilote, sur fixtures/visibility/${page}`, async () => {
+      const html = await readFile(`fixtures/visibility/${page}`, 'utf8');
+      const server = createServer((_request, response) => {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        response.end(html);
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      servers.push(server);
+      const driver = new PlaywrightWebDriver(() => chromium.launch());
+      try {
+        await driver.launch({ entry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
+        assertSame([await readBoth(driver)], page);
+      } finally {
+        await driver.dispose();
+      }
+    });
+  }
+
+  /** `body` ne rogne pas tant que la racine laisse son débordement `visible`. */
+  it('rend exactement ce qu\'élague le pilote, sous un body de hauteur nulle en overflow:hidden', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end('<!doctype html><html lang="en"><body style="height:0;overflow:hidden"><div style="float:left"><button>Float</button><p>Text</p></div></body></html>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const driver = new PlaywrightWebDriver(() => chromium.launch());
+    try {
+      await driver.launch({ entry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
+      const pair = await readBoth(driver);
+      assert.equal(pair.pruned.state.visible, true);
+      assert.match(renderTree(pair.pruned), /button "Float"/);
+      assertSame([pair], 'body');
     } finally {
       await driver.dispose();
     }

@@ -1,0 +1,37 @@
+<!doctype html>
+<!--
+  The traps of the measurement bench that visibility fixes, one generic page:
+  a5 a display:contents wrapper, a6 a collapsed hidden duplicate before the
+  visible one, a7 a transparent toast present before the gesture, v1 a
+  collapsed accordion, v2 an opacity:0 subtree, v3 a closed details, v4 a
+  zero-height container of floats, v5 a visibility:visible child under a
+  visibility:hidden parent. "Tout montrer" plays every gesture at once.
+-->
+<html lang="fr"><head><meta charset="utf-8"><title>Pièges</title>
+<style>
+  .grille { display: grid; grid-template-columns: 200px 1fr; }
+  .contenu { display: contents; }
+  .mobile { height: 0; overflow: hidden; }
+  .toast { position: fixed; bottom: 24px; right: 24px; opacity: 0; }
+  .panneau { height: 0; overflow: hidden; }
+  .promo { opacity: 0; padding: 12px; }
+  .vignettes > div { float: left; margin-right: 16px; }
+  .carte { visibility: hidden; padding: 12px; }
+  .carte .prix { visibility: visible; }
+  .ouvert { height: auto; opacity: 1; }
+</style></head>
+<body>
+  <div class="grille">
+    <div class="contenu" role="group" aria-label="Tarif"><span>Tarif</span><span>12,00 €</span></div>
+  </div>
+  <div class="mobile"><div role="group" aria-label="Solde"><span>350,00 € replié</span></div></div>
+  <div role="group" aria-label="Solde"><span>350,00 € affiché</span></div>
+  <div class="toast" id="toast" role="status"><p>Rapport enregistré</p></div>
+  <div class="panneau" id="panneau"><p>Livraison offerte</p></div>
+  <div class="promo" id="promo"><p>Code BIENVENUE10</p></div>
+  <details id="conditions"><summary>Conditions</summary><p>Retour sous 30 jours</p></details>
+  <div class="vignettes" data-testid="vignettes"><div role="group" aria-label="Disponibilité"><span>En stock</span></div><div role="group" aria-label="Garantie"><span>2 ans</span></div></div>
+  <div style="clear:both"></div>
+  <div class="carte" role="group" aria-label="Offre membre"><h2>Offre réservée</h2><p class="prix">Prix membre 24,00 €</p></div>
+  <button onclick="['toast', 'panneau', 'promo'].forEach((id) => document.getElementById(id).classList.add('ouvert')); document.getElementById('conditions').open = true;">Tout montrer</button>
+</body></html>

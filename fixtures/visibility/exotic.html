@@ -1,0 +1,85 @@
+<!doctype html>
+<!--
+  Exotic CSS on the path between an element and what would decide its
+  visibility: positioning, transforms, SVG, the top layer,
+  content-visibility:auto, shadow DOM, iframes. Every probe marked data-legacy
+  has a non-plain element on that path, so QAI must give it 0.5.0's verdict;
+  the plain controls carry data-expect. Escaping elements sit at distinct
+  places on the right so that no probe covers another.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Exotic</title>
+<style>
+  body { margin: 0; padding: 8px; font: 14px/18px sans-serif; width: 600px; }
+  p, b, span, li, button, a, td { background: #c00; color: #fff; }
+  section { margin: 0 0 12px; }
+  .clip { height: 0; overflow: hidden; }
+  .float { float: left; margin-right: 8px; }
+</style></head>
+<body>
+<script>
+  const define = (name, mode, html) => customElements.define(name, class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode }).innerHTML = html; }
+  });
+  define('e-slot', 'open', '<slot></slot>');
+  define('e-closed', 'closed', '<div style="height:0;overflow:hidden"><slot></slot></div>');
+</script>
+
+<!-- Plain controls: the new rules decide. -->
+<section><div class="clip"><div style="position:relative"><p data-testid="plain-clipped" data-expect="0">Plain path to the clipper</p></div></div></section>
+<section><div data-testid="plain-floats" data-expect="1"><span class="float" data-testid="plain-float" data-expect="1">Float</span></div><div style="clear:both"></div></section>
+<section><div style="opacity:0"><div style="position:absolute;top:0;left:0"><p data-testid="plain-faded-absolute" data-expect="0">Positioning does not escape opacity</p></div></div></section>
+<section><div class="clip"><iframe data-testid="plain-iframe" data-expect="0" srcdoc="<p>Framed</p>" style="height:30px;border:0"></iframe></div></section>
+
+<!-- Positioning on the path to a clipper. -->
+<section><div class="clip"><p data-testid="pos-absolute" data-legacy style="position:absolute;top:20px;left:700px;margin:0">Absolute, escapes</p></div></section>
+<section><div class="clip" style="position:relative"><p data-testid="pos-held" data-legacy style="position:absolute;top:0;margin:0">Absolute, held</p></div></section>
+<section><div class="clip"><p data-testid="pos-fixed" data-legacy style="position:fixed;top:50px;left:700px;margin:0">Fixed, escapes</p></div></section>
+<section><div class="clip"><p data-testid="pos-sticky" data-legacy style="position:sticky;top:0;margin:0">Sticky</p></div></section>
+<section><div class="clip"><div style="display:contents;position:relative"><p data-testid="pos-contents" data-legacy style="margin:0">Under a positioned contents</p></div></div></section>
+<section><div class="clip"><div style="position:absolute;top:80px;left:700px"><p data-testid="pos-inside-absolute" data-legacy style="margin:0">Inside an absolute</p></div></div></section>
+
+<!-- Transforms, effects and containment on the path, or on the clipper. -->
+<section><div class="clip" style="transform:scale(1)"><p data-testid="fx-transformed-clipper" data-legacy>Transformed clipper</p></div></section>
+<section><div class="clip"><div style="translate:0 0"><p data-testid="fx-translate" data-legacy>Translate</p></div></div></section>
+<section><div class="clip"><div style="rotate:0deg"><p data-testid="fx-rotate" data-legacy>Rotate</p></div></div></section>
+<section><div class="clip"><div style="perspective:100px"><p data-testid="fx-perspective" data-legacy>Perspective</p></div></div></section>
+<section><div class="clip"><div style="filter:blur(0)"><p data-testid="fx-filter" data-legacy>Filter</p></div></div></section>
+<section><div class="clip"><div style="backdrop-filter:blur(0)"><p data-testid="fx-backdrop" data-legacy>Backdrop filter</p></div></div></section>
+<section><div class="clip"><div style="contain:paint"><p data-testid="fx-contain" data-legacy>Contain</p></div></div></section>
+<section><div class="clip"><div style="container-type:inline-size"><p data-testid="fx-container" data-legacy>Container</p></div></div></section>
+<section><div class="clip"><div style="will-change:opacity"><p data-testid="fx-will-change" data-legacy>Will-change</p></div></div></section>
+<section><div class="clip"><div style="clip-path:inset(0)"><p data-testid="fx-clip-path" data-legacy>Clip-path</p></div></div></section>
+<section><div class="clip"><div style="content-visibility:auto"><p data-testid="fx-cv-auto" data-legacy>Content-visibility auto on the path</p></div></div></section>
+<section><div style="height:0;contain:paint"><p data-testid="fx-contain-clipper" data-legacy>Contained clipper</p></div></section>
+<section><div style="height:0;overflow:hidden;overflow-clip-margin:20px"><p data-testid="fx-margin-hidden" data-legacy>Clip margin on overflow hidden</p></div></section>
+
+<!-- A wrapper shown by its content only on a plain path. -->
+<section><div data-testid="show-transformed" data-legacy style="transform:translateX(0)"><span class="float">Float A</span></div><div style="clear:both"></div></section>
+<section><div data-testid="show-contained" data-legacy style="contain:layout"><span class="float">Float B</span></div><div style="clear:both"></div></section>
+<section style="position:relative;height:24px"><div style="position:absolute;top:0;left:0"><div data-testid="show-under-absolute" data-legacy style="display:contents"><span>Under an absolute</span></div></div></section>
+<section><div style="filter:blur(0)"><div data-testid="show-hidden-parent" data-legacy style="visibility:hidden"><span style="visibility:visible">Under a filter</span></div></div></section>
+
+<!-- SVG. -->
+<section><div class="clip"><svg data-testid="svg-clipped" data-legacy width="20" height="20"><rect width="20" height="20" fill="#c00"></rect></svg></div></section>
+<section><svg width="300" height="24"><foreignObject width="300" height="24"><div data-testid="svg-foreign-contents" data-legacy style="display:contents"><span>In a foreignObject</span></div></foreignObject></svg></section>
+
+<!-- The top layer. -->
+<section><div class="clip"><dialog id="modal" data-testid="top-modal" data-legacy style="margin:0;top:110px;left:700px;padding:0;border:0"><p data-testid="top-modal-text" data-legacy style="margin:0">Modal under a clipper</p></dialog></div></section>
+<section><div class="clip"><div id="pop" popover="manual" data-testid="top-popover" data-legacy style="margin:0;top:140px;left:700px;padding:0;border:0"><div data-testid="top-popover-contents" data-legacy style="display:contents"><span>Contents in a popover</span></div></div></div></section>
+<section><div style="opacity:0"><div id="faded-pop" popover="manual" style="margin:0;top:170px;left:700px;padding:0;border:0"><p data-testid="top-faded-popover" data-legacy style="margin:0">Popover under opacity</p></div></div></section>
+
+<!-- Shadow DOM. -->
+<section><div class="clip"><e-slot data-testid="shadow-host" data-expect="0"><p data-testid="shadow-slotted-clipped" data-legacy>Slotted under a clipper</p></e-slot></div></section>
+<section><div style="opacity:0"><e-slot><p data-testid="shadow-slotted-faded" data-legacy>Slotted under opacity</p></e-slot></div></section>
+<section><e-closed data-testid="shadow-closed-host" data-legacy style="display:block"><p data-testid="shadow-closed-slotted" data-legacy>Slotted in a closed root</p></e-closed></section>
+<section><e-slot data-testid="shadow-contents-host" data-legacy style="display:contents"><span data-testid="shadow-contents-slotted" data-legacy>Slotted in a box-less host</span></e-slot></section>
+
+<!-- iframes: the element is judged, its document is not walked. -->
+<section><div class="clip"><div style="transform:translateX(0)"><iframe data-testid="frame-transformed" data-legacy srcdoc="<p>Framed</p>" style="height:30px;border:0"></iframe></div></div></section>
+
+<script>
+  document.getElementById('modal').showModal();
+  document.getElementById('pop').showPopover();
+  document.getElementById('faded-pop').showPopover();
+</script>
+</body></html>
