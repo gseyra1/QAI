@@ -370,8 +370,11 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
    * XCUITest dit à l'écran entre les deux — elle prouverait que la boîte vide
    * ne rogne pas —, et seulement sur des cadres complets. Une intersection
    * d'aire nulle ne prouve rien. Un descendant d'un élément rogné que XCUITest
-   * dit aussi hors de l'écran l'est avec lui (`clippedAbove`), où qu'il soit :
-   * UIKit n'a pas l'équivalent des `absolute` et `fixed` du web.
+   * dit aussi hors de l'écran l'est avec lui (`clippedAbove`), où qu'il soit —
+   * UIKit n'a pas l'équivalent des `absolute` et `fixed` du web —, tant que
+   * chaque élément entre les deux est rogné lui aussi : un cadre vide ou
+   * inconnu coupe la chaîne, et sous lui, hors de ce que montrent ses
+   * ancêtres, le descendant garde le jugement de 0.5.0.
    *
    * Une boîte vide est rendue par un descendant que XCUITest dit à l'écran :
    * un conteneur SwiftUI de taille nulle montre ses enfants. Un descendant

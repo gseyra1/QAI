@@ -334,10 +334,11 @@ export function collectTree(
    *   le chemin jusqu'à elle est simple : rien n'y est positionné hors du flux,
    *   transformé, filtré, contenu, masqué, en SVG ou dans la top layer, donc
    *   rien ne peut s'en échapper, et le rognage est total.
-   * - Caché par sa propre opacité nulle, ou celle d'un ancêtre, sauf si un
-   *   élément de la top layer s'intercale ; caché quand Chromium dit le contenu
-   *   sauté (`checkVisibility()` : `content-visibility:hidden`, `<details>`
-   *   fermé), à travers n'importe quel élément.
+   * - Caché par sa propre opacité nulle, ou celle d'un ancêtre au repos dans
+   *   la fenêtre (`atRest`), sauf si un élément de la top layer s'intercale ;
+   *   caché quand Chromium dit le contenu sauté (`checkVisibility()` :
+   *   `content-visibility:hidden`, `<details>` fermé), à travers n'importe
+   *   quel élément.
    * - Montré, alors que 0.5.0 le cachait, par un descendant qui peint selon
    *   les règles nouvelles, quand tout son chemin, de la racine à ce
    *   descendant, est simple : un `display:contents`, un conteneur de
@@ -487,7 +488,7 @@ export function collectTree(
     legacy: boolean;
     /** Caché, par une règle sûre. */
     hidden: boolean;
-    /** Ce que l'élément transmet à ses enfants : un rognage total au bout d'un chemin simple, une opacité nulle. */
+    /** Ce que l'élément transmet à ses enfants : un rognage total au bout d'un chemin simple, une opacité nulle au repos. */
     clip: boolean;
     fade: boolean;
     kind?: Kind;
@@ -556,6 +557,23 @@ export function collectTree(
     );
   }
 
+  /**
+   * Une opacité nulle au repos, là où l'utilisateur regarde déjà : la boîte
+   * entière dans la fenêtre, son haut dans les trois premiers quarts de la
+   * hauteur sauf en `fixed`, qu'aucun défilement ne déplace (une révélation
+   * au défilement attend souvent que la boîte soit bien entrée), et aucune
+   * animation ni transition en cours, en attente ou en pause. Ailleurs, un
+   * défilement ou un délai peut encore la lever (une révélation au défilement,
+   * une entrée échelonnée) : ses descendants gardent le jugement de 0.5.0.
+   */
+  function atRest(el: Element, style: CSSStyleDeclaration | null, rect: DOMRect): boolean {
+    const view = el.ownerDocument.defaultView;
+    if (view === null || typeof el.getAnimations !== 'function') return false;
+    const inside = rect.left >= 0 && rect.top >= 0 && rect.right <= view.innerWidth && rect.bottom <= view.innerHeight;
+    const entered = style?.position === 'fixed' || rect.top <= (view.innerHeight * 3) / 4;
+    return inside && entered && el.getAnimations().every((animation) => animation.playState === 'finished');
+  }
+
   function judge(el: Element, up: Judged | null): Judged {
     const fenced = up !== null && (up.hosts ??= hosts(up.el));
     const style = styleOf(el);
@@ -583,7 +601,7 @@ export function collectTree(
       style.overflow !== 'visible' &&
       (el.clientWidth === 0 || el.clientHeight === 0);
     judged.clip = clipped || (mayClip && kind(judged) === CLIPPER);
-    judged.fade = faded || transparent;
+    judged.fade = faded || (transparent && atRest(el, style, rect));
     return judged;
   }
 

@@ -78,18 +78,21 @@ Replay behavior changes: release this as 0.6.0 at least.
   `FORMAT_FLOOR` is exported too.
 - `serializeResolution` and `saveResolution` take an optional options object,
   `{ observation }`: the current observation by default, `null` for none.
-  Both keep 0.5.0's signature as their first overload: passed as a callback
+  Both keep 0.5.0's signature as their last overload: passed as a callback
   (to `map`, `Map#forEach`, an iteratee that receives a key or an index), they
   compile in TypeScript and run as in 0.5.0, and ignore whatever is not an
-  object there, so an index or a key is never written as an observation.
+  object there, so an index or a key is never written as an observation. What
+  TypeScript reads from the last overload alone — a generic wrapper's
+  inference, `bind`, `Parameters<>`, a `vi.fn(impl)` spy — is 0.5.0's shape.
 - On iOS, a zero-frame element holding a descendant XCUITest reports on screen
   is rendered, as on the web. Under such an element, a descendant XCUITest
   reports off screen although a part of its frame of non-zero area lies inside
   what all its non-empty ancestors show is read as clipped, unless a non-empty
   element XCUITest reports on screen lies in between. A row an inner list
   scrolled out, text a text view scrolled, an element missing a frame attribute
-  and everything below it, and a source without the `visible` attribute keep
-  0.5.0's verdict. The source
+  and everything below it, a descendant below a zero-frame element inside a
+  clipped one and outside what its non-empty ancestors show, and a source
+  without the `visible` attribute keep 0.5.0's verdict. The source
   does not say whether a view clips, so this is the only evidence; it is not
   yet validated on a device.
 - A refusal caused by the full tree alone gets one fixed message, which quotes
@@ -118,7 +121,17 @@ Replay behavior changes: release this as 0.6.0 at least.
   keep 0.5.0's verdict. `opacity:0` hides through anything but the top layer
   (a modal, a popover, a fullscreen element, or one of them during its exit
   transition, `overlay: auto`) and a ruby annotation, which Chromium paints
-  under an inline transparent ancestor. Skipped content is what Chromium's
+  under an inline transparent ancestor, and only from an element at rest in the
+  viewport: its whole box inside, its top in the upper three quarters unless
+  `fixed`, no animation or transition of its own under way. The descendants of
+  any other transparent element keep 0.5.0's verdict, since a scroll or a delay
+  may still reveal them: a section revealed on scroll (AOS, Framer Motion
+  `whileInView`, `animation-timeline: view()`), below the fold, scrolled past,
+  beside the viewport, too tall for it or just entering it, and an item a
+  staggered entrance has not reached. Known limit: a reveal still to come under
+  an element already at rest there (a trigger past three quarters of the
+  viewport, a stagger driven by script frame by frame) reads as hidden until it
+  comes. Skipped content is what Chromium's
   `checkVisibility()` reports, through anything. No rule crosses a shadow root,
   slotted content included, except `checkVisibility()`: an open root, a closed
   root, and the user-agent roots of `details`, `select`, `optgroup`, `option`,

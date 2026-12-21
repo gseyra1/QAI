@@ -306,6 +306,26 @@ describe('XCUITest page source → visibility under an empty frame', () => {
   });
 
   /**
+   * La chaîne passe seulement par des éléments rognés eux aussi : un élément de
+   * cadre vide entre l'élément rogné et le descendant la coupe. Hors du cadre
+   * de l'élément rogné, le descendant garde alors le jugement de 0.5.0 ; dans
+   * ce cadre, sous la boîte vide, le repli reste lu.
+   */
+  it('keeps 0.5.0\'s verdict below a zero-frame element inside a clipped one, outside its frame', () => {
+    const xml = (y: number): string =>
+      app(
+        wrapper(
+          '<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false" x="0" y="100" width="400" height="80">' +
+            '<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false" x="0" y="100" width="400" height="0">' +
+            button('Below a zero frame', `visible="false" x="0" y="${y}" width="100" height="40"`) +
+            '</XCUIElementTypeOther></XCUIElementTypeOther>',
+        ),
+      );
+    assert.equal(named(readScreen(xml(900), { mode: 'complete' }).root, 'button', 'Below a zero frame').state.visible, true);
+    assert.equal(named(readScreen(xml(120), { mode: 'complete' }).root, 'button', 'Below a zero frame').state.visible, false);
+  });
+
+  /**
    * Une liste intérieure sous le pli : la part de l'application qu'elle montre
    * est une ligne, d'aire nulle. Une ligne qui chevauche son bord n'est pas
    * rognée pour autant : rien n'est déduit, le jugement de 0.5.0.

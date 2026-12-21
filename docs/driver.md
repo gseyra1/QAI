@@ -74,7 +74,17 @@ the browser paints every CSS property does not converge; an allowlist does.
   `visible`: it is propagated to the viewport. A `fieldset`, which paints its
   legend outside its own clipping, is not such a box.
 - **Hidden by opacity, or skipped**: an HTML element with `opacity:0` is
-  hidden, whatever it holds, and so are its descendants unless the descendant,
+  hidden, whatever it holds. So are its descendants when it is at rest where
+  the user already looks: its whole border box inside the viewport, its top
+  edge in the upper three quarters of the viewport's height unless it is
+  `fixed` (a scroll does not move it), and no animation or transition of its
+  own running, pending or paused (`getAnimations()`). Anywhere else a scroll or
+  a delay may still reveal it — a section revealed on scroll (AOS, Framer
+  Motion `whileInView`, an IntersectionObserver, `animation-timeline: view()`),
+  whether below the fold, scrolled past, beside the viewport, too tall to fit
+  in it or just entering it, or an item a staggered entrance has not reached —,
+  and its descendants keep 0.5.0's verdict: the user sees them once there.
+  Under an element at rest, the descendants are hidden unless the descendant,
   or an element in between, is in the top layer (a modal `<dialog>`, an open
   popover, the fullscreen element, or one of them still painted there during
   its exit transition, which Chromium reports as `overlay: auto`) or is a ruby
@@ -157,6 +167,11 @@ None of these reads differently from 0.5.0:
 - for opacity, a modal, a popover or the fullscreen element under a
   transparent ancestor, and what they hold; a ruby annotation and what it
   holds, under any transparent ancestor (Chromium hides it under a block one);
+  whatever a transparent element that is not at rest in the viewport holds
+  (below the fold, above it after a scroll, beside it, taller than it, its top
+  in the lowest quarter of the viewport unless `fixed`, or with an animation
+  or a transition of its own under way), a transparent toast inside a `fixed`
+  toaster near the bottom of the viewport included;
 - for the shown-by-a-descendant rule, a wrapper whose path, from the root to
   the descendant that would show it, is not plain, or whose content a box clips
   away: a container of floats under a transform, a `display:contents` element
@@ -189,6 +204,14 @@ Not covered, as in 0.5.0: content clipped by `clip`, `clip-path`, a `mask` or a
 box of 1×1 pixel (the usual "visually hidden" class), content covered by
 another element, content scrolled out of an inner scroll container. These read
 as visible.
+
+Wrong under the opacity rule, a known limit: the descendants of a transparent
+element at rest in the viewport as above read as hidden even when a reveal is
+still to come — one that waits until its element is past three quarters of the
+viewport (a GSAP ScrollTrigger `start: "top center"`), or a staggered entrance
+driven by script frame by frame (GSAP's `stagger`, which writes an inline
+`opacity` and exposes no animation). Scrolling a little further, or waiting,
+shows them; until then `visible` fails and `absent` passes on them.
 
 ## Uploading a file
 
@@ -410,11 +433,13 @@ normalized tree with the role table above, and:
   frame, an element XCUITest reports off screen although a part of its frame of
   non-zero area lies inside what all its non-empty ancestors show is read as
   clipped — a collapsed container — and is not rendered, with its descendants
-  XCUITest also reports off screen. Only with complete frames (an element
-  missing one keeps 0.5.0's verdict, and nothing is inferred below it, at any
-  depth), with no non-empty frame XCUITest reports on screen in between (that
-  frame proves the empty one does not clip), and never from an overlap of zero
-  area: outside what a non-empty ancestor shows, the element was scrolled or
+  XCUITest also reports off screen, as long as every element in between is
+  read as clipped too: below a zero-frame element inside the clipped one, a
+  descendant outside what its non-empty ancestors show keeps 0.5.0's verdict.
+  Only with complete frames (an element missing one keeps 0.5.0's verdict, and
+  nothing is inferred below it, at any depth), with no non-empty frame XCUITest
+  reports on screen in between (that frame proves the empty one does not clip),
+  and never from an overlap of zero area: outside what a non-empty ancestor shows, the element was scrolled or
   moved away, not clipped. A row an inner list scrolled out of its bounds stays
   rendered, and so does text a text view scrolled. A descendant XCUITest
   reports on screen keeps its ancestors rendered. Without the `visible` attribute in the source, the

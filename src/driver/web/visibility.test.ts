@@ -1069,6 +1069,107 @@ describe('visibilité prudente : le jugement de 0.5.0 sur tout chemin non simple
 });
 
 /**
+ * Trois règles de ce qui montre un emballage, sur les motifs qui les exercent
+ * partout : une bordure de largeur nulle (le `preflight` de Tailwind pose
+ * `border-style:solid` sur tout élément), des espaces entre deux boîtes qui ne
+ * peignent rien, une racine en `overflow-y:scroll`, qui ne rogne pas.
+ */
+describe('visibilité prudente : bordure nulle, espaces, racine qui défile', () => {
+  it('jamais un verdict nouveau et faux, et le verdict attendu', async () => {
+    assertPrudent(
+      await probe(`<!doctype html><html lang="en" style="overflow-y:scroll"><head><style>body { margin: 0; font: 14px/18px sans-serif; }</style></head><body>
+        <div data-testid="zero-border" data-expect="0" role="button" style="display:contents"><div style="width:16px;height:16px;border-style:solid;border-width:0;border-color:#333"></div></div>
+        <div data-testid="spaced" data-expect="0" role="button" style="display:contents"> <span style="display:inline-block;width:16px;height:16px"></span> <span style="display:inline-block;width:16px;height:16px"></span> </div>
+        <div style="height:2000px"></div>
+        <button data-testid="below-root-scroll" data-expect="1" style="display:contents;color:#c00">Below the fold</button>
+      </body></html>`),
+    );
+  });
+});
+
+/**
+ * Une opacité nulle qu'un défilement ou un délai peut encore lever : une
+ * section révélée au défilement (AOS, Framer Motion `whileInView`, un
+ * IntersectionObserver), sous la ligne de flottaison, à peine entrée dans la
+ * fenêtre, trop haute pour y tenir, hors d'un carrousel sur la droite ou sur la
+ * gauche, ou sautée par un défilement ; une entrée échelonnée qui n'a pas encore
+ * atteint un élément de la liste. L'utilisateur verra leur contenu : ses
+ * descendants gardent le jugement de 0.5.0, leur propre opacité de 1. Seul
+ * l'élément transparent lui-même est caché, comme en 0.5.0.
+ */
+const REVEAL = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Reveal</title>
+<style>
+  body { margin: 0; font: 16px/20px sans-serif; }
+  .results { height: 80px; margin: 0; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+  .results li { animation: rise .3s ease both; animation-delay: calc(var(--i) * 30s); }
+  .row { display: flex; height: 40px; overflow-x: auto; scrollbar-width: none; }
+  .row > div { flex: 0 0 400px; }
+  .fade { opacity: 0; transition: opacity .3s; }
+  .reveal { opacity: 0; transform: translateY(40px); transition: opacity .3s, transform .3s; }
+  .in { opacity: 1; transform: none; }
+</style></head>
+<body>
+  <ul class="results"></ul>
+  <div class="row"><div class="fade">A</div><div class="fade">B</div><div class="fade">C</div><div class="fade">D</div><div class="fade"><a href="#walnut">Walnut shelf</a></div></div>
+  <div class="row" dir="rtl"><div class="fade">E</div><div class="fade">F</div><div class="fade">G</div><div class="fade">H</div><div class="fade"><a href="#maple">Maple stool</a></div></div>
+  <div style="height:240px"></div>
+  <section class="fade" style="height:1000px;width:600px"><a href="#reviews">Read reviews</a></section>
+  <div class="reveal" style="position:absolute;top:660px;right:0;width:200px"><button>Subscribe</button></div>
+  <section class="reveal">
+    <h2>Linen shirt</h2>
+    <button onclick="location.hash = 'added'">Add to cart</button>
+    <p>Sold out</p>
+  </section>
+  <script>
+    setTimeout(() => {
+      document.querySelector('.results').innerHTML = ['Oak desk', 'Discontinued: Teak desk']
+        .map((name, i) => '<li style="--i:' + i + '"><a href="#' + i + '">' + name + '</a></li>').join('');
+    }, 100);
+    const observer = new IntersectionObserver(
+      (entries) => entries.forEach((entry) => entry.intersectionRatio >= 0.5 && entry.target.classList.add('in')),
+      { rootMargin: '0px 0px -120px 0px', threshold: 0.5 },
+    );
+    document.querySelectorAll('.fade, .reveal').forEach((each) => observer.observe(each));
+  </script>
+</body></html>`;
+
+describe('visibilité prudente : une opacité nulle qu\'un défilement ou un délai peut lever', () => {
+  const page = observedPage(REVEAL);
+  const found = async (role: 'button' | 'link', name: string): Promise<boolean> =>
+    (await page.driver().resolve({ primary: { role, name } })).found;
+
+  it('une section révélée au défilement, sous la ligne de flottaison : son contenu est visible, absent échoue', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'heading', name: 'Linen shirt' }));
+    assert.equal(check(page.root(), 'absent', { role: 'text', name: { contains: 'Sold out' } }), false);
+  });
+
+  it('une boîte transparente à peine entrée dans la fenêtre, ou trop haute pour y tenir : son contenu est résolu', async () => {
+    assert.ok(await found('button', 'Subscribe'));
+    assert.ok(await found('link', 'Read reviews'));
+  });
+
+  it('une carte transparente hors de la fenêtre, à droite ou à gauche d\'un carrousel : son contenu est résolu', async () => {
+    assert.ok(await found('link', 'Walnut shelf'));
+    assert.ok(await found('link', 'Maple stool'));
+  });
+
+  it('une entrée échelonnée en attente : le lien de l\'élément pas encore atteint est visible, absent échoue', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'link', name: 'Discontinued: Teak desk' }));
+    assert.equal(check(page.root(), 'absent', { role: 'link', name: { contains: 'Discontinued' } }), false);
+  });
+
+  it('le bouton de la section révélée est résolu, le clic aboutit, et ce que le défilement a sauté reste résolu', async () => {
+    const target = { primary: { role: 'button' as const, name: 'Add to cart' } };
+    assert.equal((await page.driver().resolve(target)).found, true);
+    await page.driver().act({ kind: 'click', target });
+    assert.match((await page.driver().observe()).location, /#added$/);
+    assert.ok(await found('button', 'Subscribe'));
+  });
+});
+
+/**
  * Les pièges du banc de mesure que la visibilité prudente corrige, sur une page
  * générique qui reproduit chaque motif (fixtures/visibility/traps.html). Les
  * jugements nouveaux portent sur des chemins simples : chacun reste corrigé.

@@ -471,7 +471,9 @@ an ancestor, clip it or hide it in a way QAI does not read:
 - an empty box that clips on its empty axis (a collapsed accordion) hides its
   descendants, through a plain path only;
 - an element with `opacity:0` is hidden whatever it holds, and so are its
-  descendants, through anything but the top layer (a modal, a popover, a
+  descendants when it is at rest wholly inside the viewport — its top in the
+  upper three quarters unless `fixed`, no animation or transition of its own
+  under way —, through anything but the top layer (a modal, a popover, a
   fullscreen element, or one of them during its exit transition) and a ruby
   annotation; content Chromium skips (`content-visibility:hidden`, a closed
   `<details>`) is hidden, through anything, as `checkVisibility()` reports it;
@@ -488,19 +490,28 @@ or false: for the clipping rule, an `absolute`, `fixed` or `sticky` element
 under a clipping box, anything under a transformed, filtered, contained,
 masked, SVG, `content-visibility:auto` or top-layer element between them, a
 clipping box that is itself transformed or contained, a `fieldset`, whose
-legend Chromium paints outside its clipping; for opacity, the top layer and a
-ruby annotation; for a wrapper, a path that is not plain from the root down to
-its content, or content that paints nothing QAI reads or may paint nothing (an
-image, a background image, a form control with neither background color nor
-border). No rule but `checkVisibility()` crosses a shadow root: an open one, a
-closed one, which the page cannot see and Chromium lists for the driver, or a
-user-agent root that places its children (`details`, `select`…). Without that
-list (a browser other than Chromium), every element that can carry a shadow root
-counts as a host, so nearly everything keeps 0.5.0's verdict. Each of these is
+legend Chromium paints outside its clipping; for opacity, the top layer, a
+ruby annotation, and what a transparent element holds while a scroll or a delay
+may still reveal it (a section revealed on scroll, a staggered entrance); for a
+wrapper, a path that is not plain from the root down to its content, or content
+that paints nothing QAI reads or may paint nothing (an image, a background
+image, a form control with neither background color nor border). No rule but
+`checkVisibility()` crosses a shadow root: an open one, a closed one, which the
+page cannot see and Chromium lists for the driver, or a user-agent root that
+places its children (`details`, `select`…). Without that list (a browser other
+than Chromium), every element that can carry a shadow root counts as a host, so
+nearly everything keeps 0.5.0's verdict. Each of these is
 listed in [what `visible` means](driver.md#what-visible-means). Tests check, on
 Chromium, that every verdict is either 0.5.0's or what the browser paints —
 never one that is both new and wrong — and that every element whose rule has a
 non-plain path keeps 0.5.0's verdict.
+
+Known limits, listed there too. On the web, a reveal still to come under an
+element already at rest in the viewport — one that waits until it is past three
+quarters of the viewport, or a staggered entrance driven by script frame by
+frame — reads as hidden until it comes: `visible` fails and `absent` passes on
+its content meanwhile. On iOS, below a zero-frame element inside a clipped one,
+a descendant outside what its non-empty ancestors show keeps 0.5.0's verdict.
 
 ## The limits, plainly
 

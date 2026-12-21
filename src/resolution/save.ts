@@ -92,12 +92,15 @@ function observationOf(options: unknown): number | null {
 }
 
 /**
- * La signature de 0.5.0 reste la première surcharge : passée en rappel, quel
- * que soit le type de ce qui lui arrive en second, elle compile comme en
- * 0.5.0. Les options, elles, restent vérifiées.
+ * La signature de 0.5.0 reste une surcharge, et la dernière : passée en
+ * rappel, quel que soit le type de ce qui lui arrive en second, elle compile
+ * comme en 0.5.0 (l'affectation essaie chaque surcharge), et ce que lit
+ * TypeScript de la dernière seule — l'inférence d'une enveloppe générique,
+ * `bind`, `Parameters<>` — est la forme de 0.5.0. Les options, elles, restent
+ * vérifiées.
  */
-export function serializeResolution(resolution: Resolution): string;
 export function serializeResolution(resolution: Resolution, options?: SerializeOptions): string;
+export function serializeResolution(resolution: Resolution): string;
 export function serializeResolution(resolution: Resolution, options?: unknown): string {
   const observation = observationOf(options);
   const document: Record<string, unknown> = {
@@ -125,9 +128,9 @@ export function serializeResolution(resolution: Resolution, options?: unknown): 
   return `${print(document, 0)}\n`;
 }
 
-/** Même raison : la signature de 0.5.0 d'abord, pour un rappel qui reçoit un index ou une clé en troisième. */
-export function saveResolution(path: string, resolution: Resolution): Promise<void>;
+/** Même raison : la signature de 0.5.0 en dernier, pour un rappel qui reçoit un index ou une clé en troisième. */
 export function saveResolution(path: string, resolution: Resolution, options?: SerializeOptions): Promise<void>;
+export function saveResolution(path: string, resolution: Resolution): Promise<void>;
 export async function saveResolution(path: string, resolution: Resolution, options?: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, serializeResolution(resolution, options as SerializeOptions | undefined), 'utf8');

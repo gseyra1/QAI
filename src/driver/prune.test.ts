@@ -334,6 +334,11 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
    */
   const VISIBILITY = `<!doctype html><html lang="en"><body>
     <h2>Visibility</h2>
+    <style>@keyframes enter { from { opacity: 0; } }</style>
+    <div role="group" aria-label="Transparent" style="opacity:0"><p>Transparent text</p><button style="position:absolute;top:0">Transparent positioned</button></div>
+    <div role="group" aria-label="Faded host" style="opacity:0"><div><dialog id="dlg"><button>Dialog button</button><p>Dialog text</p></dialog></div><p>Behind the dialog</p></div>
+    <div role="group" aria-label="Pending entrance" style="animation:enter 1s 600s both"><p>Entering</p><p>Entering too</p></div>
+    <div style="overflow:hidden"><div role="group" aria-label="Wider than the viewport" style="opacity:0;width:200vw"><p>Wide content</p><p>Wide content too</p></div></div>
     <div role="group" aria-label="Contents wrapper" style="display:contents"><h1>Inside contents</h1><p>Second line</p></div>
     <div role="group" aria-label="Bare text wrapper" style="display:contents">Bare text in contents</div>
     <button style="display:contents">Contents button</button>
@@ -352,7 +357,6 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     <div role="group" aria-label="Hidden parent" style="visibility:hidden"><p>Hidden text</p><p style="visibility:visible">Visible again</p></div>
     <div role="group" aria-label="Accordion" style="height:0;overflow:hidden"><p>Collapsed text</p><button>Collapsed button</button></div>
     <div style="height:0;overflow:hidden;border-top:1px solid"><p>Border clipped</p></div>
-    <div role="group" aria-label="Transparent" style="opacity:0"><p>Transparent text</p><button style="position:absolute;top:0">Transparent positioned</button></div>
     <div style="content-visibility:hidden"><p>Skipped content</p></div>
     <span style="content-visibility:hidden"><b>Inline not skipped</b></span>
     <details><summary>Closed summary</summary><p>Closed content</p><button>Closed button</button></details>
@@ -370,7 +374,8 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     <div role="group" aria-label="Transformed floats" style="transform:translateX(0)"><div style="float:left">Float C</div><div style="float:left">Float D</div></div>
     <div style="clear:both"></div>
     <div style="position:absolute;top:600px;left:10px"><div role="group" aria-label="Contents under absolute" style="display:contents"><p>Under absolute</p><p>Under absolute too</p></div></div>
-    <div role="group" aria-label="Faded host" style="opacity:0"><div><dialog id="dlg"><button>Dialog button</button><p>Dialog text</p></dialog></div><p>Behind the dialog</p></div>
+    <div role="button" aria-label="Zero border button" style="display:contents"><div style="width:16px;height:16px;border-style:solid;border-width:0;border-color:#333"></div></div>
+    <div role="button" aria-label="Spaced empty button" style="display:contents"> <span style="display:inline-block;width:16px;height:16px"></span> <span style="display:inline-block;width:16px;height:16px"></span> </div>
     <script>
       const define = (name, mode, html) => customElements.define(name, class extends HTMLElement {
         constructor() { super(); this.attachShadow({ mode }).innerHTML = html; }
@@ -423,6 +428,7 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       popover.innerHTML = '<div popover="manual" style="top:620px;left:10px;margin:0"><slot></slot></div>';
       popover.querySelector('div').showPopover();
     </script>
+    <div role="group" aria-label="Revealed on scroll" style="opacity:0"><p>Below the fold</p><p>Below the fold too</p></div>
     <script>
       const leaving = document.getElementById('leaving');
       leaving.showModal();
@@ -449,6 +455,9 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     // Cachés par une règle sûre : rognés, transparents, sautés.
     Accordion: false, 'Collapsed text': false, 'Collapsed button': false, 'Border clipped': false,
     Transparent: false, 'Transparent text': false, 'Transparent positioned': false,
+    // Une opacité nulle qu'une animation en attente ou un défilement peut lever : le jugement de 0.5.0 en dessous.
+    'Pending entrance': false, Entering: true, 'Revealed on scroll': false, 'Below the fold': true,
+    'Wider than the viewport': false, 'Wide content': true,
     'Skipped content': false, 'Inline not skipped': true, 'Closed summary': true, 'Closed content': false,
     'Closed button': false, 'Open content': true, Copy: false,
     Clipper: false, Between: false, 'Inside between': false, 'Clipped sibling': false,
@@ -480,7 +489,8 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     // Un dialogue qui quitte la top layer y est encore peint, hors de l'opacité de ses ancêtres.
     'Leaving dialog': true,
     // Ce qui peint à coup sûr : une bordure, une couleur sous toute la boîte, jamais une image ni un champ nu.
-    'Border button': true, 'Clip text button': false, 'Clipped fill button': false, 'Border image button': false,
+    'Border button': true, 'Zero border button': false, 'Clip text button': false, 'Clipped fill button': false,
+    'Border image button': false, 'Spaced empty button': false,
     'Image button': false, 'Background image button': false, 'Field button': false,
     // Un emballage montré par un autre ; une boîte hors de ce que son rogneur laisse voir, sur chaque axe.
     'Nested contents': true, 'Shifted box': false, 'Inside box': true, 'Shifted right': false, 'Inside right': true,
@@ -541,6 +551,25 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       }
     });
   }
+
+  /** La racine ne rogne jamais, même en `overflow-y:scroll` : son débordement est celui de la fenêtre. */
+  it('rend exactement ce qu\'élague le pilote, sous une racine en overflow-y:scroll', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end('<!doctype html><html lang="en" style="overflow-y:scroll"><body><div style="height:2000px"></div><button style="display:contents">Below the fold</button></body></html>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const driver = new PlaywrightWebDriver(() => chromium.launch());
+    try {
+      await driver.launch({ entry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
+      const pair = await readBoth(driver);
+      assert.match(renderTree(pair.pruned), /button "Below the fold"/);
+      assertSame([pair], 'root');
+    } finally {
+      await driver.dispose();
+    }
+  });
 
   /** `body` ne rogne pas tant que la racine laisse son débordement `visible`. */
   it('rend exactement ce qu\'élague le pilote, sous un body de hauteur nulle en overflow:hidden', async () => {
