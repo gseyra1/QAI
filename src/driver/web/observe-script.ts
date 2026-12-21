@@ -11,7 +11,17 @@ import type { Role, UINode } from '../types.ts';
  */
 export function collectTree(
   root: Element,
-  options: { interactiveOnly: boolean; maxDepth?: number },
+  options: {
+    interactiveOnly: boolean;
+    maxDepth?: number;
+    /**
+     * Les hôtes de racine shadow fermée, que Chromium seul connaît. Absent :
+     * tout élément qui peut en porter une est tenu pour hôte.
+     */
+    closed?: { has(el: Element): boolean };
+    /** Passé à vrai dès qu'un verdict de l'arbre diffère de celui de 0.5.0. */
+    report?: { changed: boolean };
+  },
 ): UINode {
   const INTERACTIVE: ReadonlySet<Role> = new Set<Role>([
     'button',
@@ -323,24 +333,23 @@ export function collectTree(
    * - Caché par une boîte vide qui rogne sur son axe nul (`CLIPPER`), si tout
    *   le chemin jusqu'à elle est simple : rien n'y est positionné hors du flux,
    *   transformé, filtré, contenu, masqué, en SVG ou dans la top layer, donc
-   *   rien ne peut s'en échapper — et si l'élément est dans le débordement que
-   *   Chromium mesure au rogneur (`inside`).
+   *   rien ne peut s'en échapper, et le rognage est total.
    * - Caché par sa propre opacité nulle, ou celle d'un ancêtre, sauf si un
    *   élément de la top layer s'intercale ; caché quand Chromium dit le contenu
    *   sauté (`checkVisibility()` : `content-visibility:hidden`, `<details>`
    *   fermé), à travers n'importe quel élément.
-   * - Montré, alors que 0.5.0 le cachait, par un descendant visible selon les
-   *   règles nouvelles, quand tout son chemin, de la racine à ce descendant,
-   *   est simple : un `display:contents`, un conteneur de flottants, un
-   *   `visibility:hidden` dont un enfant remet `visible`.
+   * - Montré, alors que 0.5.0 le cachait, par un descendant qui peint selon
+   *   les règles nouvelles, quand tout son chemin, de la racine à ce
+   *   descendant, est simple : un `display:contents`, un conteneur de
+   *   flottants, un `visibility:hidden` dont un enfant remet `visible`.
    *
    * Le chemin suit l'arbre aplati. L'enfant d'un hôte shadow (slotté, ou le
    * haut de la racine shadow) passe une frontière : ce que ses ancêtres
    * décident ne s'y applique plus, et rien ne s'y montre par lui. Seul
-   * `checkVisibility()`, natif, la traverse. Une racine fermée sur un élément
-   * qui n'est pas un élément personnalisé défini ne se voit pas : ce que
-   * Chromium en laisse paraître (`escapes`, `inside`, l'opacité de l'arbre
-   * aplati) ramène au jugement de 0.5.0.
+   * `checkVisibility()`, natif, la traverse. Une racine fermée ne se voit pas
+   * de la page : le pilote demande à Chromium la liste de leurs hôtes
+   * (`options.closed`). Sans elle, tout élément qui peut en porter une est
+   * tenu pour hôte.
    */
   const doc = root.ownerDocument;
   const fullscreen = doc.fullscreenElement;
@@ -359,9 +368,14 @@ export function collectTree(
     }
   }
 
-  /** Un dialogue modal, un popover ouvert, un plein écran : peints hors de l'arbre de leurs ancêtres. */
-  function inTopLayer(el: Element): boolean {
-    if (el === fullscreen) return true;
+  /**
+   * Un dialogue modal, un popover ouvert, un plein écran : peints hors de
+   * l'arbre de leurs ancêtres. Pendant une transition de sortie, l'élément
+   * quitte `:modal` et `:popover-open` mais reste dans la top layer, ce que
+   * Chromium seul dit, par `overlay: auto`.
+   */
+  function inTopLayer(el: Element, style: CSSStyleDeclaration | null): boolean {
+    if (el === fullscreen || style?.getPropertyValue('overlay') === 'auto') return true;
     if (el.tagName === 'DIALOG' && matches(el, ':modal')) return true;
     return el.hasAttribute('popover') && matches(el, ':popover-open');
   }
@@ -373,26 +387,20 @@ export function collectTree(
    */
   const UA_HOSTS = new Set(['DETAILS', 'SELECT', 'OPTGROUP', 'OPTION', 'MARQUEE', 'OBJECT', 'EMBED']);
 
+  /** Ce qui peut porter une racine shadow, hors éléments personnalisés (DOM, « valid shadow host name »). */
+  const ATTACHABLE = new Set([
+    'article', 'aside', 'blockquote', 'body', 'div', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'header', 'main', 'nav', 'p', 'section', 'span',
+  ]);
+
   /**
    * Un hôte : ses enfants (slottés, ou le haut de sa racine shadow) sont peints
-   * à travers un arbre que le parcours ne voit pas. Un élément personnalisé
-   * défini sans racine ouverte en a peut-être une fermée.
+   * à travers un arbre que le parcours ne voit pas.
    */
   function hosts(el: Element): boolean {
     if (el.shadowRoot !== null || UA_HOSTS.has(el.tagName)) return true;
-    return el.localName.includes('-') && el.ownerDocument.defaultView?.customElements?.get(el.localName) !== undefined;
-  }
-
-  /**
-   * Peint ailleurs que là où son chemin le place : sous un `fixed` ou dans la
-   * top layer d'un arbre que le parcours ne voit pas — racine shadow fermée,
-   * partie d'agent utilisateur. Chromium le dit en lui refusant un
-   * `offsetParent`, qu'il ne refuse sinon qu'à un élément `fixed`, à `body` et à
-   * ce qui n'a pas de boîte.
-   */
-  function escapes(el: Element, style: CSSStyleDeclaration | null, rect: DOMRect): boolean {
-    if (!(el instanceof HTMLElement) || el === el.ownerDocument.body || (rect.width === 0 && rect.height === 0)) return false;
-    return el.offsetParent === null && style?.position !== 'fixed';
+    if (options.closed !== undefined) return options.closed.has(el);
+    return el.namespaceURI === HTML_NS && (el.localName.includes('-') || ATTACHABLE.has(el.localName));
   }
 
   const PLAIN = 0;
@@ -476,11 +484,8 @@ export function collectTree(
     legacy: boolean;
     /** Caché, par une règle sûre. */
     hidden: boolean;
-    /**
-     * Ce que l'élément transmet à ses enfants : ce que contient le rogneur au
-     * bout d'un chemin simple, une opacité nulle.
-     */
-    clip: Region | null;
+    /** Ce que l'élément transmet à ses enfants : un rognage total au bout d'un chemin simple, une opacité nulle. */
+    clip: boolean;
     fade: boolean;
     kind?: Kind;
     plain?: boolean;
@@ -548,30 +553,6 @@ export function collectTree(
     );
   }
 
-  /**
-   * Dans ce que contient le rogneur sur son axe nul — son débordement, tel que
-   * Chromium le mesure. Un contenu qui s'en est échappé par un arbre que le
-   * parcours ne voit pas n'y est pas, et garde le jugement de 0.5.0. Une boîte
-   * vide ne peint rien elle-même : ses enfants en répondent.
-   */
-  function inside(rect: DOMRect, band: Region): boolean {
-    if (rect.width === 0 || rect.height === 0) return true;
-    // Les mesures du débordement sont arrondies au pixel.
-    const x = band.left === -Infinity || (rect.left >= band.left - 1 && rect.right <= band.right + 1);
-    const y = band.top === -Infinity || (rect.top >= band.top - 1 && rect.bottom <= band.bottom + 1);
-    return x && y;
-  }
-
-  /** Le débordement d'un rogneur, sur les seuls axes où il rogne. */
-  function bandOf(el: Element, style: CSSStyleDeclaration, rect: DOMRect): Region {
-    const left = rect.left + el.clientLeft - el.scrollLeft;
-    const top = rect.top + el.clientTop - el.scrollTop;
-    const band = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
-    if (overflows(el, style.overflowX) && el.clientWidth === 0) Object.assign(band, { left, right: left + el.scrollWidth });
-    if (overflows(el, style.overflowY) && el.clientHeight === 0) Object.assign(band, { top, bottom: top + el.scrollHeight });
-    return band;
-  }
-
   function judge(el: Element, up: Judged | null): Judged {
     const fenced = up !== null && (up.hosts ??= hosts(up.el));
     const style = styleOf(el);
@@ -583,11 +564,10 @@ export function collectTree(
       rect.width > 0 &&
       rect.height > 0 &&
       (style === null || (style.visibility !== 'hidden' && display !== 'none' && opacity !== 0));
-    const judged: Judged = { el, up, fenced, style, rect, legacy, hidden: false, clip: null, fade: false };
-    const band = fenced || up === null ? null : up.clip;
-    let clipped = band !== null && kind(judged) !== OPAQUE && inside(rect, band);
-    let faded = !fenced && up !== null && up.fade && !inTopLayer(el);
-    if ((clipped || faded) && escapes(el, style, rect)) clipped = faded = false;
+    const judged: Judged = { el, up, fenced, style, rect, legacy, hidden: false, clip: false, fade: false };
+    const parent = fenced ? null : up;
+    const clipped = parent !== null && parent.clip && kind(judged) !== OPAQUE;
+    const faded = parent !== null && parent.fade && !inTopLayer(el, style);
     // Sans boîte, l'opacité ne s'applique pas ; en SVG, rien n'est supposé.
     const transparent = opacity === 0 && display !== 'contents' && el.namespaceURI === HTML_NS;
     judged.hidden =
@@ -598,7 +578,7 @@ export function collectTree(
       el.firstChild !== null &&
       style.overflow !== 'visible' &&
       (el.clientWidth === 0 || el.clientHeight === 0);
-    judged.clip = mayClip && kind(judged) === CLIPPER ? bandOf(el, style, rect) : clipped ? band : null;
+    judged.clip = clipped || (mayClip && kind(judged) === CLIPPER);
     judged.fade = faded || transparent;
     return judged;
   }
@@ -606,6 +586,25 @@ export function collectTree(
   /** Une couleur d'alpha nul : `rgba(…, 0)`, ou `… / 0)` hors de sRGB. */
   function inkless(color: string): boolean {
     return /^rgba\(.*,\s*0\)$/.test(color) || /\/\s*0\)$/.test(color);
+  }
+
+  /** Les éléments qui peignent leur boîte d'eux-mêmes. */
+  const REPLACED = new Set(['IMG', 'INPUT', 'TEXTAREA', 'SELECT', 'VIDEO', 'CANVAS', 'IFRAME']);
+
+  /** Une boîte qui peint : un élément remplacé ou de formulaire, un fond, une bordure. Ni ombre ni contour. */
+  function paintsBox(el: Element, style: CSSStyleDeclaration): boolean {
+    if (REPLACED.has(el.tagName)) return true;
+    // `background-clip: text` ne peint le fond qu'à travers des glyphes.
+    if (style.backgroundClip !== 'text' && (!inkless(style.backgroundColor) || style.backgroundImage !== 'none')) return true;
+    return style.borderStyle !== 'none' && ['top', 'right', 'bottom', 'left'].some((side) => {
+      const line = style.getPropertyValue(`border-${side}-style`);
+      return (
+        line !== 'none' &&
+        line !== 'hidden' &&
+        Number.parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 &&
+        !inkless(style.getPropertyValue(`border-${side}-color`))
+      );
+    });
   }
 
   /** Un texte nu posé dans l'élément, peint là : sa ligne a une boîte, et ses glyphes une encre. */
@@ -624,28 +623,29 @@ export function collectTree(
 
   /**
    * Visible : le jugement de 0.5.0, sauf caché par une règle sûre, ou montré
-   * par un descendant visible au bout d'un chemin simple.
+   * par un descendant qui peint au bout d'un chemin simple.
    */
-  function visibleOf(judged: Judged, anyChild: () => boolean): boolean {
+  function visibleOf(judged: Judged, below: () => boolean): boolean {
     if (judged.hidden) return false;
     if (judged.legacy) return true;
     if (judged.el.firstChild === null || judged.style?.display === 'none' || !plainPath(judged)) return false;
-    return anyChild() || paintsText(judged);
+    return below() || paintsText(judged);
   }
 
   /**
-   * Visible par les règles nouvelles seules, jamais par repli sur 0.5.0 : de
-   * quoi montrer un ancêtre. Peint par sa propre boîte, il faut encore qu'elle
-   * soit dans ce que ses ancêtres laissent voir, et qu'aucun ancêtre de l'arbre
-   * aplati — racines fermées comprises, que Chromium seul parcourt — ne soit
-   * transparent.
+   * Visible par les règles nouvelles seules, jamais par repli sur 0.5.0, et
+   * qui peint : de quoi montrer un ancêtre. Une boîte que 0.5.0 jugeait
+   * visible doit encore être dans ce que ses ancêtres laissent voir, sans
+   * ancêtre transparent dans l'arbre aplati, et peindre : sa boîte, son texte,
+   * ou un descendant qui peint de même.
    */
-  function plainlyVisible(judged: Judged, visible: boolean): boolean {
+  function plainlyVisible(judged: Judged, visible: boolean, below: () => boolean): boolean {
     if (!visible || !plainPath(judged)) return false;
     if (!judged.legacy) return true;
     const { el, style, up, rect } = judged;
-    if (style?.visibility !== 'visible' || (up !== null && !within(rect, viewOf(up)))) return false;
-    return typeof el.checkVisibility !== 'function' || el.checkVisibility({ opacityProperty: true });
+    if (style === null || style.visibility !== 'visible' || (up !== null && !within(rect, viewOf(up)))) return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true })) return false;
+    return paintsText(judged) || paintsBox(el, style) || below();
   }
 
   /** La même décision, sans construire de nœud : pour ce que l'arbre ne parcourt pas. */
@@ -653,8 +653,8 @@ export function collectTree(
     // Les balises écartées par le parcours ne comptent pas davantage ici.
     if (SKIP.has(el.tagName)) return false;
     const judged = judge(el, up);
-    const visible = visibleOf(judged, () => Array.from(el.children).some((child) => plainDeep(child, judged)));
-    return plainlyVisible(judged, visible);
+    const below = (): boolean => Array.from(el.children).some((child) => plainDeep(child, judged));
+    return plainlyVisible(judged, visibleOf(judged, below), below);
   }
 
   /** Le parent, ou l'hôte pour le haut d'une racine shadow. */
@@ -723,7 +723,7 @@ export function collectTree(
   /** Le nœud construit, et si l'élément montre ses ancêtres — même quand le nœud est écarté. */
   interface Walked {
     node: UINode | null;
-    /** Visible par les règles nouvelles seules : évalué seulement à la demande d'un parent qui ne se peint pas. */
+    /** Visible par les règles nouvelles seules, et peint : évalué seulement à la demande d'un parent qui ne se peint pas. */
     plain: () => boolean;
   }
 
@@ -747,8 +747,11 @@ export function collectTree(
       if (built.node !== null) children.push(built.node);
     }
 
-    const visible = visibleOf(judged, () => walked.some((each) => each.plain()));
-    const plain = (): boolean => plainlyVisible(judged, visible);
+    const below = (): boolean => walked.some((each) => each.plain());
+    const visible = visibleOf(judged, below);
+    if (visible !== judged.legacy && options.report !== undefined) options.report.changed = true;
+    let plainly: boolean | undefined;
+    const plain = (): boolean => (plainly ??= plainlyVisible(judged, visible, below));
 
     const node: UINode = {
       id: `n${counter++}`,

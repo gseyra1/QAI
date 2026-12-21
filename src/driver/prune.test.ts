@@ -337,7 +337,15 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     <div role="group" aria-label="Contents wrapper" style="display:contents"><h1>Inside contents</h1><p>Second line</p></div>
     <div role="group" aria-label="Bare text wrapper" style="display:contents">Bare text in contents</div>
     <button style="display:contents">Contents button</button>
-    <button style="display:contents" aria-label="Icon button"><span aria-hidden="true" style="display:inline-block;width:16px;height:16px"></span></button>
+    <button style="display:contents" aria-label="Icon button"><span aria-hidden="true" style="display:inline-block;width:16px;height:16px;background:#333"></span></button>
+    <button style="display:contents" aria-label="Empty icon button"><span aria-hidden="true" style="display:inline-block;width:16px;height:16px"></span></button>
+    <div role="status" aria-label="Transparent status" style="display:contents"><em style="color:transparent">Transparent ink</em></div>
+    <div role="group" aria-label="Masked floats" style="mask-image:linear-gradient(transparent,transparent)"><div style="float:left">Masked A</div><div style="float:left">Masked B</div></div>
+    <div style="clear:both"></div>
+    <div style="height:220px"><div style="width:200px;height:50px;overflow:hidden;offset-path:path('M100,100');offset-rotate:-90deg"><div role="group" aria-label="Rotated wrapper" style="display:contents"><span style="position:relative;left:160px;top:100px">Rotated away</span></div></div></div>
+    <div style="zoom:0.5;width:200px;overflow:hidden"><div role="group" aria-label="Zoomed wrapper" style="display:contents"><span style="position:relative;left:300px;background:#333">Zoomed away</span></div></div>
+    <div role="group" aria-label="Collapse wrapper" style="display:contents"><p style="visibility:collapse;background:#333">Collapsed paragraph</p></div>
+    <div style="opacity:0"><dialog id="leaving" style="transition:overlay 600s allow-discrete,display 600s allow-discrete"><p>Leaving dialog</p></dialog></div>
     <div role="group" aria-label="Floats"><div style="float:left">Float A</div><div style="float:left">Float B</div></div>
     <div style="clear:both"></div>
     <div role="group" aria-label="Clip x" style="height:0;overflow-x:clip"><p>Overflows downward</p><p>Second overflow</p></div>
@@ -370,7 +378,11 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       define('x-collapse', 'open', '<div style="height:0;overflow:hidden"><slot></slot></div>');
       define('x-toast', 'open', '<div style="position:fixed;top:560px;left:10px"><slot></slot></div>');
       define('c-collapse', 'closed', '<div style="height:0;overflow:hidden"><slot></slot></div>');
+      define('x-fade', 'open', '<span style="opacity:0"><slot></slot></span>');
     </script>
+    <x-fade role="status" aria-label="Faded host text" style="display:contents">Faded bare text</x-fade>
+    <div role="group" aria-label="Closed group" style="display:contents"><template shadowrootmode="closed"><div style="height:0;overflow:hidden"><slot></slot></div></template><p>Closed group A</p><p>Closed group B</p></div>
+    <div style="height:0;overflow:hidden"><div style="height:300px">filler</div><div><template shadowrootmode="closed"><div style="position:absolute;top:640px;left:10px"><slot></slot></div></template><p>Closed escape</p><p>Closed escape too</p></div></div>
     <x-collapse role="group" aria-label="Shadow collapse" style="display:block"><p>Shadow collapsed</p><p>Shadow collapsed too</p></x-collapse>
     <div style="height:0;overflow:hidden"><x-toast><p>Shadow toast</p></x-toast></div>
     <c-collapse role="group" aria-label="Closed host" style="display:block"><p>Closed slotted</p><button>Closed slotted button</button></c-collapse>
@@ -387,7 +399,13 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       popover.innerHTML = '<div popover="manual" style="top:620px;left:10px;margin:0"><slot></slot></div>';
       popover.querySelector('div').showPopover();
     </script>
-    <script>document.getElementById('pop').showPopover(); document.getElementById('dlg').showModal();</script>
+    <script>
+      const leaving = document.getElementById('leaving');
+      leaving.showModal();
+      leaving.close();
+      document.getElementById('pop').showPopover();
+      document.getElementById('dlg').showModal();
+    </script>
   </body></html>`;
 
   /** Le verdict de chaque nom, sur un arbre : absent de l'arbre, il est invisible. */
@@ -401,6 +419,8 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
   const JUDGED: Record<string, boolean> = {
     // Montrés par leur contenu, au bout d'un chemin simple.
     'Contents wrapper': true, 'Bare text wrapper': true, 'Contents button': true, 'Icon button': true,
+    // Jamais par une boîte qui ne peint rien.
+    'Empty icon button': false, 'Transparent status': false,
     Floats: true, 'Clip x': true, 'Hidden parent': true, 'Visible again': true, 'Hidden text': false,
     // Cachés par une règle sûre : rognés, transparents, sautés.
     Accordion: false, 'Collapsed text': false, 'Collapsed button': false, 'Border clipped': false,
@@ -428,6 +448,13 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     'Filtered content': false, 'Filtered A': true,
     // Une top layer derrière une racine fermée échappe à l'opacité : le jugement de 0.5.0.
     'Closed popover': true,
+    // Ce que slotte une racine fermée, que Chromium liste : le jugement de 0.5.0.
+    'Closed group': false, 'Closed group A': true, 'Closed escape': true,
+    // Une vérification qui décide seule : masque, offset-path tourné, zoom, visibility:collapse, hôte qui estompe.
+    'Masked floats': false, 'Rotated wrapper': false, 'Zoomed wrapper': false, 'Collapse wrapper': false,
+    'Faded host text': false,
+    // Un dialogue qui quitte la top layer y est encore peint, hors de l'opacité de ses ancêtres.
+    'Leaving dialog': true,
   };
 
   it('rend exactement ce qu\'élague le pilote, sur chaque règle de visibilité, simple ou non', async () => {
@@ -620,6 +647,8 @@ const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt
       // Sans cadre complet : le jugement de 0.5.0, et rien n'est déduit dessous.
       iosAt('Other', 'label="No frame"', 'visible="true"', iosAt('StaticText', 'label="Under a frameless element"', at(800, 20, true))),
       iosAt('Other', 'label=""', at(810, 0, true), iosAt('Other', 'label=""', 'visible="false"', iosAt('StaticText', 'label="Clipped through a frameless element"', at(810, 20, false)))),
+      // …à aucune profondeur : une boîte vide sous lui ne relance pas la déduction.
+      iosAt('ScrollView', 'label=""', 'visible="true"', iosAt('Other', 'label=""', at(812, 0, true), iosAt('StaticText', 'label="Row 1 under a frameless scroller"', at(812, 20, true)) + iosAt('StaticText', 'label="Row 7 under a frameless scroller"', at(814, 20, false)))),
       // Rognée, mais un descendant à l'écran : il l'emporte, le jugement de 0.5.0.
       iosAt('Other', 'label=""', at(820, 0, true), iosAt('Other', 'label="Contradicted"', at(820, 20, false), iosAt('StaticText', 'label="On screen inside"', at(820, 20, true)))),
       // Rendus par un descendant que l'élagage efface : une image sans libellé.
@@ -638,6 +667,7 @@ const IOS_JUDGED: Record<string, boolean> = {
   'Scrolled out of its list': true, 'Nested clipped': false, 'Outside its parent frame': true,
   'Scrolled out under an empty frame': true, 'Inside an on-screen frame': true, 'Row over the edge': true, 'Scrolled in a text view': true,
   'No frame': false, 'Under a frameless element': true, 'Clipped through a frameless element': true,
+  'Row 1 under a frameless scroller': true, 'Row 7 under a frameless scroller': true,
   Contradicted: true, 'On screen inside': true, 'Go through an image': true, 'Caption through an image': true,
 };
 

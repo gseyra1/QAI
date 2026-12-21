@@ -22,6 +22,7 @@
   });
   define('e-slot', 'open', '<slot></slot>');
   define('e-closed', 'closed', '<div style="height:0;overflow:hidden"><slot></slot></div>');
+  define('e-fade', 'open', '<span style="opacity:0"><slot></slot></span>');
 </script>
 
 <!-- Plain controls: the new rules decide. -->
@@ -63,6 +64,13 @@
 <section><div style="height:60px;overflow:auto"><div data-testid="show-in-scroller" data-expect="1" style="display:contents"><p>Inside a scroller</p></div></div></section>
 <section><div style="width:100px;overflow-x:hidden"><div data-testid="show-text-out" data-legacy style="display:contents"><span style="position:relative;left:300px">Text shifted out</span></div></div></section>
 <section style="height:40px"><div style="height:20px;overflow:hidden"><div data-testid="show-bare-text-out" data-legacy style="height:0;margin-top:30px">Bare text below a clipping box</div></div></section>
+
+<!-- One check alone decides: without it, a wrapper would show through content Chromium does not paint. -->
+<section><div data-testid="only-mask" data-legacy role="group" aria-label="Masked floats" style="mask-image:linear-gradient(transparent,transparent)"><span class="float">Masked float</span></div><div style="clear:both"></div></section>
+<section style="height:220px"><div style="width:200px;height:50px;overflow:hidden;offset-path:path('M100,100');offset-rotate:-90deg"><div data-testid="only-offset" data-legacy style="display:contents"><span style="position:relative;left:160px;top:100px">Rotated away</span></div></div></section>
+<section><div style="zoom:0.5;width:200px;overflow:hidden"><div data-testid="only-zoom" data-legacy style="display:contents"><span style="position:relative;left:300px">Zoomed out of its box</span></div></div></section>
+<section><div data-testid="only-collapse" data-legacy style="display:contents"><p style="visibility:collapse">Collapsed paragraph</p></div></section>
+<section><e-fade data-testid="only-host-text" data-legacy style="display:contents">Faded host text</e-fade></section>
 
 <!-- SVG. -->
 <section><div class="clip"><svg data-testid="svg-clipped" data-legacy width="20" height="20"><rect width="20" height="20" fill="#c00"></rect></svg></div></section>

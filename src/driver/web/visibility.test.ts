@@ -3,13 +3,23 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { evaluateCheck } from '../../engine/assert.ts';
 import { renderTree } from '../../generate/render.ts';
 import type { Check } from '../../resolution/types.ts';
 import type { Locator, UINode } from '../types.ts';
-import { PlaywrightWebDriver } from './PlaywrightWebDriver.ts';
+import { markClosedHosts, PlaywrightWebDriver } from './PlaywrightWebDriver.ts';
 import { collectTree } from './observe-script.ts';
+
+/**
+ * Le collecteur dans la page, avec les hôtes de racine fermée que Chromium
+ * liste, comme le pilote les lui passe : `globalThis.__collect(root, options)`.
+ */
+async function injectCollector(tab: Page): Promise<void> {
+  await tab.evaluate(`globalThis.__collector = ${collectTree.toString()}; globalThis.__qaiClosedHosts ??= new WeakSet();
+    globalThis.__collect = (root, options) => globalThis.__collector(root, { ...options, closed: globalThis.__qaiClosedHosts });`);
+  await markClosedHosts(await tab.context().newCDPSession(tab));
+}
 
 /**
  * Une boîte vide ne dit pas, à elle seule, si son contenu se voit.
@@ -482,7 +492,7 @@ describe('visibilité à travers un slot profond', () => {
           constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<div><div><div><div><div><div><slot></slot></div></div></div></div></div></div>'; }
         });</script>
         <x-deep>${Array.from({ length: rows }, (_, index) => `<p>Row ${index}</p>`).join('')}</x-deep></body></html>`);
-      await tab.evaluate(`globalThis.__collect = ${collectTree.toString()}`);
+      await injectCollector(tab);
       const { reads, visible } = await tab.evaluate(() => {
         const original = Element.prototype.getBoundingClientRect;
         let count = 0;
@@ -552,7 +562,7 @@ async function probe(html: string): Promise<Probe[]> {
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await tab.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
-    await tab.evaluate(`globalThis.__collect = ${collectTree.toString()}`);
+    await injectCollector(tab);
     const rows: Probe[] = await tab.evaluate(() => {
       const collect = (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect;
       const tree = new Map<string, boolean>();
@@ -675,14 +685,14 @@ describe('visibilité prudente : chaque constat des relectures de #53', () => {
 });
 
 /**
- * Chaque constat de la première relecture de la visibilité prudente
+ * Chaque constat des deux premières relectures de la visibilité prudente
  * (fixtures/visibility/prudent.html, un bloc par constat) : un élément dont la
- * propre opacité est nulle et qui porte son texte, une racine shadow fermée sur
- * un élément qui n'est pas un élément personnalisé défini, les parties d'une
- * racine d'agent utilisateur qu'un auteur stylise, ce que la liste blanche
- * oubliait, un contenu peint là où aucun défilement n'amène.
+ * propre opacité est nulle et qui porte son texte, une racine shadow fermée,
+ * déclarative ou non, les parties d'une racine d'agent utilisateur qu'un auteur
+ * stylise, ce que la liste blanche oubliait, un contenu peint là où aucun
+ * défilement n'amène, une boîte qui ne peint rien.
  */
-describe('visibilité prudente : chaque constat de sa première relecture', () => {
+describe('visibilité prudente : chaque constat de ses deux premières relectures', () => {
   let rows: Probe[];
   before(async () => {
     rows = await probe(await fixturePage('prudent.html'));
@@ -725,6 +735,34 @@ describe('visibilité prudente : ce que lisent visible, absent et resolve sur ce
     assert.equal(check(page.root(), 'visible', { role: 'heading', name: 'Order summary' }), false);
   });
 
+  /** Le pilote demande à Chromium les hôtes de racine fermée, déclarative ou non, élément personnalisé ou non. */
+  it('ce que slotte une racine fermée : le bouton échappé est résolu, l\'hôte qui le rogne ou l\'estompe n\'est pas montré', async () => {
+    for (const name of ['Escaped absolute through a closed div root', 'Escaped through an imperative closed root']) {
+      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
+    }
+    const outcome = await page.driver().resolve({ primary: { role: 'button', name: 'Delete order' } });
+    assert.equal(outcome.found, true);
+    // Un `role="status"` n'est pas un rôle que l'arbre retient : ces hôtes y sont des groupes.
+    for (const name of ['Changes saved', 'Clipped by a closed root', 'Faded by a closed root', 'Undefined banner']) {
+      assert.equal(check(page.root(), 'visible', { role: 'group', name }), false, name);
+      assert.doesNotMatch(page.rendered(), new RegExp(`"${name}"`), name);
+    }
+    assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Order total' }), false);
+    const host = await page.driver().resolve({ primary: { role: 'group', name: 'Order total' } });
+    assert.deepEqual(host, { found: false, reason: 'not-visible', matches: 1 });
+  });
+
+  it('une boîte qui ne peint rien ne montre pas son emballage ; une icône, une bordure, une image, si', () => {
+    for (const name of ['Upload complete', 'Upload filled', 'Empty box', 'Transparent child', 'Transparent floats']) {
+      assert.equal(check(page.root(), 'visible', { role: 'group', name }), false, name);
+    }
+    assert.equal(check(page.root(), 'visible', { role: 'heading', name: 'Indented away' }), false);
+    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Painted icon' }));
+    for (const name of ['Bordered', 'Pictured', 'Inked deeper']) {
+      assert.ok(check(page.root(), 'visible', { role: 'group', name }), name);
+    }
+  });
+
   it('::details-content positionné : visible ; transparent ou filtré : l\'emballage n\'est pas montré', () => {
     assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Returns within 30 days' }));
     assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Exchanges within 60 days' }));
@@ -757,7 +795,7 @@ describe('visibilité prudente : un select personnalisable ouvert sous opacity:0
         <body><div style="opacity:0"><select class="picker" aria-label="Plan"><option>Alpha plan</option><option>Beta plan</option></select></div></body></html>`);
       await tab.click('select', { force: true });
       assert.ok(await tab.evaluate(() => document.querySelector('select')?.matches(':open')), 'the picker must be open');
-      await tab.evaluate(`globalThis.__collect = ${collectTree.toString()}`);
+      await injectCollector(tab);
       const tree = await tab.evaluate(() =>
         (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect(document.body, { interactiveOnly: false }),
       );
@@ -766,6 +804,118 @@ describe('visibilité prudente : un select personnalisable ouvert sous opacity:0
       assert.equal(check(tree, 'visible', { role: 'combobox', name: 'Plan' }), false);
     } finally {
       await browser.close();
+    }
+  });
+});
+
+/**
+ * Un dialogue ou un popover qui se ferme par une transition de sortie
+ * (`overlay … allow-discrete`) quitte `:modal` et `:popover-open`, mais reste
+ * peint dans la top layer, hors de l'opacité de ses ancêtres, le temps de la
+ * transition : Chromium le dit par `overlay: auto`. Il garde le jugement de
+ * 0.5.0.
+ */
+describe('visibilité prudente : un dialogue et un popover qui se ferment sous opacity:0', () => {
+  it('restent visibles tant que Chromium les peint dans la top layer', async () => {
+    const browser = await chromium.launch();
+    try {
+      const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await tab.setContent(`<!doctype html><html><head><style>
+        .leaving { transition: overlay 600s allow-discrete, display 600s allow-discrete; margin: 0; padding: 0; border: 0; }
+        p { background: #c00; color: #fff; margin: 0; }
+      </style></head><body><div style="opacity:0">
+        <dialog id="dialog" class="leaving" style="top:40px;left:40px"><p>Closing dialog</p></dialog>
+        <div id="popover" popover="manual" class="leaving" style="top:120px;left:40px"><p>Closing popover</p></div>
+      </div></body></html>`);
+      const states = await tab.evaluate(() => {
+        const dialog = document.getElementById('dialog') as HTMLDialogElement;
+        const popover = document.getElementById('popover') as HTMLElement;
+        dialog.showModal();
+        dialog.close();
+        popover.showPopover();
+        popover.hidePopover();
+        return [dialog, popover].map((el) => ({ overlay: getComputedStyle(el).getPropertyValue('overlay'), open: el.matches(':modal, :popover-open') }));
+      });
+      assert.deepEqual(states, [{ overlay: 'auto', open: false }, { overlay: 'auto', open: false }], 'both must be leaving the top layer');
+      await injectCollector(tab);
+      const tree = await tab.evaluate(() =>
+        (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect(document.body, { interactiveOnly: false }),
+      );
+      const shown = await tab.screenshot();
+      await tab.addStyleTag({ content: 'p { visibility: hidden; }' });
+      assert.ok(!(await tab.screenshot()).equals(shown), 'Chromium paints them');
+      for (const name of ['Closing dialog', 'Closing popover']) assert.ok(check(tree, 'visible', { role: 'text', name }), name);
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+/**
+ * Sans la liste des racines fermées — hors de Chromium, ou si elle échoue —,
+ * tout élément qui peut en porter une est tenu pour hôte : sous `body`, tout
+ * garde le jugement de 0.5.0. Le pilote la redemande dès qu'un verdict diffère
+ * de celui de 0.5.0 : une racine fermée posée après une première lecture est
+ * vue à la suivante.
+ */
+describe('visibilité prudente : sans la liste des racines fermées', async () => {
+  const traps = await fixturePage('traps.html');
+
+  /** Le jugement de 0.5.0 sur chaque piège, l'inverse de ce que corrige la visibilité prudente. */
+  function assertLegacy(root: UINode): void {
+    assert.equal(check(root, 'visible', { role: 'group', name: 'Tarif' }), false);
+    assert.ok(check(root, 'visible', { role: 'text', name: 'Livraison offerte' }));
+    assert.ok(check(root, 'visible', { role: 'text', name: 'Code BIENVENUE10' }));
+    assert.equal(check(root, 'visible', { role: 'group', name: 'Offre membre' }), false);
+  }
+
+  it('le collecteur seul garde le jugement de 0.5.0 sous tout hôte possible', async () => {
+    const browser = await chromium.launch();
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent(traps);
+      await tab.evaluate(`globalThis.__bare = ${collectTree.toString()}`);
+      const tree = await tab.evaluate(() =>
+        (globalThis as unknown as { __bare: (root: Element, options: object) => UINode }).__bare(document.body, { interactiveOnly: false }),
+      );
+      assertLegacy(tree);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('le pilote aussi, quand Chromium ne peut pas les lister', async () => {
+    const driver = new PlaywrightWebDriver(async () => {
+      const browser = await chromium.launch();
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (options) => {
+        const context = await newContext(options);
+        context.newCDPSession = () => Promise.reject(new Error('not Chromium'));
+        return context;
+      };
+      return browser;
+    });
+    try {
+      await driver.launch({ entry: `data:text/html,${encodeURIComponent(traps)}` });
+      assertLegacy((await driver.observe()).root);
+    } finally {
+      await driver.dispose();
+    }
+  });
+
+  it('le pilote voit une racine fermée posée après sa première lecture', async () => {
+    const driver = new PlaywrightWebDriver(() => chromium.launch());
+    const page = `<!doctype html><html><body>
+      <div id="host" role="status" aria-label="Saved later" style="display:contents"><p>Saved later</p></div>
+      <button onclick="document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<div style=&quot;height:0;overflow:hidden&quot;><slot></slot></div>'">Collapse</button>
+    </body></html>`;
+    try {
+      await driver.launch({ entry: `data:text/html,${encodeURIComponent(page)}` });
+      assert.ok(check((await driver.observe()).root, 'visible', { role: 'group', name: 'Saved later' }));
+      await driver.act({ kind: 'click', target: { primary: { role: 'button', name: 'Collapse' } } });
+      assert.equal(check((await driver.observe()).root, 'visible', { role: 'group', name: 'Saved later' }), false);
+    } finally {
+      await driver.dispose();
     }
   });
 });

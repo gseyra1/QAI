@@ -1,7 +1,8 @@
 <!doctype html>
 <!--
-  The findings of the first review of the prudent visibility, one block each
-  (rN: the finding's index). As in findings.html, each element carrying a
+  The findings of the first two reviews of the prudent visibility, one block
+  each (rN, sN: the finding's index in the first, the second review). As in
+  findings.html, each element carrying a
   data-testid is a probe: QAI's verdict is either 0.5.0's or what Chromium
   paints, never one that is both new and wrong; data-expect gives the verdict
   expected, data-legacy says it must be 0.5.0's. Served over HTTP: declarative
@@ -60,7 +61,34 @@
 <section><div style="opacity:0"><svg width="200" height="20"><text data-testid="r7-svg" data-expect="0" x="0" y="15" fill="#c00">Faded SVG text</text></svg></div></section>
 <section><details><summary>Closed</summary><div style="transform:translateX(0)"><p data-testid="r7-details" data-expect="0">Skipped through a transform</p></div></details></section>
 
+<!-- s0: a box 0.5.0 judged visible shows its wrapper only if it paints: its box, its text, or a descendant that paints. -->
+<section><div data-testid="s0-transparent" data-expect="0" role="status" aria-label="Upload complete" style="display:contents"><em style="color:transparent">Upload complete</em></div></section>
+<section><div data-testid="s0-fill" data-expect="0" role="status" aria-label="Upload filled" style="display:contents"><em style="-webkit-text-fill-color:transparent">Upload filled</em></div></section>
+<section><div data-testid="s0-empty" data-expect="0" role="status" aria-label="Empty box" style="display:contents"><div style="width:20px;height:20px"></div></div></section>
+<section><div data-testid="s0-hidden-parent" data-expect="0" role="group" aria-label="Transparent child" style="visibility:hidden"><em style="visibility:visible;color:transparent">Visible but transparent</em></div></section>
+<section><div data-testid="s0-indent" data-expect="0" role="heading" aria-label="Indented away" style="display:contents"><em style="display:inline-block;width:100px;text-indent:-9999px;overflow:hidden">Indented away</em></div></section>
+<section><div data-testid="s0-floats" data-expect="0" role="group" aria-label="Transparent floats"><em style="float:left;color:transparent">Transparent float</em></div><div style="clear:both"></div></section>
+<section><div data-testid="s0-icon" data-expect="1" role="button" aria-label="Painted icon" style="display:contents"><em style="display:inline-block;width:16px;height:16px;background:#333"></em></div></section>
+<section><div data-testid="s0-border" data-expect="1" role="group" aria-label="Bordered" style="display:contents"><div style="width:16px;height:16px;border:2px solid #333"></div></div></section>
+<section><div data-testid="s0-image" data-expect="1" role="group" aria-label="Pictured" style="display:contents"><img alt="" width="16" height="16" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23333'/%3E%3C/svg%3E"></div></section>
+<section><div data-testid="s0-nested" data-expect="1" role="group" aria-label="Inked deeper" style="display:contents"><div><em style="color:#333">Inked deeper</em></div></div></section>
+
+<!-- s1, s2, s5, s7: closed shadow roots, which Chromium lists: what they slot keeps 0.5.0's verdict, and shows nothing. -->
+<section style="position:relative"><div style="height:0;overflow:hidden"><em>Shipping</em><x-menu><template shadowrootmode="closed"><div style="position:absolute;top:0;left:1000px"><slot></slot></div></template><button data-testid="s1-menu" data-expect="1">Delete order</button></x-menu></div></section>
+<section><div style="height:0;overflow:hidden"><div style="height:300px">filler</div><div><template shadowrootmode="closed"><div style="position:absolute;top:470px;left:1000px"><slot></slot></div></template><p data-testid="s1-absolute" data-expect="1" style="margin:0">Escaped absolute through a closed div root</p></div></div></section>
+<section><div style="height:0;overflow:hidden"><div style="height:300px">filler</div><div id="imperative-absolute"><p data-testid="s1-imperative" data-expect="1" style="margin:0">Escaped through an imperative closed root</p></div></div></section>
+<section><x-note data-testid="s2-note" data-expect="0" role="status" aria-label="Changes saved" style="display:contents"><template shadowrootmode="closed"><div style="height:0;overflow:hidden"><slot></slot></div></template><span data-testid="s2-note-text" data-legacy>Changes saved</span></x-note></section>
+<section><div data-testid="s2-group" data-expect="0" role="group" aria-label="Order total" style="display:contents"><template shadowrootmode="closed"><div style="height:0;overflow:hidden"><slot></slot></div></template><p data-testid="s2-group-text" data-legacy style="margin:0">Total 42,00 €</p></div></section>
+<section><div id="host-clip" data-testid="s2-host-clip" data-expect="0" role="status" aria-label="Clipped by a closed root" style="display:contents"><p data-testid="s2-host-clip-text" data-legacy style="margin:0">Clipped slotted</p></div></section>
+<section><div id="host-fade" data-testid="s2-host-fade" data-expect="0" role="status" aria-label="Faded by a closed root" style="display:contents">Faded bare text</div></section>
+<section><x-banner id="undefined-host" data-testid="s2-undefined" data-expect="0" role="status" aria-label="Undefined banner" style="display:contents"><span data-testid="s2-undefined-text" data-legacy>Banner text</span></x-banner></section>
+
 <script>
+  document.getElementById('imperative-absolute').attachShadow({ mode: 'closed' }).innerHTML =
+    '<div style="position:absolute;top:500px;left:1000px"><slot></slot></div>';
+  document.getElementById('host-clip').attachShadow({ mode: 'closed' }).innerHTML = '<div style="height:0;overflow:hidden"><slot></slot></div>';
+  document.getElementById('host-fade').attachShadow({ mode: 'closed' }).innerHTML = '<span style="opacity:0"><slot></slot></span>';
+  document.getElementById('undefined-host').attachShadow({ mode: 'closed' }).innerHTML = '<div style="height:0;overflow:hidden"><slot></slot></div>';
   const imperative = document.getElementById('imperative').attachShadow({ mode: 'closed' });
   imperative.innerHTML = '<div style="position:fixed;top:160px;left:900px"><slot></slot></div>';
   const popover = document.getElementById('closed-popover').attachShadow({ mode: 'closed' });
