@@ -19,11 +19,13 @@ Replay behavior changes: release this as 0.6.0 at least.
   element whose descendant sets `visibility:visible` again — only where every
   element from the root down to that content is plain (an allowlist: no
   positioning out of the flow, no transform, filter, containment, mask, mask
-  border or SVG, outside the top layer), only through content no `overflow` box
-  clips away and that lies after the page origin, never through content under
-  an ancestor of computed `opacity` 0 in Chromium's flat tree, nor through text
-  whose color is transparent. An element whose own `opacity` is 0 stays hidden
-  whatever text it holds. Elsewhere the element keeps 0.5.0's verdict. See
+  border or SVG, outside the top layer), only through content that paints (an
+  image, a form control, a background, a border, text, or a descendant that
+  paints in turn), that no `overflow` box clips away and that lies after the
+  page origin, never through content under an ancestor of computed `opacity` 0
+  in Chromium's flat tree, nor through text whose color is transparent. An
+  element whose own `opacity` is 0 stays hidden whatever text it holds.
+  Elsewhere the element keeps 0.5.0's verdict. See
   [what `visible` means](docs/driver.md#what-visible-means).
 - **A resolution records the observation it was written under**, in a new
   `observation` field (5 for this release). The format stays v4: nothing stored
@@ -41,16 +43,19 @@ Replay behavior changes: release this as 0.6.0 at least.
   `FORMAT_FLOOR` is exported too.
 - `serializeResolution` and `saveResolution` take an optional options object,
   `{ observation }`: the current observation by default, `null` for none.
-  `serializeResolution` also accepts a number there, and ignores it: passed to
-  `map`, it compiles in TypeScript and runs as in 0.5.0, and never writes the
-  index as an observation.
+  `serializeResolution` keeps 0.5.0's one-argument signature as its first
+  overload: passed as a callback (to `map`, `Map#forEach`, an iteratee that
+  receives a key), it compiles in TypeScript and runs as in 0.5.0, and ignores
+  whatever is not an object there, so an index or a key is never written as an
+  observation.
 - On iOS, a zero-frame element holding a descendant XCUITest reports on screen
   is rendered, as on the web. Under such an element, a descendant XCUITest
   reports off screen although a part of its frame of non-zero area lies inside
   what all its non-empty ancestors show is read as clipped, unless a non-empty
   element XCUITest reports on screen lies in between. A row an inner list
   scrolled out, text a text view scrolled, an element missing a frame attribute
-  and a source without the `visible` attribute keep 0.5.0's verdict. The source
+  and everything below it, and a source without the `visible` attribute keep
+  0.5.0's verdict. The source
   does not say whether a view clips, so this is the only evidence; it is not
   yet validated on a device.
 - A refusal caused by the full tree alone gets one fixed message, which quotes
@@ -71,21 +76,21 @@ Replay behavior changes: release this as 0.6.0 at least.
   their own box and read as visible: `visible` was green and `absent` red
   although nothing was on screen. Such an ancestor now hides its descendants,
   which leave the tree, and `resolve` answers `not-visible` on them. Each rule
-  has its own condition. A clipping box hides only through a plain path, and
-  only what lies inside the overflow Chromium measures for it: an `absolute`,
-  `fixed` or `sticky` element under it, anything under a transformed, filtered,
-  contained, masked, SVG, `content-visibility:auto` or top-layer element between
-  them, and a clipping box that is itself transformed or contained keep 0.5.0's
-  verdict. `opacity:0` hides through anything but a modal, a popover or a
-  fullscreen element. Skipped content is what Chromium's `checkVisibility()`
-  reports, through anything. No rule crosses a shadow root, slotted content
-  included, except `checkVisibility()`: an open root, a defined custom element,
-  and the user-agent roots of `details`, `select`, `optgroup`, `option`,
+  has its own condition. A clipping box hides only through a plain path: an
+  `absolute`, `fixed` or `sticky` element under it, anything under a
+  transformed, filtered, contained, masked, SVG, `content-visibility:auto` or
+  top-layer element between them, and a clipping box that is itself transformed
+  or contained keep 0.5.0's verdict. `opacity:0` hides through anything but the
+  top layer: a modal, a popover, a fullscreen element, or one of them during
+  its exit transition (`overlay: auto`). Skipped content is what Chromium's
+  `checkVisibility()` reports, through anything. No rule crosses a shadow root,
+  slotted content included, except `checkVisibility()`: an open root, a closed
+  root, and the user-agent roots of `details`, `select`, `optgroup`, `option`,
   `marquee`, `object` and `embed`, whose parts a style sheet can move or hide.
-  A closed root on any other element cannot be seen: an element Chromium
-  paints under a `fixed` or top-layer element of it, or outside the clipping
-  box's overflow, keeps 0.5.0's verdict, and two cases are known to read wrong
-  (see [what `visible` means](docs/driver.md#what-visible-means)).
+  The page cannot see a closed root: whenever a verdict differs from 0.5.0's,
+  the web driver asks Chromium for the list over the DevTools protocol. Without
+  it (another browser), every element that can carry a shadow root counts as a
+  host, and nearly everything keeps 0.5.0's verdict.
 - The content of a closed `<details>` was shown to the model as visible.
 - **With the built-in drivers, captures and assertions are verified on the tree
   replay reads, too.** They were judged on the pruned tree the model is shown
@@ -99,29 +104,34 @@ Replay behavior changes: release this as 0.6.0 at least.
   as in 0.5.0.
 
 Every web verdict is checked on Chromium against what it paints: each finding
-of the three review rounds of this change and of the first review of its
+of the three review rounds of this change and of the first two reviews of its
 prudent form, the measurement bench's traps, and a page of exotic CSS
 (positioning, transforms, SVG, top layer, `content-visibility:auto`, shadow
 DOM, iframes) in `fixtures/visibility/`. A verdict is either 0.5.0's or the
-painted truth, never one that is both new and wrong, except in the two
-closed-shadow-root cases listed; where a rule's path is not plain, it is
-0.5.0's.
+painted truth, never one that is both new and wrong; where a rule's path is not
+plain, it is 0.5.0's.
 
 The visibility change was compared with 0.5.0's on every screen the example
 scenarios observe — the three shop scenarios against the healthy demo and each
 of its four regressions, the library scenario — and on the driver test page:
-92 screens, 26 distinct. It was compared on the six iOS sources in each mode
-too. Every tree, full and pruned, is identical to 0.5.0's: these pages use none
+76 screens, each read as a full and a pruned tree, 36 distinct trees. It was
+compared on the six iOS sources in each mode too. Every tree, full and pruned, is identical to 0.5.0's: these pages use none
 of the affected layouts, so no replay verdict changes. The new tests of each
 changed case fail on 0.5.0's observation.
 
-Cost, measured on Chromium against 0.5.0's collector on pages of 9,000
-elements (median of 15 interleaved reads, full and pruned tree alike): +15 to
-+20 % on a page of cards, on one made of components with open shadow roots and
-slots, and when half of the cards sit under `opacity:0`; about +40 % when every
-card sits in a `display:contents` wrapper; +75 to +90 % when half of the cards
-sit in collapsed boxes, since every element under a clipping box is checked
-against the allowlist, the box's overflow and its `offsetParent`.
+Cost, measured on Chromium against 0.5.0 on pages of 9,000 to 10,000 elements
+(median of 15 interleaved reads, full and pruned tree alike). The collector
+alone, in the page: +16 to +20 % on a page of cards, on one made of components
+with open shadow roots and slots, and when half of the cards sit under
+`opacity:0`; about +65 % when half of the cards sit in collapsed boxes, since
+every element under a clipping box is checked against the allowlist; about
++70 % when every card sits in a `display:contents` wrapper, since each wrapper
+looks for a descendant that paints. When a verdict differs from 0.5.0's, the
+driver also lists the closed shadow roots: about 80 ms on such a page. A whole
+`observe()`, where sending the tree dominates (0.4 s with 0.5.0): +2 to +3 % on
+the cards and the components, +32 % with the `display:contents` wrappers, and
+14 to 23 % less where half of the cards are hidden, since the tree sent is
+smaller.
 
 ## [0.5.0] - 2026-11-04
 
