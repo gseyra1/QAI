@@ -9,14 +9,17 @@ Replay behavior changes: release this as 0.6.0 at least.
 
 ### Changed
 
-- **Visibility follows what the user sees, not the size of a box.** A box of
-  zero size used to make its element invisible, and the tree shown to the model
+- **Visibility corrects the size of a box where it is safe.** A box of zero
+  size used to make its element invisible, and the tree shown to the model
   drops an invisible node with its whole subtree. Content inside a
   `display:contents` wrapper, or inside a container holding only floats, was
   therefore never shown to the model although the user sees it; a button that is
   itself `display:contents` was refused at replay as "not visible". Such a
   wrapper is now visible when its content is, and so is a `visibility:hidden`
-  element whose descendant sets `visibility:visible` again. See
+  element whose descendant sets `visibility:visible` again — only where every
+  element from the root down to that content is plain (an allowlist: no
+  positioning out of the flow, no transform, filter, containment, mask or SVG,
+  outside the top layer). Elsewhere the element keeps 0.5.0's verdict. See
   [what `visible` means](docs/driver.md#what-visible-means).
 - **A resolution records the observation it was written under**, in a new
   `observation` field (5 for this release). The format stays v4: nothing stored
@@ -33,16 +36,19 @@ Replay behavior changes: release this as 0.6.0 at least.
   `version`), not with `version`: a file written today has `version: 2`.
   `FORMAT_FLOOR` is exported too.
 - `serializeResolution` and `saveResolution` take an optional options object,
-  `{ observation }`: the current observation by default, `null` for none. Passed
-  to `map`, `serializeResolution` still writes the current observation, never the
-  index.
-- On iOS, a zero-frame element holding a rendered descendant is rendered, as on
-  the web. Under such an element, a descendant XCUITest reports off screen
-  although it lies inside the application is read as clipped, unless a
-  non-empty element XCUITest reports on screen lies in between, or the
-  descendant lies outside what its enclosing lists show: a row an inner list
-  scrolled out stays rendered. The source does not say whether a view clips,
-  so this is the only evidence; it is not yet validated on a device.
+  `{ observation }`: the current observation by default, `null` for none.
+  `serializeResolution` also accepts a number there, and ignores it: passed to
+  `map`, it compiles in TypeScript and runs as in 0.5.0, and never writes the
+  index as an observation.
+- On iOS, a zero-frame element holding a descendant XCUITest reports on screen
+  is rendered, as on the web. Under such an element, a descendant XCUITest
+  reports off screen although a part of its frame of non-zero area lies inside
+  what all its non-empty ancestors show is read as clipped, unless a non-empty
+  element XCUITest reports on screen lies in between. A row an inner list
+  scrolled out, text a text view scrolled, an element missing a frame attribute
+  and a source without the `visible` attribute keep 0.5.0's verdict. The source
+  does not say whether a view clips, so this is the only evidence; it is not
+  yet validated on a device.
 - A refusal caused by the full tree alone gets one fixed message, which quotes
   nothing from that tree: replay would read another element, so name it by a
   stable part of its name or within a named container rather than with `nth`.
@@ -56,19 +62,20 @@ Replay behavior changes: release this as 0.6.0 at least.
 ### Fixed
 
 - **A `visible` check on collapsed content no longer passes.** Inside a
-  collapsed accordion (`height:0; overflow:hidden`), under `opacity:0` or inside
-  a closed `<details>`, the children kept their own box and read as visible:
-  `visible` was green and `absent` red although nothing was on screen. Such an
-  ancestor now hides its descendants, which leave the tree, and `resolve`
-  answers `not-visible` on them. What the browser paints outside the clipping
-  ancestor stays visible: an absolutely positioned element whose containing
-  block is above it, a fixed element with no containing ancestor in between,
-  a modal dialog or an open popover. For an open shadow root the context
-  follows the flattened tree: a clipping box inside a component hides its
-  slotted content, and a modal, popover, fixed or absolute element inside it
-  escapes the host's ancestors. The children of a defined custom element with
-  no open shadow root (it may be closed) are judged on their own box, as in
-  0.5.0.
+  collapsed accordion (`height:0; overflow:hidden`), under `opacity:0`, under
+  `content-visibility:hidden` or inside a closed `<details>`, the children kept
+  their own box and read as visible: `visible` was green and `absent` red
+  although nothing was on screen. Such an ancestor now hides its descendants,
+  which leave the tree, and `resolve` answers `not-visible` on them. A clipping
+  box hides only through a plain path; `opacity:0` hides unless a modal, a
+  popover or a fullscreen element lies in between; skipped content is what
+  Chromium's `checkVisibility()` reports. On any other path the element keeps
+  0.5.0's verdict: an `absolute`, `fixed` or `sticky` element under a clipping
+  box, anything under a transformed, filtered, contained, masked, SVG,
+  `content-visibility:auto` or top-layer element, a clipping box that is
+  itself transformed or contained, and everything across a shadow root, slotted
+  content included: a shadow root is a boundary, which only
+  `checkVisibility()` crosses.
 - The content of a closed `<details>` was shown to the model as visible.
 - **With the built-in drivers, captures and assertions are verified on the tree
   replay reads, too.** They were judged on the pruned tree the model is shown
@@ -81,15 +88,27 @@ Replay behavior changes: release this as 0.6.0 at least.
   does not change the tree sent to the model. Third-party drivers are resolved
   as in 0.5.0.
 
-The visibility change was measured on every page of `fixtures/` and
-`examples/`, the previous and the new observation side by side on the same
-screen: the three shop scenarios against
-the healthy demo and each of its four regressions, the library scenario, the
-driver test page — 54 distinct screens — and the six iOS sources in each mode.
-No rendered tree, no `visible` flag, no replay verdict and none of the 1,043
-evaluations of their checks and captures changed: these pages use none of the
-affected layouts. The new tests of each changed case fail on the previous
-observation.
+Every web verdict is checked on Chromium against what it paints: each finding
+of the three review rounds of this change, the measurement bench's traps, and
+a page of exotic CSS (positioning, transforms, SVG, top layer,
+`content-visibility:auto`, shadow DOM, iframes) in `fixtures/visibility/`. A
+verdict is either 0.5.0's or the painted truth, never one that is both new and
+wrong, and on every non-plain path it is 0.5.0's.
+
+The visibility change was compared with 0.5.0's on every screen the example
+scenarios observe — the three shop scenarios against the healthy demo and each
+of its four regressions, the library scenario — and on the driver test page:
+92 screens, 26 distinct. It was compared on the six iOS sources in each mode
+too. Every tree, full and pruned, is identical to 0.5.0's: these pages use none
+of the affected layouts, so no replay verdict changes. The new tests of each
+changed case fail on 0.5.0's observation.
+
+Cost, measured on Chromium against 0.5.0's collector on pages of 9,000
+elements (median of 13 reads, full and pruned tree alike): +5 to +20 % on a
+page of cards, and on one made of components with open shadow roots and slots;
+about +30 % when every card sits in a `display:contents` wrapper; about +60 %
+when half of the cards sit in collapsed boxes, since every element under a
+clipping box is checked against the allowlist.
 
 ## [0.5.0] - 2026-11-04
 

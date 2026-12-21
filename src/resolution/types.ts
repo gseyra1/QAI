@@ -136,8 +136,9 @@ export const FORMAT_FLOOR = 2;
  * **2** : les noms observés s'élargissent (portée alors par le format v2).
  * **5** : la visibilité. Une boîte vide qui ne rogne pas (`display:contents`,
  * conteneur de flottants) est visible par son contenu ; un ancêtre qui rogne
- * (accordéon replié), transparent ou non rendu cache ses descendants. Une
- * vérification `visible` sur un contenu replié, verte jusque-là, devient rouge.
+ * (accordéon replié), transparent ou non rendu cache ses descendants — sur un
+ * chemin simple seulement, le jugement de 0.5.0 ailleurs. Une vérification
+ * `visible` sur un contenu replié, verte jusque-là, devient rouge.
  *
  * Un champ à part, pas une version de format : rien de ce que le fichier
  * stocke ne change de sens, et un QAI 0.5.x, qui ignore le champ, continue de
