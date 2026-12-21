@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { exec, execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -116,5 +116,38 @@ describe('the packaged binary', () => {
     // qui obligerait à retoucher ce fichier à chaque changement de format.
     assert.equal(api['RESOLUTION_VERSION'], RESOLUTION_VERSION);
     assert.equal(typeof api['COMMENT_MARKER'], 'string');
+  });
+
+  /**
+   * Les types publiés, pas seulement le bundle : un consommateur TypeScript
+   * écrit pour 0.5.0 doit compiler tel quel. `serializeResolution` passé en
+   * rappel à `map` en est l'exemple : l'index devient son second argument, et
+   * une signature qui ne l'accepte pas casse la compilation sans que rien, côté
+   * JavaScript, ne le montre.
+   */
+  it('compiles a TypeScript consumer written for 0.5.0 against the published types', async () => {
+    const consumer = await mkdtemp(join(tmpdir(), 'qai-types-'));
+    try {
+      await mkdir(join(consumer, 'node_modules'));
+      await symlink(resolve('.'), join(consumer, 'node_modules', 'tilmiqai'), 'junction');
+      await symlink(resolve('node_modules', '@types'), join(consumer, 'node_modules', '@types'), 'junction');
+      await writeFile(join(consumer, 'package.json'), '{ "type": "module" }\n');
+      const compilerOptions = { module: 'nodenext', target: 'es2023', strict: true, noEmit: true, skipLibCheck: true, types: ['node'] };
+      await writeFile(join(consumer, 'tsconfig.json'), JSON.stringify({ compilerOptions, files: ['consumer.ts'] }));
+      await writeFile(
+        join(consumer, 'consumer.ts'),
+        [
+          "import { OBSERVATION_VERSION, observedUnder, serializeResolution, type Resolution } from 'tilmiqai';",
+          'declare const resolutions: Resolution[];',
+          'export const written: string[] = resolutions.map(serializeResolution);',
+          'export const bare: string[] = resolutions.map((resolution) => serializeResolution(resolution, { observation: null }));',
+          'export const stale: boolean = resolutions.some((resolution) => observedUnder(resolution) < OBSERVATION_VERSION);',
+          '',
+        ].join('\n'),
+      );
+      await build(`"${resolve('node_modules', '.bin', 'tsc')}" -p "${consumer}"`);
+    } finally {
+      await rm(consumer, { recursive: true, force: true });
+    }
   });
 });

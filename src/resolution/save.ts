@@ -77,10 +77,11 @@ export interface SerializeOptions {
 /**
  * Les options passent par un objet, pas par une position : la signature de
  * 0.5.0 se passe en rappel — `resolutions.map(serializeResolution)` —, et
- * l'index du tableau ne doit jamais devenir une observation. Tout ce qui
- * n'est pas un objet est ignoré.
+ * l'index du tableau ne doit jamais devenir une observation. Un nombre est
+ * donc accepté, et ignoré : ce rappel compile et s'exécute comme en 0.5.0.
+ * Tout ce qui n'est pas un objet est ignoré.
  */
-function observationOf(options: SerializeOptions | undefined): number | null {
+function observationOf(options: SerializeOptions | number | undefined): number | null {
   if (typeof options !== 'object' || options === null || options.observation === undefined) {
     return OBSERVATION_VERSION;
   }
@@ -91,7 +92,7 @@ function observationOf(options: SerializeOptions | undefined): number | null {
   return observation;
 }
 
-export function serializeResolution(resolution: Resolution, options?: SerializeOptions): string {
+export function serializeResolution(resolution: Resolution, options?: SerializeOptions | number): string {
   const observation = observationOf(options);
   const document: Record<string, unknown> = {
     $comment: HEADER,

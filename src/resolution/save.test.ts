@@ -80,14 +80,14 @@ describe('sérialisation d\'une résolution', () => {
   /**
    * La signature de 0.5.0 se passe en rappel : l'index que `map` fournit en
    * second argument ne doit jamais s'écrire comme observation — 0 donnait un
-   * fichier illisible, 1 à 4 un faux avertissement d'observation périmée.
-   * TypeScript refuse désormais ce rappel ; un appelant JavaScript, non.
+   * fichier illisible, 1 à 4 un faux avertissement d'observation périmée. Le
+   * rappel compile comme en 0.5.0 (voir cli.pack.test.ts, sur les types
+   * publiés) et n'écrit que l'observation courante.
    */
   it('se passe en rappel à map sans écrire l\'index comme observation', async () => {
     const resolution = await loadResolution(EXAMPLE);
     const direct = serializeResolution(resolution);
-    const untyped = serializeResolution as (...args: unknown[]) => string;
-    const mapped = [resolution, resolution, resolution].map(untyped);
+    const mapped = [resolution, resolution, resolution].map(serializeResolution);
     for (const written of mapped) {
       assert.equal(written, direct);
       assert.equal(parseResolution(written).observation, OBSERVATION_VERSION);
