@@ -58,6 +58,11 @@
 <section><div data-testid="show-contained" data-legacy style="contain:layout"><span class="float">Float B</span></div><div style="clear:both"></div></section>
 <section style="position:relative;height:24px"><div style="position:absolute;top:0;left:0"><div data-testid="show-under-absolute" data-legacy style="display:contents"><span>Under an absolute</span></div></div></section>
 <section><div style="filter:blur(0)"><div data-testid="show-hidden-parent" data-legacy style="visibility:hidden"><span style="visibility:visible">Under a filter</span></div></div></section>
+<section><div style="height:30px;overflow:hidden"><div data-testid="show-clipped-out" data-legacy style="display:contents"><p style="position:relative;top:200px;margin:0">Shifted out of a clipping box</p></div></div></section>
+<section><div style="height:30px;overflow:auto"><div style="height:300px"></div><div data-testid="show-scrolled-out" data-legacy style="display:contents"><p>Scrolled out of view</p></div></div></section>
+<section><div style="height:60px;overflow:auto"><div data-testid="show-in-scroller" data-expect="1" style="display:contents"><p>Inside a scroller</p></div></div></section>
+<section><div style="width:100px;overflow-x:hidden"><div data-testid="show-text-out" data-legacy style="display:contents"><span style="position:relative;left:300px">Text shifted out</span></div></div></section>
+<section style="height:40px"><div style="height:20px;overflow:hidden"><div data-testid="show-bare-text-out" data-legacy style="height:0;margin-top:30px">Bare text below a clipping box</div></div></section>
 
 <!-- SVG. -->
 <section><div class="clip"><svg data-testid="svg-clipped" data-legacy width="20" height="20"><rect width="20" height="20" fill="#c00"></rect></svg></div></section>

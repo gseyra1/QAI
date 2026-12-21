@@ -370,7 +370,8 @@ clip it or hide it in a way QAI does not read:
   `checkVisibility()` reports it;
 - a wrapper 0.5.0 hid for its empty box or its `visibility:hidden` (a
   `display:contents` element, a container of floats) is shown by a descendant
-  visible by these rules, through a plain path only.
+  visible by these rules, through a plain path only, and only if no `overflow`
+  box clips that descendant away.
 
 On a path that is not plain, QAI keeps 0.5.0's verdict, true or false: an
 `absolute`, `fixed` or `sticky` element under a clipping box, anything under a

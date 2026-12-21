@@ -380,13 +380,24 @@ export function collectTree(
   const CLIPPING_DISPLAYS = new Set(['block', 'flow-root', 'list-item', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid']);
 
   /**
+   * Un débordement qui rogne. La racine ne rogne jamais, son débordement est
+   * celui de la fenêtre ; `body` non plus tant que la racine laisse le sien à
+   * `visible` : il est alors reporté sur la fenêtre (le motif « modale
+   * ouverte », `body { overflow:hidden }`).
+   */
+  function overflows(el: Element, value: string): boolean {
+    if (value === 'visible') return false;
+    const root = el.ownerDocument.documentElement;
+    if (el === root) return false;
+    if (el !== el.ownerDocument.body || root === null) return true;
+    const up = styleOf(root);
+    return up === null || up.overflowX !== 'visible' || up.overflowY !== 'visible';
+  }
+
+  /**
    * Simple, qui rogne sur son axe nul, ou opaque — tout ce qui n'est pas sur la
    * liste blanche, ou n'est pas sûr. Un élément opaque ne décide rien, et rien
    * n'est décidé à travers lui par une règle qui demande un chemin simple.
-   *
-   * La racine ne rogne jamais, son débordement est celui de la fenêtre ; `body`
-   * non plus tant que la racine laisse le sien à `visible` : il est alors
-   * reporté sur la fenêtre (le motif « modale ouverte », `body { overflow:hidden }`).
    */
   function kindOf(el: Element, style: CSSStyleDeclaration | null): Kind {
     if (style === null || el.namespaceURI !== HTML_NS) return OPAQUE;
@@ -407,20 +418,12 @@ export function collectTree(
       style.offsetPath === 'none' &&
       style.contentVisibility === 'visible' &&
       style.clipPath === 'none' &&
-      style.maskImage === 'none';
+      style.maskImage === 'none' &&
+      style.zoom === '1';
     if (!initial || inTopLayer(el) || (el.tagName === 'DETAILS' && !el.hasAttribute('open'))) return OPAQUE;
-    const root = el.ownerDocument.documentElement;
-    if (el === root) return PLAIN;
-    if (el === el.ownerDocument.body && root !== null) {
-      const up = styleOf(root);
-      if (up !== null && up.overflowX === 'visible' && up.overflowY === 'visible') return PLAIN;
-    }
-    const x = style.overflowX;
-    const y = style.overflowY;
-    if (x === 'visible' && y === 'visible') return PLAIN;
     // Le rognage se fait au bord de la boîte de remplissage, bordures exclues.
-    const clipsX = x !== 'visible' && el.clientWidth === 0;
-    const clipsY = y !== 'visible' && el.clientHeight === 0;
+    const clipsX = overflows(el, style.overflowX) && el.clientWidth === 0;
+    const clipsY = overflows(el, style.overflowY) && el.clientHeight === 0;
     if (!clipsX && !clipsY) return PLAIN;
     // Une marge de rognage laisse peindre au-delà de la boîte.
     return CLIPPING_DISPLAYS.has(style.display) && style.overflowClipMargin === '0px' ? CLIPPER : OPAQUE;
@@ -432,7 +435,8 @@ export function collectTree(
     up: Judged | null;
     /** Derrière une frontière : enfant d'un hôte. */
     fenced: boolean;
-    hosts: boolean;
+    /** Lu à la demande du premier enfant. */
+    hosts?: boolean;
     style: CSSStyleDeclaration | null;
     rect: DOMRect;
     /** Le jugement de 0.5.0, inchangé : la boîte de l'élément et son propre style. */
@@ -444,6 +448,7 @@ export function collectTree(
     fade: boolean;
     kind?: Kind;
     plain?: boolean;
+    view?: Region;
   }
 
   function kind(judged: Judged): Kind {
@@ -457,8 +462,51 @@ export function collectTree(
     return judged.plain;
   }
 
+  /** Une part de la page, bornée ou non sur chaque axe. */
+  interface Region {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  }
+
+  const PAGE: Region = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+
+  /**
+   * Où les enfants d'un élément peuvent être peints : la page, rognée par la
+   * boîte de remplissage de chaque ancêtre dont le débordement n'est pas
+   * visible. Un contenu qu'une boîte pleine rogne entièrement — décalé hors
+   * d'elle, ou défilé hors de vue — ne montre pas ses emballages. Exact sur un
+   * chemin simple, sans transformation.
+   */
+  function viewOf(judged: Judged): Region {
+    if (judged.view === undefined) {
+      const { el, style, rect } = judged;
+      const above = judged.up === null ? PAGE : viewOf(judged.up);
+      const view = { ...above };
+      if (style !== null && overflows(el, style.overflowX)) {
+        view.left = Math.max(above.left, rect.left + el.clientLeft);
+        view.right = Math.min(above.right, rect.left + el.clientLeft + el.clientWidth);
+      }
+      if (style !== null && overflows(el, style.overflowY)) {
+        view.top = Math.max(above.top, rect.top + el.clientTop);
+        view.bottom = Math.min(above.bottom, rect.top + el.clientTop + el.clientHeight);
+      }
+      judged.view = view;
+    }
+    return judged.view;
+  }
+
+  /** Une boîte peinte, en partie au moins, dans la région. */
+  function within(box: DOMRect, region: Region): boolean {
+    return (
+      Math.min(box.right, region.right) > Math.max(box.left, region.left) &&
+      Math.min(box.bottom, region.bottom) > Math.max(box.top, region.top)
+    );
+  }
+
   function judge(el: Element, up: Judged | null): Judged {
-    const fenced = up !== null && up.hosts;
+    const fenced = up !== null && (up.hosts ??= hosts(up.el));
     const style = styleOf(el);
     const rect = el.getBoundingClientRect();
     // Chaque propriété calculée n'est lue qu'une fois : chaque lecture la resérialise.
@@ -468,7 +516,7 @@ export function collectTree(
       rect.width > 0 &&
       rect.height > 0 &&
       (style === null || (style.visibility !== 'hidden' && display !== 'none' && opacity !== 0));
-    const judged: Judged = { el, up, fenced, hosts: hosts(el), style, rect, legacy, hidden: false, clip: false, fade: false };
+    const judged: Judged = { el, up, fenced, style, rect, legacy, hidden: false, clip: false, fade: false };
     const clipped = !fenced && up !== null && up.clip && kind(judged) !== OPAQUE;
     const faded = !fenced && up !== null && up.fade && !inTopLayer(el);
     judged.hidden = clipped || faded || (legacy && typeof el.checkVisibility === 'function' && !el.checkVisibility());
@@ -476,7 +524,7 @@ export function collectTree(
     const mayClip =
       style !== null &&
       el.firstChild !== null &&
-      (style.overflowX !== 'visible' || style.overflowY !== 'visible') &&
+      style.overflow !== 'visible' &&
       (el.clientWidth === 0 || el.clientHeight === 0);
     judged.clip = clipped || (mayClip && kind(judged) === CLIPPER);
     // Sans boîte, l'opacité ne s'applique pas ; en SVG, rien n'est supposé.
@@ -487,12 +535,12 @@ export function collectTree(
   /** Un texte nu posé dans l'élément, peint là : sa ligne a une boîte. */
   function paintsText(judged: Judged): boolean {
     const { el, style } = judged;
-    if (style === null || style.visibility !== 'visible' || judged.hosts) return false;
+    if (style === null || style.visibility !== 'visible' || (judged.hosts ??= hosts(el))) return false;
     for (const child of Array.from(el.childNodes)) {
       if (child.nodeType !== 3 || (child.textContent ?? '').trim() === '') continue;
       const range = el.ownerDocument.createRange();
       range.selectNodeContents(child);
-      if (Array.from(range.getClientRects()).some((box) => box.width > 0 && box.height > 0)) return true;
+      if (Array.from(range.getClientRects()).some((box) => within(box, viewOf(judged)))) return true;
     }
     return false;
   }
@@ -508,9 +556,15 @@ export function collectTree(
     return anyChild() || paintsText(judged);
   }
 
-  /** Visible par les règles nouvelles seules, jamais par repli sur 0.5.0 : de quoi montrer un ancêtre. */
+  /**
+   * Visible par les règles nouvelles seules, jamais par repli sur 0.5.0 : de
+   * quoi montrer un ancêtre. Peint par sa propre boîte, il faut encore qu'elle
+   * soit dans ce que ses ancêtres laissent voir.
+   */
   function plainlyVisible(judged: Judged, visible: boolean): boolean {
-    return visible && plainPath(judged) && (!judged.legacy || judged.style?.visibility === 'visible');
+    if (!visible || !plainPath(judged)) return false;
+    if (!judged.legacy) return true;
+    return judged.style?.visibility === 'visible' && (judged.up === null || within(judged.rect, viewOf(judged.up)));
   }
 
   /** La même décision, sans construire de nœud : pour ce que l'arbre ne parcourt pas. */

@@ -83,9 +83,12 @@ every CSS property does not converge; an allowlist does.
 - **Shown by a descendant**: an element 0.5.0 judged hidden for its empty box
   or its `visibility:hidden` (a `display:contents` wrapper, a container holding
   only floats, a parent whose child sets `visibility:visible` again, bare text
-  in a box-less element) is visible when a descendant is visible by these rules
-  and every element from the root down to that descendant is plain — never
-  through a descendant that kept 0.5.0's verdict.
+  in a box-less element) is visible when a descendant is visible by these rules,
+  every element from the root down to that descendant is plain, and the
+  descendant's box (or the text's line) lies, in part at least, inside the
+  padding box of every ancestor whose `overflow` is not `visible` — never
+  through a descendant that kept 0.5.0's verdict, nor through content a box
+  clips away, shifted out of it or scrolled out of view.
 
 An element is **plain** when it is an HTML element (not SVG) with `position`
 `static` or `relative` (`static` only, on a `display:contents` element), no
@@ -93,8 +96,9 @@ An element is **plain** when it is an HTML element (not SVG) with `position`
 `transform-style: preserve-3d`, no `filter` or `backdrop-filter`,
 `contain: none`, `container-type: normal`, `will-change: auto`,
 `offset-path: none`, `content-visibility: visible`, no `clip-path` or
-`mask-image`, outside the top layer, is not a closed `<details>`, and clips no
-empty axis unless it is a clipping box as above. When unsure, it is not plain.
+`mask-image`, `zoom: 1`, outside the top layer, is not a closed `<details>`, and
+clips no empty axis unless it is a clipping box as above. When unsure, it is
+not plain.
 
 A shadow root is a boundary. The children of a host — slotted, or the top of
 its shadow root — are painted through a tree the walk does not see: nothing
@@ -113,9 +117,11 @@ differently from 0.5.0:
   swaps its axes), `contain: paint`, `content-visibility:auto` (on screen or
   far from it), an `overflow-clip-margin`;
 - a wrapper whose path, from the root to the descendant that would show it, is
-  not plain: a container of floats under a transform, a `display:contents`
-  element under a positioned one, a button painted by an SVG icon, a wrapper
-  inside a popover or a modal, the box-less wrapper of a modal;
+  not plain, or whose content a box clips away: a container of floats under a
+  transform, a `display:contents` element under a positioned one, a button
+  painted by an SVG icon, a wrapper inside a popover or a modal, the box-less
+  wrapper of a modal, a wrapper whose content is shifted or scrolled out of an
+  `overflow` box;
 - what lies behind a shadow boundary: a clipping box or `opacity:0` inside or
   above a shadow root hides nothing across it, and a modal, a popover, a
   `fixed` or an `absolute` element inside one stays visible.

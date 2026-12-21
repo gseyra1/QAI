@@ -19,7 +19,8 @@ Replay behavior changes: release this as 0.6.0 at least.
   element whose descendant sets `visibility:visible` again — only where every
   element from the root down to that content is plain (an allowlist: no
   positioning out of the flow, no transform, filter, containment, mask or SVG,
-  outside the top layer). Elsewhere the element keeps 0.5.0's verdict. See
+  outside the top layer), and only through content no `overflow` box clips
+  away. Elsewhere the element keeps 0.5.0's verdict. See
   [what `visible` means](docs/driver.md#what-visible-means).
 - **A resolution records the observation it was written under**, in a new
   `observation` field (5 for this release). The format stays v4: nothing stored
