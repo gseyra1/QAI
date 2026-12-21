@@ -321,7 +321,7 @@ export function collectTree(
    *   d'un `<details>` fermé.
    * - `clipped` : une boîte vide qui rogne. En échappe ce dont le bloc
    *   conteneur est au-dessus du rogneur — un `absolute` sans ancêtre
-   *   positionné depuis le rogneur, un `fixed` sans ancêtre transformé —
+   *   positionné depuis le rogneur, un `fixed` sans ancêtre qui le contienne —
    *   exactement comme le navigateur le peint.
    * - `absContained` / `fixedContained` : depuis le rogneur le plus haut, un
    *   ancêtre fournit le bloc conteneur d'un `absolute` / d'un `fixed`.
@@ -368,26 +368,54 @@ export function collectTree(
   }
 
   const PAINT_CONTAINMENT = /\b(paint|strict|content)\b/;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
 
   /** Une valeur calculée au défaut : absente du moteur, vide, ou son mot-clé initial. */
   function initial(value: string | undefined): boolean {
     return value === undefined || value === '' || value === 'none' || value === 'normal' || value === 'auto';
   }
 
-  /** Le bloc conteneur d'un descendant `fixed` : un ancêtre transformé, filtré ou contenu. */
-  function holdsFixed(style: CSSStyleDeclaration): boolean {
-    if (!initial(style.transform) || !initial(style.perspective) || !initial(style.filter)) return true;
-    if (!initial(style.translate) || !initial(style.rotate) || !initial(style.scale)) return true;
-    if (!initial(style.backdropFilter) || !initial(style.containerType)) return true;
-    if (/\b(layout|paint|strict|content)\b/.test(style.contain ?? '')) return true;
-    return /\b(transform|perspective|filter|translate|rotate|scale)\b/.test(style.willChange ?? '');
-  }
-
-  /** `overflow` ne s'applique qu'aux conteneurs de blocs, de flex, de grille. */
+  /**
+   * `overflow` et la containment ne s'appliquent qu'aux conteneurs de blocs, de
+   * flex, de grille : ni à une boîte en ligne, ni à un élément sans boîte.
+   */
   function canClip(display: string): boolean {
     if (display === 'inline' || display === 'contents' || display === 'none') return false;
     if (display.startsWith('table-')) return display === 'table-cell' || display === 'table-caption';
     return true;
+  }
+
+  /** Une transformation ne s'applique ni à une boîte en ligne, ni à un élément sans boîte. */
+  function transformable(display: string): boolean {
+    return display !== 'inline' && display !== 'contents' && display !== 'none' && !display.startsWith('table-column');
+  }
+
+  /** Une containment de peinture : `contain`, ou `content-visibility:auto` qui l'implique. */
+  function paintContained(style: CSSStyleDeclaration): boolean {
+    return PAINT_CONTAINMENT.test(style.contain ?? '') || style.contentVisibility === 'auto';
+  }
+
+  /**
+   * Le bloc conteneur d'un descendant `fixed` : un ancêtre filtré, contenu ou
+   * transformé — chacun là seulement où la propriété s'applique. Un
+   * `container-type` n'en fait pas un.
+   */
+  function holdsFixed(style: CSSStyleDeclaration): boolean {
+    const display = style.display;
+    if (display === 'contents' || display === 'none') return false;
+    const willChange = style.willChange ?? '';
+    if (!initial(style.filter) || !initial(style.backdropFilter) || /\bfilter\b/.test(willChange)) return true;
+    if (canClip(display) && (paintContained(style) || /\blayout\b/.test(style.contain ?? ''))) return true;
+    if (!transformable(display)) return false;
+    if (!initial(style.transform) || !initial(style.perspective)) return true;
+    if (!initial(style.translate) || !initial(style.rotate) || !initial(style.scale)) return true;
+    return /\b(transform|perspective|translate|rotate|scale)\b/.test(willChange);
+  }
+
+  /** Une marge de rognage (`overflow-clip-margin`), en pixels. */
+  function clipMargin(style: CSSStyleDeclaration): number {
+    const length = /(-?[\d.]+)px/.exec(style.overflowClipMargin ?? '');
+    return length === null ? 0 : Number.parseFloat(length[1] ?? '0');
   }
 
   /**
@@ -409,10 +437,22 @@ export function collectTree(
       const root = styleOf(doc.documentElement);
       if (root === null || (root.overflowX === 'visible' && root.overflowY === 'visible')) return false;
     }
-    const contained = PAINT_CONTAINMENT.test(style.contain ?? '');
+    const contained = paintContained(style);
+    // Une marge de rognage laisse peindre au-delà de la boîte : elle n'est plus vide.
+    if ((contained || style.overflowX === 'clip' || style.overflowY === 'clip') && clipMargin(style) > 0) return false;
     const clipsX = contained || style.overflowX !== 'visible';
     const clipsY = contained || style.overflowY !== 'visible';
     return (rect.width <= 0 && clipsX) || (rect.height <= 0 && clipsY);
+  }
+
+  /**
+   * Un `<svg>` extérieur de largeur ou de hauteur nulle ne peint rien,
+   * débordement permis ou non. Un `<svg>` imbriqué n'a pas de boîte CSS : sa
+   * boîte englobante est celle de son contenu.
+   */
+  function emptySvg(el: Element, rect: DOMRect): boolean {
+    if (el.localName !== 'svg' || el.namespaceURI !== SVG_NS) return false;
+    return (el as SVGSVGElement).ownerSVGElement === null && (rect.width <= 0 || rect.height <= 0);
   }
 
   /** Le contexte qui s'applique à l'élément lui-même, une fois ses échappées comptées. */
@@ -430,10 +470,12 @@ export function collectTree(
     const hides =
       style.display === 'none' ||
       Number.parseFloat(style.opacity) === 0 ||
-      style.contentVisibility === 'hidden';
+      style.contentVisibility === 'hidden' ||
+      emptySvg(el, rect);
     if (hides) return { ...own, hidden: true };
     if (own.clipped) {
-      if (own.fixedContained) return own;
+      // Sans boîte, ni sa position ni ses effets ne fournissent de bloc conteneur.
+      if (own.fixedContained || style.display === 'contents') return own;
       const fixed = holdsFixed(style);
       const abs = own.absContained || fixed || style.position !== 'static';
       return abs === own.absContained && fixed === own.fixedContained
@@ -446,12 +488,79 @@ export function collectTree(
     return { ...own, clipped: true, absContained: fixed || style.position !== 'static', fixedContained: fixed };
   }
 
+  // Lu une fois : le moteur sait-il qu'une feuille de style peut montrer le
+  // contenu d'un `<details>` fermé ?
+  const detailsContent = typeof CSS !== 'undefined' && CSS.supports('selector(::details-content)');
+
   /**
-   * Le contexte de chacun des enfants. Un `<details>` fermé ne peint que son
-   * premier `<summary>` : le reste est caché.
+   * Un `<details>` fermé ne peint que son premier `<summary>`, sauf si une
+   * feuille rend visible son `::details-content`.
    */
-  function childScopes(parent: Element, below: Scope): (child: Element) => Scope {
+  function closedDetailsHides(details: Element): boolean {
+    if (!detailsContent) return true;
+    const content = details.ownerDocument.defaultView?.getComputedStyle(details, '::details-content');
+    return content === undefined || content.contentVisibility === 'hidden' || content.display === 'none';
+  }
+
+  /**
+   * Le contexte d'un enfant qu'on ne sait pas placer : celui d'un élément
+   * personnalisé dont la racine shadow, fermée, cache où il est peint. Il est
+   * jugé sur sa propre boîte, comme en 0.5.0, et ne rend pas son parent visible.
+   * Comparé par identité.
+   */
+  const UNPLACED: Scope = { ...OPEN };
+
+  /** Un élément personnalisé défini sans racine shadow lisible : peut-être fermée. */
+  function closedHost(el: Element): boolean {
+    if (el.shadowRoot !== null || !el.localName.includes('-')) return false;
+    return el.ownerDocument.defaultView?.customElements?.get(el.localName) !== undefined;
+  }
+
+  /** Le parent, ou l'hôte pour le haut d'une racine shadow. */
+  function parentOf(el: Element): Element | null {
+    if (el.parentElement !== null) return el.parentElement;
+    const up = el.parentNode;
+    return up !== null && up.nodeType === 11 ? ((up as ShadowRoot).host ?? null) : null;
+  }
+
+  /** Le parent dans l'arbre aplati : le slot qui l'accueille, sinon `parentOf`. */
+  function flatParent(el: Element): Element | null {
+    return el.assignedSlot ?? parentOf(el);
+  }
+
+  /**
+   * Le contexte de chacun des enfants, texte compris.
+   *
+   * L'enfant d'un hôte shadow ouvert est peint là où son slot le place : le
+   * contexte suit l'arbre aplati, du haut de la racine shadow jusqu'au slot.
+   * Une modale, un popover, un `fixed` ou un `absolute` de la racine shadow y
+   * échappent ainsi comme en light DOM, et un rogneur de la racine shadow
+   * cache ce qu'il rogne.
+   */
+  function childScopes(parent: Element, below: Scope): (child: Node) => Scope {
+    if (closedHost(parent)) return () => UNPLACED;
+    const plain = detailsScopes(parent, below);
+    if (parent.shadowRoot === null) return plain;
+    return (child) => {
+      const slot = (child as Element | Text).assignedSlot ?? null;
+      // Hors de tout slot : pas rendu, pas de boîte.
+      if (slot === null) return plain(child);
+      const chain: Element[] = [];
+      let up: Element | null = slot;
+      for (; up !== null && up !== parent; up = flatParent(up)) chain.unshift(up);
+      if (up === null) return plain(child);
+      let scope = below;
+      for (const [index, ancestor] of chain.entries()) {
+        scope = childScopes(ancestor, judge(ancestor, scope).below)(chain[index + 1] ?? child);
+        if (scope === UNPLACED) return UNPLACED;
+      }
+      return scope;
+    };
+  }
+
+  function detailsScopes(parent: Element, below: Scope): (child: Node) => Scope {
     if (below.hidden || parent.tagName !== 'DETAILS' || parent.hasAttribute('open')) return () => below;
+    if (!closedDetailsHides(parent)) return () => below;
     const summary = Array.from(parent.children).find((one) => one.tagName === 'SUMMARY');
     const hidden = { ...below, hidden: true };
     return (child) => (child === summary ? below : hidden);
@@ -467,11 +576,12 @@ export function collectTree(
   }
 
   /** Un texte nu, posé directement dans un élément sans boîte : `display:contents`. */
-  function paintsText(el: Element, style: CSSStyleDeclaration | null, below: Scope): boolean {
-    if (below.hidden || below.clipped) return false;
+  function paintsText(el: Element, style: CSSStyleDeclaration | null, scopeOfChild: (child: Node) => Scope): boolean {
     if (style !== null && style.visibility !== 'visible') return false;
     for (const child of Array.from(el.childNodes)) {
       if (child.nodeType !== 3 || (child.textContent ?? '').trim() === '') continue;
+      const scope = scopeOfChild(child);
+      if (scope === UNPLACED || scope.hidden || scope.clipped) continue;
       const range = el.ownerDocument.createRange();
       range.selectNodeContents(child);
       if (Array.from(range.getClientRects()).some((box) => box.width > 0 && box.height > 0)) return true;
@@ -491,9 +601,10 @@ export function collectTree(
   function judge(el: Element, inherited: Scope): Judged {
     const style = styleOf(el);
     const rect = el.getBoundingClientRect();
-    const scope = scopeOf(el, style, inherited);
-    // Sans enfant ni texte, rien n'hérite de son contexte.
-    const below = el.firstChild === null ? scope : scopeBelow(el, style, rect, scope);
+    const scope = scopeOf(el, style, inherited === UNPLACED ? OPEN : inherited);
+    // Sans enfant ni texte, rien n'hérite de son contexte — sauf d'un slot, par
+    // ce qui lui est assigné.
+    const below = el.firstChild === null && el.localName !== 'slot' ? scope : scopeBelow(el, style, rect, scope);
     return { style, rect, scope, below };
   }
 
@@ -508,18 +619,28 @@ export function collectTree(
    * (`absolute`, `fixed`, top layer), et l'emballage qui le porte doit rester
    * visible pour que le rendu le garde.
    */
-  function shown(el: Element, judged: Judged, children: () => boolean): boolean {
-    const { style, rect, scope, below } = judged;
+  function shown(
+    el: Element,
+    judged: Judged,
+    scopeOfChild: (child: Node) => Scope,
+    children: () => boolean,
+  ): boolean {
+    const { style, rect, scope } = judged;
     if (style !== null && style.display === 'none') return false;
     if (!scope.hidden && !scope.clipped && paintsItself(style, rect)) return true;
-    return children() || paintsText(el, style, below);
+    return children() || paintsText(el, style, scopeOfChild);
   }
 
   /** La même décision, sans construire de nœud : pour ce que l'arbre ne parcourt pas. */
   function shownDeep(el: Element, inherited: Scope): boolean {
     const judged = judge(el, inherited);
     const scopeOfChild = childScopes(el, judged.below);
-    return shown(el, judged, () => Array.from(el.children).some((child) => shownDeep(child, scopeOfChild(child))));
+    return shown(el, judged, scopeOfChild, () =>
+      Array.from(el.children).some((child) => {
+        const scope = scopeOfChild(child);
+        return scope !== UNPLACED && shownDeep(child, scope);
+      }),
+    );
   }
 
   /**
@@ -528,7 +649,9 @@ export function collectTree(
    */
   function scopeAbove(el: Element): Scope {
     const chain: Element[] = [];
-    for (let up = el.parentElement; up !== null; up = up.parentElement) chain.unshift(up);
+    // Par les parents, pas par les slots : `childScopes` suit l'arbre aplati
+    // d'un hôte à son enfant, exactement comme le parcours.
+    for (let up = parentOf(el); up !== null; up = parentOf(up)) chain.unshift(up);
     let scope = OPEN;
     chain.forEach((ancestor, index) => {
       scope = childScopes(ancestor, judge(ancestor, scope).below)(chain[index + 1] ?? el);
@@ -597,19 +720,20 @@ export function collectTree(
 
     const scopeOfChild = childScopes(el, judged.below);
     const children: UINode[] = [];
-    const verdicts: { child: Element; visible: boolean | null }[] = [];
+    const verdicts: { child: Element; scope: Scope; visible: boolean | null }[] = [];
     for (const child of Array.from(el.children)) {
+      const scope = scopeOfChild(child);
       if (depth >= maxDepth) {
-        verdicts.push({ child, visible: null });
+        verdicts.push({ child, scope, visible: null });
         continue;
       }
-      const built = walk(child, false, depth + 1, scopeOfChild(child));
-      verdicts.push({ child, visible: built.visible });
+      const built = walk(child, false, depth + 1, scope);
+      verdicts.push({ child, scope, visible: built.visible });
       if (built.node !== null) children.push(built.node);
     }
 
-    const visible = shown(el, judged, () =>
-      verdicts.some(({ child, visible: known }) => known ?? shownDeep(child, scopeOfChild(child))),
+    const visible = shown(el, judged, scopeOfChild, () =>
+      verdicts.some(({ child, scope, visible: known }) => scope !== UNPLACED && (known ?? shownDeep(child, scope))),
     );
 
     const node: UINode = {

@@ -65,7 +65,15 @@ function print(value: unknown, depth: number): string {
   return compact;
 }
 
-export function serializeResolution(resolution: Resolution): string {
+/**
+ * `observation` : celle sous laquelle le contenu a été résolu ou rejoué, par
+ * défaut celle de ce moteur ; `null` n'en écrit aucune — un fichier d'avant le
+ * champ reste alors lu comme observé sous sa `version`.
+ */
+export function serializeResolution(
+  resolution: Resolution,
+  observation: number | null = OBSERVATION_VERSION,
+): string {
   const document: Record<string, unknown> = {
     $comment: HEADER,
     // Jamais la version du fichier d'origine : on n'écrit une résolution
@@ -75,9 +83,9 @@ export function serializeResolution(resolution: Resolution): string {
     // muet, sur ce fichier même, l'avertissement de version périmée. Mais pas
     // non plus d'office la plus récente : seulement celle qu'exige le contenu.
     version: requiredVersion(resolution),
-    // Même raison : le fichier vient d'être rejoué ou réparé sous
-    // l'observation de ce moteur, quelle que soit celle qu'il portait.
-    observation: OBSERVATION_VERSION,
+    // Même raison, mais seulement pour ce qui a été résolu ou rejoué sous
+    // l'observation de ce moteur : l'appelant le sait, pas le fichier.
+    observation: observation ?? undefined,
     scenario: resolution.scenario,
     platform: resolution.platform,
     recordedAt: resolution.recordedAt,
@@ -91,7 +99,12 @@ export function serializeResolution(resolution: Resolution): string {
   return `${print(document, 0)}\n`;
 }
 
-export async function saveResolution(path: string, resolution: Resolution): Promise<void> {
+/** Voir `serializeResolution` pour `observation`. */
+export async function saveResolution(
+  path: string,
+  resolution: Resolution,
+  observation: number | null = OBSERVATION_VERSION,
+): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, serializeResolution(resolution), 'utf8');
+  await writeFile(path, serializeResolution(resolution, observation), 'utf8');
 }

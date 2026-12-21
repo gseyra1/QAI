@@ -242,6 +242,18 @@ function intersects(rect: Rect, viewport: Rect): boolean {
   );
 }
 
+/** Les conteneurs qui font défiler leur contenu : ce qui sort de leur cadre y est à un geste. */
+const SCROLLERS: ReadonlySet<string> = new Set(['Table', 'CollectionView', 'ScrollView', 'WebView']);
+
+/** L'intersection de deux cadres, vide s'ils sont disjoints. */
+function overlap(a: Rect, b: Rect): Rect {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const width = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x);
+  const height = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y);
+  return { x, y, width, height };
+}
+
 /**
  * Rogné par un ancêtre : la seule preuve que la source en donne.
  *
@@ -251,10 +263,12 @@ function intersects(rect: Rect, viewport: Rect): boolean {
  * pli qui le cache. La règle n'est appliquée que sous un ancêtre de boîte
  * vide — un conteneur replié —, jamais ailleurs : une ligne qu'une liste
  * intérieure a fait défiler hors de ses bords reste rendue, comme sur le web.
- * Sans l'attribut `visible` dans la source, rien n'est rogné.
+ * Sans l'attribut `visible` dans la source, rien n'est rogné. `shown` est la
+ * part de l'application que les listes englobantes montrent : hors d'elle, un
+ * élément a été déplacé par défilement, pas rogné.
  */
-function clippedOnScreen(element: XmlElement, rect: Rect, viewport: Rect): boolean {
-  return element.attributes['visible'] === 'false' && isRendered(rect) && intersects(rect, viewport);
+function clippedOnScreen(element: XmlElement, rect: Rect, shown: Rect): boolean {
+  return element.attributes['visible'] === 'false' && isRendered(rect) && intersects(rect, shown);
 }
 
 /**
@@ -353,9 +367,14 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
   let navigationTitle: string | undefined;
 
   /**
-   * `underEmpty` : un ancêtre a une boîte vide. `clippedAbove` : un ancêtre a
-   * été jugé rogné, et rien ne s'en échappe — UIKit n'a pas l'équivalent des
-   * `absolute` et `fixed` du web.
+   * `underEmpty` : un ancêtre a une boîte vide, et aucune boîte pleine à
+   * l'écran ne s'intercale. Une boîte vide qui rogne ne laisse rien voir : une
+   * boîte pleine que XCUITest dit à l'écran prouve qu'elle ne rogne pas, et ce
+   * qui sort de cette boîte-là — une ligne qu'une liste a fait défiler — est
+   * rogné ailleurs, par une boîte pleine : rien n'est déduit. `clippedAbove` :
+   * un ancêtre a été jugé rogné, et rien ne s'en échappe — UIKit n'a pas
+   * l'équivalent des `absolute` et `fixed` du web. `shown` : la part de
+   * l'application que les listes englobantes montrent.
    */
   function walk(
     element: XmlElement,
@@ -365,6 +384,7 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
     modal: string | undefined,
     underEmpty: boolean,
     clippedAbove: boolean,
+    shown: Rect,
   ): { node: UINode | null; rendered: boolean } {
     const type = shortType(element);
     if (!isRoot && SKIPPED.has(type)) return { node: null, rendered: false };
@@ -373,7 +393,7 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
     const rect = rectOf(element);
     const role = roleOf(type, traits, inTabBar);
     const boxed = isRendered(rect);
-    const clipped = clippedAbove || (underEmpty && clippedOnScreen(element, rect, viewport));
+    const clipped = clippedAbove || (underEmpty && clippedOnScreen(element, rect, shown));
     // `visible` est fixé une fois les enfants lus : une boîte vide est rendue
     // par ses descendants.
     const state = stateOf(element, role, traits, false);
@@ -402,8 +422,9 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
         false,
         inTabBar || type === 'TabBar',
         within,
-        underEmpty || !boxed,
+        !boxed || (underEmpty && element.attributes['visible'] !== 'true'),
         clipped,
+        boxed && SCROLLERS.has(type) ? overlap(shown, rect) : shown,
       );
       if (built.rendered) renderedChild = true;
       if (built.node !== null) children.push(built.node);
@@ -466,7 +487,7 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
     return { node: keep(node, interactiveOnly) ? node : null, rendered };
   }
 
-  const root = walk(app, `//${app.tag}[1]`, true, false, undefined, false, false).node as UINode;
+  const root = walk(app, `//${app.tag}[1]`, true, false, undefined, false, false, viewport).node as UINode;
   const declared = app.attributes['bundleId'];
   const bundleId = declared !== undefined && declared !== '' ? declared : options.bundleId;
   const screen: Screen = {

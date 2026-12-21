@@ -324,7 +324,7 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
   });
 
   /**
-   * Chaque règle de visibilité de l'observation 5. L'élagage ne relit pas la
+   * Les règles de visibilité de l'observation 5. L'élagage ne relit pas la
    * page : il prend le drapeau `visible` de l'arbre complet, et doit rendre ce
    * que le collecteur élague sous les mêmes règles, y compris quand un emballage
    * sans boîte n'est visible que par son contenu.
@@ -353,6 +353,17 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     <div data-testid="positioned" style="position:relative;height:0;overflow:hidden"><span style="position:absolute;top:0">Contained absolute</span></div>
     <div data-testid="transformed" style="transform:translateX(0);height:0;overflow:hidden"><span style="position:fixed;top:540px">Contained fixed</span></div>
     <div data-testid="dialog-host" style="opacity:0"><div><dialog id="dlg"><button>Dialog button</button></dialog></div><p>Behind the dialog</p></div>
+    <script>
+      const define = (name, mode, html) => customElements.define(name, class extends HTMLElement {
+        constructor() { super(); this.attachShadow({ mode }).innerHTML = html; }
+      });
+      define('x-collapse', 'open', '<div style="height:0;overflow:hidden"><slot></slot></div>');
+      define('x-toast', 'open', '<div style="position:fixed;top:560px;left:10px"><slot></slot></div>');
+      define('c-collapse', 'closed', '<div style="height:0;overflow:hidden"><slot></slot></div>');
+    </script>
+    <x-collapse data-testid="shadow-collapse" style="display:block"><p>Shadow collapsed</p></x-collapse>
+    <div style="height:0;overflow:hidden"><x-toast><p>Shadow toast</p></x-toast></div>
+    <c-collapse data-testid="closed-host" style="display:block"><p>Closed slotted</p><button>Closed slotted button</button></c-collapse>
     <script>document.getElementById('pop').showPopover(); document.getElementById('dlg').showModal();</script>
   </body></html>`;
 
@@ -381,7 +392,7 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       // Échappés du rognage ou de l'opacité, et ce qui reste montré.
       for (const name of [
         'Inside contents', 'Alone in contents', 'Float A', 'Overflows downward', 'Closed summary', 'Open content',
-        'Visible again', 'Escaped absolute', 'Escaped fixed', 'Popover button', 'Dialog button',
+        'Visible again', 'Escaped absolute', 'Escaped fixed', 'Popover button', 'Dialog button', 'Shadow toast',
       ]) {
         assert.ok(names.has(name), name);
       }
@@ -389,13 +400,16 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       for (const name of [
         'Collapsed text', 'Collapsed button', 'Contained text', 'Transparent text', 'Transparent button',
         'Skipped content', 'Closed content', 'Closed button', 'Hidden text', 'Clipped sibling',
-        'Contained absolute', 'Contained fixed', 'Behind the dialog',
+        'Contained absolute', 'Contained fixed', 'Behind the dialog', 'Shadow collapsed',
       ]) {
         assert.equal(names.has(name), false, name);
       }
-      for (const testId of ['accordion', 'contained', 'transparent', 'skipped', 'positioned', 'transformed']) {
+      for (const testId of ['accordion', 'contained', 'transparent', 'skipped', 'positioned', 'transformed', 'shadow-collapse']) {
         assert.equal(byTestId.has(testId), false, testId);
       }
+      // Sous une racine fermée : chacun sur sa boîte, comme en 0.5.0, l'hôte invisible gardé pour ses enfants.
+      assert.equal(byTestId.get('closed-host')?.state.visible, false);
+      assert.ok(nodes.some((each) => each.name === 'Closed slotted button' && each.state.visible));
       // L'élagage efface un emballage sans boîte à enfant unique, et lui prend son identifiant.
       const shown = renderTree(pair.pruned);
       assert.match(shown, /text "Alone in contents" #contents-alone/);
@@ -515,8 +529,12 @@ const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt
       iosAt('Other', 'label=""', at(420, 0, true), iosAt('StaticText', 'label="No visible attribute"', at(420, 20))),
       // Hors d'une boîte vide : une ligne sortie d'une liste intérieure reste rendue.
       iosAt('Table', 'label=""', at(450, 100, true), iosAt('Cell', 'label="Scrolled out of its list"', at(600, 44, false))),
-      // Sous une boîte vide, même à travers une boîte pleine.
-      iosAt('Other', 'label=""', at(700, 0, true), iosAt('Other', 'label=""', at(700, 100, true), iosAt('StaticText', 'label="Nested clipped"', at(700, 44, false)))),
+      // Sous une boîte vide, rognée avec la boîte pleine qui la porte, même hors de l'application.
+      iosAt('Other', 'label=""', at(700, 0, true), iosAt('Other', 'label=""', at(700, 100, false), iosAt('StaticText', 'label="Nested clipped"', at(2000, 44, false)))),
+      // Sous une boîte vide, à travers une boîte pleine qui n'est pas à l'écran.
+      iosAt('Other', 'label=""', at(720, 0, true), iosAt('Other', 'label=""', at(900, 100, false), iosAt('StaticText', 'label="Clipped through an off-screen box"', at(720, 20, false)))),
+      // Une boîte pleine à l'écran arrête la déduction : la ligne sortie de sa liste reste rendue.
+      iosAt('Other', 'label=""', at(760, 0, true), iosAt('Table', 'label=""', at(760, 80, true), iosAt('Cell', 'label="Scrolled out under an empty frame"', at(700, 44, false)))),
     ].join(''),
   ),
 )}</AppiumAUT>`;
@@ -528,10 +546,10 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
     // Chaque règle a bien jugé : sinon la comparaison ne prouverait rien.
     const nodes = everyNode(full);
     const names = new Set(nodes.map((each) => each.name));
-    for (const name of ['Through an empty frame', 'Inside an empty frame', 'Inherits from an empty frame', 'Half shown', 'Below the fold', 'No visible attribute', 'Scrolled out of its list']) {
+    for (const name of ['Through an empty frame', 'Inside an empty frame', 'Inherits from an empty frame', 'Half shown', 'Below the fold', 'No visible attribute', 'Scrolled out of its list', 'Scrolled out under an empty frame']) {
       assert.ok(names.has(name), name);
     }
-    for (const name of ['Clipped row', 'Clipped button', 'Half clipped', 'Nested clipped']) {
+    for (const name of ['Clipped row', 'Clipped button', 'Half clipped', 'Nested clipped', 'Clipped through an off-screen box']) {
       assert.equal(names.has(name), false, name);
     }
     const empty = nodes.filter((each) => each.rect.height === 0);

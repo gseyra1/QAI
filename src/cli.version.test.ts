@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -124,5 +126,103 @@ describe('avertissement de résolution périmée', () => {
     const { code } = await qai(['check', join(dir, 'perimee.qai.yaml')]);
 
     assert.equal(code, 0);
+  });
+});
+
+/**
+ * Une réparation réécrit le fichier même quand le rejeu échoue. Lui donner
+ * alors l'observation de ce moteur faisait taire l'avertissement pour des
+ * étapes rouges ou jamais rejouées — celles, justement, que le changement de
+ * visibilité peut avoir fait rougir.
+ */
+describe('observation écrite après une réparation', () => {
+  let dir: string;
+  let server: Server;
+  let baseUrl: string;
+
+  const STEP_HEALED = {
+    actions: [
+      { kind: 'navigate', to: '/' },
+      { kind: 'click', target: { primary: { role: 'button', name: 'Old name' } } },
+    ],
+    healedAt: null,
+  };
+  const STEP_RED = {
+    actions: [{ kind: 'click', target: { primary: { role: 'button', name: 'New name' } } }],
+    assertions: { 'the farewell shows': { check: 'visible', target: { role: 'text', name: 'Goodbye' } } },
+    healedAt: null,
+  };
+
+  const write = (id: string, steps: Record<string, unknown>): string => {
+    writeFileSync(
+      join(dir, `${id}.qai.yaml`),
+      `id: ${id}\ntitle: Heal\nsteps:\n${Object.entries(steps)
+        .map(([step, value]) =>
+          `  - id: ${step}\n    do: press the button\n` +
+          ((value as { assertions?: unknown }).assertions === undefined ? '' : '    expect: the farewell shows\n'),
+        )
+        .join('')}`,
+    );
+    const path = join(dir, '.qai', 'resolutions', `${id}.web.json`);
+    writeFileSync(path, JSON.stringify({ version: 2, scenario: id, platform: 'web', recordedAt: '2026-01-01T00:00:00Z', steps }));
+    return path;
+  };
+
+  const qai = async (args: string[]): Promise<{ code: number; err: string }> => {
+    try {
+      const { stderr } = await run(process.execPath, [CLI, ...args], { cwd: dir });
+      return { code: 0, err: stderr };
+    } catch (error) {
+      const failed = error as { code?: number; stderr?: string };
+      return { code: failed.code ?? -1, err: failed.stderr ?? '' };
+    }
+  };
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'qai-heal-observation-'));
+    mkdirSync(join(dir, '.qai', 'resolutions'), { recursive: true });
+    // Un fournisseur scripté : la cible réparée, sans appel réseau.
+    writeFileSync(
+      join(dir, 'provider.mjs'),
+      `export default { name: 'scripted', async complete() {
+        return { output: { target: { primary: { role: 'button', name: 'New name' } }, note: 'label changed' },
+          usage: { inputTokens: 1, outputTokens: 1 } };
+      } };\n`,
+    );
+    server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end('<!doctype html><html lang="en"><body><button type="button">New name</button><p>Hello</p></body></html>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const heal = (id: string) =>
+    qai(['run', join(dir, `${id}.qai.yaml`), '--base-url', baseUrl, '--heal', '--provider', './provider.mjs']);
+
+  it('garde l\'observation du fichier quand une étape reste rouge', async () => {
+    const path = write('red-after-heal', { s1: STEP_HEALED, s2: STEP_RED });
+    const { code } = await heal('red-after-heal');
+    assert.equal(code, 1);
+
+    const written = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    assert.equal((written['steps'] as Record<string, { healedAt: unknown }>)['s1']?.healedAt !== null, true, 'the heal is written');
+    assert.equal('observation' in written, false);
+    const { err } = await qai(['check', join(dir, 'red-after-heal.qai.yaml')]);
+    assert.match(err, /resolution is v2/);
+  });
+
+  it('écrit l\'observation de ce moteur quand tout repasse au vert', async () => {
+    const path = write('green-after-heal', { s1: STEP_HEALED });
+    const { code } = await heal('green-after-heal');
+    assert.equal(code, 0);
+
+    const written = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    assert.equal(written['observation'], OBSERVATION_VERSION);
   });
 });

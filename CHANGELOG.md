@@ -24,12 +24,21 @@ Replay behavior changes: release this as 0.6.0 at least.
   `qai check` and `qai run` warn about a file written by 0.5.x or earlier, or
   observed under an older version; they read a file observed by a newer QAI,
   and report it. The example resolutions carry the field; their versions do not
-  change.
+  change. A heal records observation 5 only when every step then replays green;
+  otherwise the file keeps the observation it had, and the warning with it. The
+  schema shipped with 0.5.x does not allow the new key: validate resolution
+  files with the schema of the newest QAI on the team.
+- `OBSERVATION_VERSION` (now 5) numbers the `observation` field. Compare it
+  with the newly exported `observedUnder(resolution)` (`observation`, else
+  `version`), not with `version`: a file written today has `version: 2`.
+  `FORMAT_FLOOR` is exported too.
 - On iOS, a zero-frame element holding a rendered descendant is rendered, as on
   the web. Under such an element, a descendant XCUITest reports off screen
-  although it lies inside the application is read as clipped. The source does
-  not say whether a view clips, so this is the only evidence; it is not yet
-  validated on a device.
+  although it lies inside the application is read as clipped, unless a
+  non-empty element XCUITest reports on screen lies in between, or the
+  descendant lies outside what its enclosing lists show: a row an inner list
+  scrolled out stays rendered. The source does not say whether a view clips,
+  so this is the only evidence; it is not yet validated on a device.
 - A refusal caused by the full tree alone gets one fixed message, which quotes
   nothing from that tree: replay would read another element, so name it by a
   stable part of its name or within a named container rather than with `nth`.
@@ -49,8 +58,13 @@ Replay behavior changes: release this as 0.6.0 at least.
   ancestor now hides its descendants, which leave the tree, and `resolve`
   answers `not-visible` on them. What the browser paints outside the clipping
   ancestor stays visible: an absolutely positioned element whose containing
-  block is above it, a fixed element with no transformed ancestor in between,
-  a modal dialog or an open popover.
+  block is above it, a fixed element with no containing ancestor in between,
+  a modal dialog or an open popover. For an open shadow root the context
+  follows the flattened tree: a clipping box inside a component hides its
+  slotted content, and a modal, popover, fixed or absolute element inside it
+  escapes the host's ancestors. The children of a defined custom element with
+  no open shadow root (it may be closed) are judged on their own box, as in
+  0.5.0.
 - The content of a closed `<details>` was shown to the model as visible.
 - **With the built-in drivers, captures and assertions are verified on the tree
   replay reads, too.** They were judged on the pruned tree the model is shown

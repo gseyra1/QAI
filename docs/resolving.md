@@ -95,7 +95,7 @@ screen again, so both trees follow the same
 [visibility](driver.md#what-visible-means). Tests check that the derived tree,
 and the text the model receives, are exactly what
 `observe({ interactiveOnly: true })` returns, on every demo page, every iOS
-source fixture, and a page and a source that exercise each visibility rule. An
+source fixture, and a page and a source that exercise the visibility rules. An
 element carries the same id in both trees, and every capture and assertion is
 verified on both:
 
@@ -327,13 +327,15 @@ the trust argument.
 Nothing is written if any step fails: a partial resolution would produce greens
 that prove nothing.
 
-The file carries a format `version` (up to 4). It goes up when the observation
-changes (v2), when a new field appears (v4: `after` and `before` on a capture)
-or when the meaning of a stored field changes (v3: relative
-`urlEquals` values resolved against the base, empty `actions` for
-verification-only steps). A file is written with the lowest version its content
-needs, so a heal does not make it unreadable for a teammate on an older QAI. A
-QAI older than the file refuses it.
+The file carries a format `version` (up to 4). It went up when the observation
+changed (v2; the observation now has its own field, below), and goes up when
+the meaning of a stored field changes (v3: relative `urlEquals` values resolved
+against the base, empty `actions` for verification-only steps) or when a field
+appears that an older QAI must not ignore (v4: `after` and `before` on a
+capture). An optional field an older QAI can safely ignore, such as
+`observation`, does not raise it. A file is written with the lowest version its
+content needs, so a heal does not make it unreadable for a teammate on an older
+QAI. A QAI older than the file refuses it.
 
 The file also records the `observation` it was written under: what the screen
 tree shows, and under which names. It is not a format version — nothing stored
@@ -343,9 +345,12 @@ reads files written today. Observation 5 changed
 a file observed under an older version, or written before the field existed
 (0.5.x and earlier): a `visible` check on something the user cannot see turns
 red, which is the fix; regenerate with `qai resolve` if one turns red where the
-screen is right. A file that replays green can be kept as is: the next heal or
-resolve records observation 5. A file observed by a newer QAI is read, and
-reported.
+screen is right. A file that replays green can be kept as is: the next resolve,
+or a heal after which every step replays green, records observation 5; a heal
+in a run that stays red keeps the observation the file had, and so the
+warning. A file observed by a newer QAI is read, and reported. Library code
+compares `OBSERVATION_VERSION` with `observedUnder(resolution)`, never with
+`version`.
 
 `qai resolve --strict` writes nothing when a warning remains, and exits 1.
 Without it, warnings are printed and the file is written. It turns every signal

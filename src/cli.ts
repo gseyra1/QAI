@@ -695,8 +695,13 @@ export async function main(argv: string[]): Promise<number> {
     const item = items.find((candidate) => candidate.scenario.id === entry.scenarioId);
     if (item === undefined) continue;
     // Écrire la résolution réparée est ce qui transforme la réparation en diff
-    // relu en revue plutôt qu'en ajustement invisible.
-    await saveResolution(entry.resolutionPath, applyHeals(item.resolution, heals));
+    // relu en revue plutôt qu'en ajustement invisible. Elle ne porte
+    // l'observation de ce moteur que si chaque étape y est repassée au vert :
+    // sinon une étape rouge ou jamais rejouée perdrait, sans avoir été revue,
+    // l'avertissement qui explique peut-être son rouge.
+    const observation =
+      entry.report?.status === 'healed' ? OBSERVATION_VERSION : (item.resolution.observation ?? null);
+    await saveResolution(entry.resolutionPath, applyHeals(item.resolution, heals), observation);
   }
 
   if (report.status === 'failed') return 1;

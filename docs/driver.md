@@ -47,7 +47,8 @@ match count.
 **rendered**, even below the fold. `visible` and `absent` checks read it, the
 tree shown to the model leaves out every invisible node with its whole
 subtree, and `resolve()` answers `not-visible` on it. Hence one invariant: an
-invisible node has no visible descendant.
+invisible node has no visible descendant (one exception, closed shadow roots,
+below).
 
 A node is visible when it paints its own box, or when one of its descendants
 is visible, unless an ancestor hides it. An empty box alone decides nothing:
@@ -60,16 +61,29 @@ is visible, unless an ancestor hides it. An empty box alone decides nothing:
 | collapsed accordion, `height:0; overflow:hidden` | zero height, clips | hidden: the children keep their own box, the ancestor decides |
 
 On the web, an ancestor hides its descendants when it is `display:none`,
-`opacity:0` or `content-visibility:hidden`, when it is the content of a closed
-`<details>` (its first `<summary>` excepted), or when its box is empty on an
-axis where `overflow` (or `contain: paint`) clips. `visibility:hidden` is read
-on each element: it is inherited, and a descendant that sets `visible` again is
-painted, so it stays visible. What the browser paints outside the clipping
-ancestor stays visible too: a `position:absolute` whose containing block is
-above it, a `position:fixed` with no transformed ancestor in between, and the
-top layer — a modal `<dialog>`, an open popover — which escapes the opacity of
-its ancestors as well. The root never clips, and neither does `body` while the
-root leaves its own overflow `visible`: it is propagated to the viewport.
+`opacity:0` or `content-visibility:hidden`, when it is an outer `<svg>` of zero
+width or height, when it is the content of a closed `<details>` (its first
+`<summary>` excepted, and unless a style sheet makes its `::details-content`
+visible), or when its box is empty on an axis where `overflow` (or paint
+containment: `contain: paint`, `content-visibility:auto`) clips, with no
+`overflow-clip-margin`. `visibility:hidden` is read on each element: it is
+inherited, and a descendant that sets `visible` again is painted, so it stays
+visible. What the browser paints outside the clipping ancestor stays visible
+too: a `position:absolute` whose containing block is above it, a
+`position:fixed` with no ancestor in between that contains it (a filter, a
+containment, or a transform where it applies: not on an inline box, nor on a
+`display:contents` element, which has no box), and the top layer — a modal
+`<dialog>`, an open popover — which escapes the opacity of its ancestors as
+well. The root never clips, and neither does `body` while the root leaves its
+own overflow `visible`: it is propagated to the viewport.
+
+A slotted element is painted where its slot puts it, so for an open shadow root
+the context follows the flattened tree: a modal, a popover, a `fixed` or an
+`absolute` inside the shadow root escapes the host's ancestors, and a clipping
+box inside it hides what it clips. A closed shadow root does not say where it
+paints: the children of a defined custom element with no open shadow root are
+judged on their own box, as in 0.5.0, and do not make the host visible — the
+one place where an invisible node can hold a visible descendant.
 
 `resolve()` describes one element without walking the page, so it computes the
 context its ancestors impose first: an element is judged the same way in the
@@ -77,9 +91,10 @@ full tree and alone. Elements with `aria-hidden` stay out of the tree, but a
 wrapper with no box still counts them when deciding whether it is visible.
 
 Not covered: content clipped by `clip`, `clip-path` or a box of 1×1 pixel
-(the usual "visually hidden" class), content covered by another element, and
-content scrolled out of an inner scroll container. These read as visible, as
-before.
+(the usual "visually hidden" class), content covered by another element,
+content scrolled out of an inner scroll container, and a closed shadow root on
+an element that is not a defined custom element (declarative shadow DOM). These
+read as visible, as before, except the last, judged by the host's ancestors.
 
 ## Uploading a file
 
@@ -297,8 +312,13 @@ normalized tree with the role table above, and:
   one thing more. The source carries no `clipsToBounds`, so under an ancestor
   with an empty frame, an element XCUITest reports off screen although its
   frame lies inside the application is read as clipped — a collapsed
-  container — and is not rendered, with its descendants. Nowhere else: a row
-  an inner list scrolled out of its bounds stays rendered. Hidden and
+  container — and is not rendered, with its descendants. Only between the
+  empty ancestor and the element, with no non-empty frame XCUITest reports on
+  screen in between (that frame proves the empty one does not clip), and only
+  inside what the enclosing tables, collections, scroll and web views show:
+  outside it, the element was scrolled away, not clipped. A row an inner list
+  scrolled out of its bounds stays rendered, as it does anywhere else. Hidden
+  and
   transparent views need no rule, UIKit already leaves them out of the
   accessibility tree. `enabled`, switch value `1`/`0` as `checked`, the
   `Selected` trait as `selected`;

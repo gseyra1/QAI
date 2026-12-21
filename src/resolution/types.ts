@@ -88,12 +88,15 @@ export interface StepResolution {
  *
  * Un fichier sans champ `version` vaut 1 : c'est ce que produisaient les
  * versions antérieures, et refuser de les lire casserait toutes les suites
- * existantes. Le numéro monte quand l'observation change — un arbre enrichi
- * peut rendre un locator enregistré ambigu, et il vaut mieux le dire
- * qu'échouer six étapes plus loin — et aussi quand le SENS d'un champ stocké
- * change : un QAI plus ancien lirait alors le même fichier autrement, et ses
- * verts ne prouveraient plus ce que le fichier affirme. Le refus d'un format
- * trop récent, dans `load.ts`, est ce qui l'en empêche.
+ * existantes. Le numéro est monté quand l'observation a changé (v2) — un arbre
+ * enrichi peut rendre un locator enregistré ambigu, et il vaut mieux le dire
+ * qu'échouer six étapes plus loin ; depuis, l'observation a son propre champ,
+ * voir `OBSERVATION_VERSION`. Il monte quand le SENS d'un champ stocké change,
+ * ou quand apparaît un champ qu'un QAI plus ancien ne doit pas ignorer : ce QAI
+ * lirait alors le même fichier autrement, et ses verts ne prouveraient plus ce
+ * que le fichier affirme. Le refus d'un format trop récent, dans `load.ts`, est
+ * ce qui l'en empêche. Un champ facultatif qu'il peut ignorer sans risque,
+ * comme `observation`, ne le fait pas monter.
  *
  * **v2** : les noms observés s'élargissent. Le texte d'un conteneur générique
  * entre dans l'arbre, et le libellé d'une icône contribue au nom de son
@@ -145,6 +148,10 @@ export const FORMAT_FLOOR = 2;
  * La numérotation suit celle du format pour qu'un fichier sans le champ, écrit
  * par 0.5.x ou avant, ait été observé sous sa `version` au plus : les v3 et v4
  * n'ont rien changé à l'observation.
+ *
+ * À comparer avec `observedUnder(resolution)`, jamais avec `version` : jusqu'à
+ * 0.5.x elle valait 2 et se comparait au format ; un fichier écrit aujourd'hui
+ * porte `version: 2` et `observation: 5`.
  */
 export const OBSERVATION_VERSION = 5;
 

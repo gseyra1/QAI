@@ -222,3 +222,216 @@ describe('visibilité observée sur Chromium', () => {
     });
   });
 });
+
+/** Une page servie et observée une fois, pour les groupes de cas qui suivent. */
+function observedPage(page: string): {
+  driver: () => PlaywrightWebDriver;
+  root: () => UINode;
+  rendered: () => string;
+} {
+  let server: Server;
+  let driver: PlaywrightWebDriver;
+  let root: UINode;
+  let rendered: string;
+
+  before(async () => {
+    server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(page);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    driver = new PlaywrightWebDriver(() => chromium.launch());
+    await driver.launch({
+      entry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,
+      viewport: { width: 1280, height: 800 },
+    });
+    await driver.settle();
+    root = (await driver.observe()).root;
+    rendered = renderTree((await driver.observe({ interactiveOnly: true })).root);
+  });
+
+  after(async () => {
+    await driver.dispose();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  return { driver: () => driver, root: () => root, rendered: () => rendered };
+}
+
+/**
+ * Un enfant slotté est peint là où son slot le place : le contexte suit l'arbre
+ * aplati, pas seulement les ancêtres light DOM de l'hôte. Sans cela, une modale
+ * de composant sous un menu replié passait pour cachée — `absent` vert sur une
+ * modale à l'écran, clic refusé — là où 0.5.0 la voyait.
+ */
+const SHADOW = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Shadow</title></head>
+<body>
+  <script>
+    const define = (name, mode, html) => customElements.define(name, class extends HTMLElement {
+      constructor() { super(); this.attachShadow({ mode }).innerHTML = html; }
+    });
+    define('x-dialog', 'open', '<dialog><slot></slot></dialog>');
+    define('x-toast', 'open', '<div style="position:fixed;bottom:10px;left:10px"><slot></slot></div>');
+    define('x-tip', 'open', '<div style="position:absolute;top:400px;left:10px"><slot></slot></div>');
+    define('x-pop', 'open', '<div popover="manual"><slot></slot></div>');
+    define('x-collapse', 'open', '<div style="height:0;overflow:hidden"><slot></slot></div>');
+    define('x-frame', 'open', '<x-collapse><slot></slot></x-collapse>');
+    define('c-toast', 'closed', '<div style="position:fixed;bottom:60px;left:10px"><slot></slot></div>');
+    define('c-collapse', 'closed', '<div style="height:0;overflow:hidden"><slot></slot></div>');
+  </script>
+  <div style="height:0;overflow:hidden"><x-toast><p>Saved as draft</p></x-toast></div>
+  <div style="height:0;overflow:hidden"><x-tip><p>Tooltip text</p></x-tip></div>
+  <div style="opacity:0"><x-pop><p>Popover text</p></x-pop></div>
+  <x-collapse style="display:block" role="region" aria-label="Refund policy"><p>Refunds within 30 days</p><button>Request refund</button></x-collapse>
+  <x-frame style="display:block" role="region" aria-label="Nested policy"><p>Slotted twice</p></x-frame>
+  <div style="height:0;overflow:hidden"><c-toast><p>Closed toast</p></c-toast></div>
+  <c-collapse style="display:block" role="region" aria-label="Closed policy"><p>Closed slotted text</p></c-collapse>
+  <div style="height:0;overflow:hidden"><x-dialog><p>Delete this file?</p><button>Confirm</button></x-dialog></div>
+  <script>
+    document.querySelector('x-dialog').shadowRoot.querySelector('dialog').showModal();
+    document.querySelector('x-pop').shadowRoot.querySelector('div').showPopover();
+  </script>
+</body></html>`;
+
+describe('visibilité observée sur Chromium, à travers le shadow DOM', () => {
+  const page = observedPage(SHADOW);
+
+  it('une modale de composant sous un menu replié est visible, résolue et cliquable', async () => {
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Delete this file?' }));
+    assert.equal(check(page.root(), 'absent', { role: 'text', name: 'Delete this file?' }), false);
+    assert.match(page.rendered(), /button "Confirm"/);
+    const target = { primary: { role: 'button' as const, name: 'Confirm' } };
+    const outcome = await page.driver().resolve(target);
+    assert.equal(outcome.found, true);
+    await page.driver().act({ kind: 'click', target });
+  });
+
+  it('un fixed, un absolute, un popover de la racine shadow échappent aux ancêtres de l\'hôte', () => {
+    for (const name of ['Saved as draft', 'Tooltip text', 'Popover text']) {
+      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
+      assert.match(page.rendered(), new RegExp(`text "${name}"`), name);
+    }
+  });
+
+  it('un rogneur de la racine shadow cache le contenu slotté, et l\'hôte qui ne montre rien', async () => {
+    assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Refund policy' }), false);
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Refunds within 30 days' }));
+    assert.doesNotMatch(renderTree(page.root()), /Refund|Request refund/);
+    assert.doesNotMatch(page.rendered(), /Refund|Request refund/);
+    // `resolve` juge l'élément seul comme l'arbre : à travers l'hôte, jusqu'au slot.
+    const outcome = await page.driver().resolve({ primary: { role: 'button', name: 'Request refund' } });
+    assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
+    // À travers deux slots imbriqués.
+    assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Nested policy' }), false);
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Slotted twice' }));
+  });
+
+  /**
+   * Une racine fermée ne dit pas où elle peint ses enfants : jugés sur leur
+   * propre boîte, comme en 0.5.0, sans rendre l'hôte visible.
+   */
+  it('sous une racine fermée, le jugement de 0.5.0', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Closed toast' }));
+    assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Closed policy' }), false);
+  });
+});
+
+/**
+ * Les règles là où la propriété s'applique, chacune vérifiée sur ce que
+ * Chromium peint : une position ou un effet sur un élément sans boîte, une
+ * transformation sur une boîte en ligne, un `container-type` ne retiennent pas
+ * un `fixed` ; une marge de rognage, un `::details-content` rendu visible
+ * laissent voir ; un `<svg>` de taille nulle, `content-visibility:auto` sur une
+ * boîte vide cachent.
+ */
+const RULES = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Rules</title>
+<style>details.teaser::details-content { content-visibility: visible; display: block; }</style></head>
+<body>
+  <div style="height:0;overflow:hidden"><div style="display:contents;position:relative"><p style="position:absolute;top:300px;margin:0">Escapes a positioned contents</p></div></div>
+  <div style="height:0;overflow:hidden"><span style="transform:translateX(0)"><b style="position:fixed;top:330px;left:10px">Escapes an inline transform</b></span></div>
+  <div style="height:0;overflow:hidden"><div style="container-type:inline-size"><p style="position:fixed;top:360px;left:10px;margin:0">Escapes a size container</p></div></div>
+  <div style="height:0;overflow:hidden"><span style="contain:paint"><b style="position:fixed;top:390px;left:10px">Escapes an inline containment</b></span></div>
+  <div style="height:0;overflow:hidden"><div style="will-change:transform"><p style="position:fixed;top:420px;left:10px;margin:0">Held by will-change</p></div></div>
+  <div style="height:0;overflow:hidden"><div style="translate:0 0"><p style="position:fixed;top:450px;left:10px;margin:0">Held by translate</p></div></div>
+  <div style="height:0;overflow:hidden"><span style="filter:blur(0)"><b style="position:fixed;top:480px;left:10px">Held by an inline filter</b></span></div>
+  <div style="height:0;overflow:hidden"><div style="content-visibility:auto"><p style="position:fixed;top:510px;left:10px;margin:0">Held by content-visibility</p></div></div>
+  <div style="height:0;overflow:clip;overflow-clip-margin:40px"><p style="margin:0">Painted in the clip margin</p></div>
+  <div style="height:40px"></div>
+  <div style="height:0;overflow:hidden;overflow-clip-margin:40px"><p style="margin:0">Hidden despite a clip margin</p></div>
+  <div style="height:0;content-visibility:auto"><p>Collapsed under content-visibility</p></div>
+  <details class="teaser"><summary>Teaser</summary><p>Shown although closed</p></details>
+  <svg width="0" height="0" role="img" aria-label="Brand"><text x="0" y="15">Brand mark</text></svg>
+  <button style="display:contents" aria-label="Close"><svg aria-hidden="true" width="16" height="16"><rect width="16" height="16"></rect></svg></button>
+  <div style="display:contents;overflow:hidden"><button>Inside a clipping contents</button></div>
+</body></html>`;
+
+describe('visibilité observée sur Chromium, là où chaque propriété s\'applique', () => {
+  const page = observedPage(RULES);
+
+  it('ce qui ne fournit pas de bloc conteneur laisse échapper un absolute ou un fixed', () => {
+    for (const name of [
+      'Escapes a positioned contents',
+      'Escapes an inline transform',
+      'Escapes a size container',
+      'Escapes an inline containment',
+    ]) {
+      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
+    }
+  });
+
+  it('ce qui en fournit un retient le fixed dans le rogneur', () => {
+    for (const name of ['Held by will-change', 'Held by translate', 'Held by an inline filter', 'Held by content-visibility']) {
+      assert.ok(check(page.root(), 'absent', { role: 'text', name }), name);
+    }
+  });
+
+  it('une marge de rognage laisse voir, overflow:hidden non', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Painted in the clip margin' }));
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Hidden despite a clip margin' }));
+  });
+
+  it('content-visibility:auto sur une boîte vide rogne comme contain:paint', () => {
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Collapsed under content-visibility' }));
+  });
+
+  it('un <details> fermé dont la feuille montre ::details-content laisse voir son contenu', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Shown although closed' }));
+    assert.match(page.rendered(), /text "Shown although closed"/);
+  });
+
+  it('un <svg> de taille nulle ne montre rien, ni lui ni son texte', () => {
+    assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Brand' }), false);
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Brand mark' }));
+    assert.doesNotMatch(renderTree(page.root()), /Brand/);
+  });
+
+  /**
+   * L'icône est `aria-hidden` : hors de l'arbre, mais c'est elle qui peint le
+   * bouton sans boîte. Ne pas la compter cachait un bouton que l'on voit.
+   */
+  it('un bouton sans boîte peint par une icône aria-hidden est visible', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Close' }));
+    assert.match(page.rendered(), /button "Close"/);
+  });
+
+  it('display:contents ne rogne pas, même en overflow:hidden', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Inside a clipping contents' }));
+  });
+});
+
+/**
+ * `body` ne rogne pas tant que la racine laisse son débordement `visible` : il
+ * est reporté sur la fenêtre. C'est le motif « modale ouverte », où `body`
+ * mesure 0 parce que son contenu flotte ou est en `fixed`.
+ */
+describe('visibilité observée sur Chromium, sous un body en overflow:hidden', () => {
+  const page = observedPage(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Body</title></head>
+<body style="overflow:hidden"><div style="float:left"><button>Float in a hidden body</button></div></body></html>`);
+
+  it('un flottant reste visible', () => {
+    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Float in a hidden body' }));
+    assert.match(page.rendered(), /button "Float in a hidden body"/);
+  });
+});

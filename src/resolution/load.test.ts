@@ -101,6 +101,20 @@ describe('version de format d\'une résolution', () => {
     }
   });
 
+  /**
+   * `OBSERVATION_VERSION` numérote désormais le champ `observation` : comparé à
+   * `version`, comme le faisait le CLI 0.5.0, il déclarait périmé tout fichier
+   * écrit aujourd'hui. Le paquet expose donc la bonne comparaison.
+   */
+  it('expose observedUnder, qui situe un fichier écrit aujourd\'hui et un fichier 0.5.x', async () => {
+    const entry = await import('../index.ts');
+    assert.equal(entry.observedUnder, observedUnder);
+    assert.equal(entry.FORMAT_FLOOR, FORMAT_FLOOR);
+    const today = parseResolution(serializeResolution(parseResolution(document({ version: 2 }))));
+    assert.equal(entry.observedUnder(today), entry.OBSERVATION_VERSION);
+    assert.ok(entry.observedUnder(parseResolution(document({ version: 4 }))) < entry.OBSERVATION_VERSION);
+  });
+
   it('lit une observation plus récente sans la refuser, et refuse une observation invalide', () => {
     const later = parseResolution(document({ version: FORMAT_FLOOR, observation: OBSERVATION_VERSION + 1 }));
     assert.equal(later.observation, OBSERVATION_VERSION + 1);

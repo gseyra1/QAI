@@ -251,4 +251,55 @@ describe('XCUITest page source → visibility under an empty frame', () => {
     const bare = app(wrapper(button('No attribute', 'x="0" y="100" width="100" height="40"')));
     assert.equal(named(readScreen(bare, { mode: 'complete' }).root, 'button', 'No attribute').state.visible, true);
   });
+
+  /**
+   * Une boîte vide qui rogne ne laisse rien voir : une liste que XCUITest dit
+   * à l'écran prouve que la boîte vide au-dessus ne la rogne pas. La ligne
+   * qu'elle a fait défiler hors de ses bords reste dans la liste, à un geste.
+   */
+  it('keeps a row an inner list scrolled out rendered, even under an empty frame', () => {
+    const xml = app(
+      wrapper(
+        '<XCUIElementTypeTable type="XCUIElementTypeTable" visible="true" x="0" y="100" width="400" height="200">' +
+          button('Scrolled out', 'visible="false" x="0" y="3" width="100" height="40"') +
+          '</XCUIElementTypeTable>',
+      ),
+    );
+    assert.equal(named(readScreen(xml, { mode: 'complete' }).root, 'button', 'Scrolled out').state.visible, true);
+    assert.match(renderTree(readScreen(xml, { mode: 'observe' }).root), /button "Scrolled out"/);
+  });
+
+  /**
+   * Une boîte vide DANS une ligne sortie de sa liste : hors de ce que la liste
+   * montre, XCUITest dit la ligne hors de l'écran parce qu'elle a défilé, pas
+   * parce qu'une boîte vide la rogne. Dans ce qu'elle montre, le repli reste lu.
+   */
+  it('reads clipping only inside what the enclosing list shows', () => {
+    const cell = (y: number, visible: boolean, name: string): string =>
+      `<XCUIElementTypeCell type="XCUIElementTypeCell" visible="${visible}" x="0" y="${y}" width="400" height="88">` +
+      `<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false" x="0" y="0" width="0" height="0">` +
+      button(name, `visible="false" x="290" y="${y + 30}" width="84" height="34"`) +
+      '</XCUIElementTypeOther></XCUIElementTypeCell>';
+    const xml = app(
+      '<XCUIElementTypeTable type="XCUIElementTypeTable" visible="true" x="0" y="91" width="400" height="709">' +
+        cell(3, false, 'Scrolled out row') +
+        cell(200, true, 'Collapsed in a shown row') +
+        '</XCUIElementTypeTable>',
+    );
+    const root = readScreen(xml, { mode: 'complete' }).root;
+    assert.equal(named(root, 'button', 'Scrolled out row').state.visible, true);
+    assert.equal(named(root, 'button', 'Collapsed in a shown row').state.visible, false);
+  });
+
+  it('hides every descendant of a clipped element, even one whose frame lies off screen', () => {
+    const xml = app(
+      wrapper(
+        '<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false" x="0" y="100" width="400" height="80">' +
+          button('Bottom of a collapsed panel', 'visible="false" x="0" y="900" width="100" height="40"') +
+          '</XCUIElementTypeOther>',
+      ),
+    );
+    const screen = readScreen(xml, { mode: 'complete' });
+    assert.equal(named(screen.root, 'button', 'Bottom of a collapsed panel').state.visible, false);
+  });
 });
