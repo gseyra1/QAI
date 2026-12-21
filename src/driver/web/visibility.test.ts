@@ -685,14 +685,15 @@ describe('visibilité prudente : chaque constat des relectures de #53', () => {
 });
 
 /**
- * Chaque constat des deux premières relectures de la visibilité prudente
+ * Chaque constat des trois premières relectures de la visibilité prudente
  * (fixtures/visibility/prudent.html, un bloc par constat) : un élément dont la
  * propre opacité est nulle et qui porte son texte, une racine shadow fermée,
  * déclarative ou non, les parties d'une racine d'agent utilisateur qu'un auteur
  * stylise, ce que la liste blanche oubliait, un contenu peint là où aucun
- * défilement n'amène, une boîte qui ne peint rien.
+ * défilement n'amène, une boîte qui peut ne rien peindre, la légende d'un
+ * fieldset, une annotation ruby.
  */
-describe('visibilité prudente : chaque constat de ses deux premières relectures', () => {
+describe('visibilité prudente : chaque constat de ses trois premières relectures', () => {
   let rows: Probe[];
   before(async () => {
     rows = await probe(await fixturePage('prudent.html'));
@@ -752,15 +753,49 @@ describe('visibilité prudente : ce que lisent visible, absent et resolve sur ce
     assert.deepEqual(host, { found: false, reason: 'not-visible', matches: 1 });
   });
 
-  it('une boîte qui ne peint rien ne montre pas son emballage ; une icône, une bordure, une image, si', () => {
+  it('une boîte qui ne peint rien ne montre pas son emballage ; une icône, une bordure, si', () => {
     for (const name of ['Upload complete', 'Upload filled', 'Empty box', 'Transparent child', 'Transparent floats']) {
       assert.equal(check(page.root(), 'visible', { role: 'group', name }), false, name);
     }
     assert.equal(check(page.root(), 'visible', { role: 'heading', name: 'Indented away' }), false);
     assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Painted icon' }));
-    for (const name of ['Bordered', 'Pictured', 'Inked deeper']) {
+    for (const name of ['Bordered', 'Inked deeper']) {
       assert.ok(check(page.root(), 'visible', { role: 'group', name }), name);
     }
+  });
+
+  /** Une vignette dont l'image ne charge pas (le CDN en panne), un champ sans fond ni bordure : rien n'est peint. */
+  it('une boîte qui peut ne rien peindre ne montre pas son emballage : le jugement de 0.5.0, et resolve refuse', async () => {
+    assert.equal(check(page.root(), 'visible', { role: 'link', name: 'Product 1' }), false);
+    assert.ok(check(page.root(), 'absent', { role: 'link', name: 'Product 1' }));
+    const outcome = await page.driver().resolve({ primary: { role: 'link', name: 'Product 1' } });
+    assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
+    for (const name of ['Transparent gradient', 'Broken picture', 'Ghost field', 'Clipped fill', 'Border image']) {
+      assert.equal(check(page.root(), 'visible', { role: 'button', name }), false, name);
+    }
+    assert.equal(check(page.root(), 'visible', { role: 'group', name: 'Pictured' }), false);
+    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Bordered field' }));
+  });
+
+  /** La légende d'un fieldset replié sur l'axe en ligne est peinte, et son bouton se clique. */
+  it('la légende d\'un fieldset qui rogne : le jugement de 0.5.0, visible et résolue', async () => {
+    for (const name of ['Auto legend', 'Flex legend', 'Vertical']) {
+      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
+    }
+    assert.ok(check(page.root(), 'visible', { role: 'button', name: 'Change delivery' }));
+    assert.equal(check(page.root(), 'absent', { role: 'button', name: 'Change delivery' }), false);
+    const outcome = await page.driver().resolve({ primary: { role: 'button', name: 'Change delivery' } });
+    assert.equal(outcome.found, true);
+  });
+
+  /** Une réponse de quiz en ruby sous un `span` transparent : l'annotation reste peinte. */
+  it('une annotation ruby sous l\'opacité nulle d\'un ancêtre en ligne : le jugement de 0.5.0, visible', () => {
+    for (const name of ['span reading', 'ruby reading', 'link reading']) {
+      assert.ok(check(page.root(), 'visible', { role: 'text', name }), name);
+      assert.equal(check(page.root(), 'absent', { role: 'text', name }), false, name);
+    }
+    // Sa propre opacité nulle la cache toujours.
+    assert.equal(check(page.root(), 'visible', { role: 'text', name: 'kan' }), false);
   });
 
   it('::details-content positionné : visible ; transparent ou filtré : l\'emballage n\'est pas montré', () => {
@@ -916,6 +951,92 @@ describe('visibilité prudente : sans la liste des racines fermées', async () =
       assert.equal(check((await driver.observe()).root, 'visible', { role: 'group', name: 'Saved later' }), false);
     } finally {
       await driver.dispose();
+    }
+  });
+
+  /** Chaque lecture qui diffère de 0.5.0 relit la liste : un hôte déjà rangé ne coûte plus d'aller-retour. */
+  it('le pilote ne range qu\'une fois chaque hôte d\'un document, et range ceux d\'un nouveau document', async () => {
+    const page = `<!doctype html><html><body>
+      <div role="group" aria-label="Shown by its text" style="display:contents"><p>Wrapped text</p></div>
+      ${[0, 1, 2].map((index) => `<div><template shadowrootmode="closed"><div style="height:0;overflow:hidden"><slot></slot></div></template><p>Closed ${index}</p></div>`).join('')}
+    </body></html>`;
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(page);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    let resolved = 0;
+    const driver = new PlaywrightWebDriver(async () => {
+      const browser = await chromium.launch();
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (options) => {
+        const context = await newContext(options);
+        const newSession = context.newCDPSession.bind(context);
+        context.newCDPSession = async (target) => {
+          const session = await newSession(target);
+          const send = session.send.bind(session);
+          session.send = ((method: string, params?: object) => {
+            if (method === 'DOM.resolveNode') resolved += 1;
+            return send(method as 'DOM.resolveNode', params as never);
+          }) as typeof session.send;
+          return session;
+        };
+        return context;
+      };
+      return browser;
+    });
+    try {
+      await driver.launch({ entry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
+      const reads: number[] = [];
+      for (const to of [undefined, undefined, '/again', undefined]) {
+        if (to !== undefined) await driver.act({ kind: 'navigate', to });
+        const root = (await driver.observe()).root;
+        assert.ok(check(root, 'visible', { role: 'group', name: 'Shown by its text' }));
+        // Slotté par une racine fermée qui le rogne : le jugement de 0.5.0.
+        assert.ok(check(root, 'visible', { role: 'text', name: 'Closed 2' }));
+        reads.push(resolved);
+      }
+      assert.deepEqual(reads, [3, 3, 6, 6]);
+    } finally {
+      await driver.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  /**
+   * Un identifiant Chromium ne vaut que dans son processus : après une
+   * navigation qui en change, un nouveau document peut porter ceux du
+   * précédent. Il n'a pas reçu les hôtes : sa page neuve le dit.
+   */
+  it('une page qui ne porte pas la marque des hôtes rangés les reçoit tous, sous les mêmes identifiants', async () => {
+    const browser = await chromium.launch();
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent('<div><p>A</p></div><div><p>B</p></div>');
+      await tab.evaluate(() => {
+        for (const host of Array.from(document.querySelectorAll('div'))) host.attachShadow({ mode: 'closed' }).innerHTML = '<slot></slot>';
+      });
+      const session = await tab.context().newCDPSession(tab);
+      const marked = { hosts: new Set<number>() };
+      const known = () =>
+        tab.evaluate(() => {
+          const hosts = (globalThis as { __qaiClosedHosts?: WeakSet<Element> }).__qaiClosedHosts;
+          return Array.from(document.querySelectorAll('div')).filter((host) => hosts?.has(host) === true).length;
+        });
+      assert.equal(await markClosedHosts(session, marked), true);
+      assert.equal(await markClosedHosts(session, marked), false);
+      assert.equal(await known(), 2);
+      // Les globales d'un document neuf, sous les identifiants du précédent.
+      await tab.evaluate(() => {
+        const globals = globalThis as { __qaiClosedHosts?: unknown; __qaiClosedMark?: unknown };
+        delete globals.__qaiClosedHosts;
+        delete globals.__qaiClosedMark;
+      });
+      assert.equal(await known(), 0);
+      assert.equal(await markClosedHosts(session, marked), true);
+      assert.equal(await known(), 2);
+    } finally {
+      await browser.close();
     }
   });
 });

@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
-  The findings of the first two reviews of the prudent visibility, one block
-  each (rN, sN: the finding's index in the first, the second review). As in
+  The findings of the first three reviews of the prudent visibility, one block
+  each (rN, sN, tN: the finding's index in the first, second, third review). As in
   findings.html, each element carrying a
   data-testid is a probe: QAI's verdict is either 0.5.0's or what Chromium
   paints, never one that is both new and wrong; data-expect gives the verdict
@@ -19,6 +19,7 @@
   #d-absolute::details-content { position: absolute; top: 330px; left: 900px; }
   #d-transparent::details-content { opacity: 0; }
   #d-filtered::details-content { filter: opacity(0); }
+  fieldset { min-width: 0; min-height: 0; padding: 0; margin: 0; border: 0; }
 </style></head>
 <body>
 
@@ -70,7 +71,7 @@
 <section><div data-testid="s0-floats" data-expect="0" role="group" aria-label="Transparent floats"><em style="float:left;color:transparent">Transparent float</em></div><div style="clear:both"></div></section>
 <section><div data-testid="s0-icon" data-expect="1" role="button" aria-label="Painted icon" style="display:contents"><em style="display:inline-block;width:16px;height:16px;background:#333"></em></div></section>
 <section><div data-testid="s0-border" data-expect="1" role="group" aria-label="Bordered" style="display:contents"><div style="width:16px;height:16px;border:2px solid #333"></div></div></section>
-<section><div data-testid="s0-image" data-expect="1" role="group" aria-label="Pictured" style="display:contents"><img alt="" width="16" height="16" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23333'/%3E%3C/svg%3E"></div></section>
+<section><div data-testid="s0-image" data-expect="0" role="group" aria-label="Pictured" style="display:contents"><img alt="" width="16" height="16" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23333'/%3E%3C/svg%3E"></div></section>
 <section><div data-testid="s0-nested" data-expect="1" role="group" aria-label="Inked deeper" style="display:contents"><div><em style="color:#333">Inked deeper</em></div></div></section>
 
 <!-- s1, s2, s5, s7: closed shadow roots, which Chromium lists: what they slot keeps 0.5.0's verdict, and shows nothing. -->
@@ -82,6 +83,27 @@
 <section><div id="host-clip" data-testid="s2-host-clip" data-expect="0" role="status" aria-label="Clipped by a closed root" style="display:contents"><p data-testid="s2-host-clip-text" data-legacy style="margin:0">Clipped slotted</p></div></section>
 <section><div id="host-fade" data-testid="s2-host-fade" data-expect="0" role="status" aria-label="Faded by a closed root" style="display:contents">Faded bare text</div></section>
 <section><x-banner id="undefined-host" data-testid="s2-undefined" data-expect="0" role="status" aria-label="Undefined banner" style="display:contents"><span data-testid="s2-undefined-text" data-legacy>Banner text</span></x-banner></section>
+
+<!-- t0: a fieldset paints its rendered legend outside its own clipping: it keeps 0.5.0's verdict. -->
+<section><fieldset data-testid="t0-fieldset" data-legacy style="width:0;overflow:hidden"><legend data-testid="t0-legend" data-expect="1">Delivery <button data-testid="t0-button" data-expect="1" type="button">Change delivery</button></legend><label data-testid="t0-label" data-legacy><input type="radio"> Express</label></fieldset></section>
+<section><fieldset style="width:0;overflow:auto"><legend data-testid="t0-auto" data-expect="1">Auto legend</legend><p data-legacy data-testid="t0-auto-text">Auto content</p></fieldset></section>
+<section><fieldset style="width:0;overflow:clip;display:flex"><legend data-testid="t0-flex" data-expect="1">Flex legend</legend><p data-legacy data-testid="t0-flex-text">Flex content</p></fieldset></section>
+<section><fieldset style="writing-mode:vertical-rl;height:0;overflow:hidden"><legend data-testid="t0-vertical" data-expect="1">Vertical</legend><p data-legacy data-testid="t0-vertical-text">Vertical content</p></fieldset></section>
+
+<!-- t1: a ruby annotation is painted under the opacity:0 of an inline ancestor: it keeps 0.5.0's verdict. -->
+<section><p style="margin:0">Reading: <span style="opacity:0"><ruby>Base<rt data-testid="t1-span" data-expect="1">span reading</rt></ruby></span></p></section>
+<section><p style="margin:0">Reading: <ruby style="opacity:0">Base<rt data-testid="t1-ruby" data-expect="1">ruby reading</rt></ruby></p></section>
+<section><p style="margin:0">Reading: <a href="#" style="opacity:0"><em><ruby>Base<rp>(</rp><rt data-testid="t1-link" data-expect="1"><span data-testid="t1-link-span" data-expect="1">link reading</span></rt><rp>)</rp></ruby></em></a></p></section>
+<section><div style="opacity:0"><ruby>Base<rt data-testid="t1-block" data-legacy>block reading</rt></ruby></div></section>
+
+<!-- t2: a box that may paint nothing does not show its wrapper: an image, loaded or not, a background image, a field with no border nor background, a color clipped away, a border image. -->
+<section><a data-testid="t2-background" data-expect="0" href="#p1" aria-label="Product 1" style="display:contents"><div style="width:200px;height:20px;background-image:url(/missing.jpg)"></div></a></section>
+<section><div data-testid="t2-gradient" data-expect="0" role="button" aria-label="Transparent gradient" style="display:contents"><div style="width:200px;height:20px;background-image:linear-gradient(transparent,transparent)"></div></div></section>
+<section><div data-testid="t2-broken" data-expect="0" role="button" aria-label="Broken picture" style="display:contents"><img alt="" width="16" height="16" src="/missing.png"></div></section>
+<section><div data-testid="t2-input" data-expect="0" role="button" aria-label="Ghost field" style="display:contents"><input aria-label="Ghost input" style="border:0;background:transparent;outline:none"></div></section>
+<section><div data-testid="t2-clipped" data-expect="0" role="button" aria-label="Clipped fill" style="display:contents"><div style="width:0;height:0;border:8px solid transparent;background:#333;background-clip:padding-box"></div></div></section>
+<section><div data-testid="t2-border-image" data-expect="0" role="button" aria-label="Border image" style="display:contents"><div style="width:16px;height:16px;border:4px solid #333;border-image:linear-gradient(transparent,transparent) 1"></div></div></section>
+<section><div data-testid="t2-field" data-expect="1" role="button" aria-label="Bordered field" style="display:contents"><input aria-label="Field"></div></section>
 
 <script>
   document.getElementById('imperative-absolute').attachShadow({ mode: 'closed' }).innerHTML =

@@ -123,10 +123,11 @@ describe('the packaged binary', () => {
 
   /**
    * Les types publiés, pas seulement le bundle : un consommateur TypeScript
-   * écrit pour 0.5.0 doit compiler tel quel. `serializeResolution` passé en
-   * rappel en est l'exemple : l'index de `map`, la clé de `Map#forEach` ou d'un
-   * itéré devient son second argument, et une signature qui ne l'accepte pas
-   * casse la compilation sans que rien, côté JavaScript, ne le montre.
+   * écrit pour 0.5.0 doit compiler tel quel. `serializeResolution` et
+   * `saveResolution` passés en rappel en sont l'exemple : l'index de `map`, la
+   * clé de `Map#forEach` ou d'un itéré devient leur dernier argument, et une
+   * signature qui ne l'accepte pas casse la compilation sans que rien, côté
+   * JavaScript, ne le montre.
    */
   it('compiles a TypeScript consumer written for 0.5.0 against the published types', async () => {
     const consumer = await mkdtemp(join(tmpdir(), 'qai-types-'));
@@ -140,18 +141,25 @@ describe('the packaged binary', () => {
       await writeFile(
         join(consumer, 'consumer.ts'),
         [
-          "import { OBSERVATION_VERSION, observedUnder, serializeResolution, type Resolution } from 'tilmiqai';",
+          "import { OBSERVATION_VERSION, observedUnder, saveResolution, serializeResolution, type Resolution } from 'tilmiqai';",
           'declare const resolutions: Resolution[];',
           'declare const files: Map<string, Resolution>;',
           'declare function mapValues<T, R>(o: Record<string, T>, f: (v: T, k: string, o: Record<string, T>) => R): Record<string, R>;',
+          'declare function forEachFile(fn: (path: string, resolution: Resolution, index: number) => Promise<void>): Promise<void>;',
           'export const written: string[] = resolutions.map(serializeResolution);',
           'files.forEach(serializeResolution);',
           'export const texts: Record<string, string> = mapValues(Object.fromEntries(files), serializeResolution);',
           'export const bare: string[] = resolutions.map((resolution) => serializeResolution(resolution, { observation: null }));',
           'export const stale: boolean = resolutions.some((resolution) => observedUnder(resolution) < OBSERVATION_VERSION);',
+          'export const done: Promise<void> = forEachFile(saveResolution);',
+          'export const tagged: (path: string, resolution: Resolution, tag: string) => Promise<void> = saveResolution;',
+          'export const loose: (path: string, resolution: Resolution, ...rest: unknown[]) => Promise<void> = saveResolution;',
+          "export const unobserved: Promise<void> = saveResolution('a.json', resolutions[0]!, { observation: null });",
           '// Les options restent vérifiées.',
           "// @ts-expect-error -- une observation est un nombre",
           "serializeResolution(resolutions[0]!, { observation: 'x' });",
+          "// @ts-expect-error -- une observation est un nombre",
+          "void saveResolution('a.json', resolutions[0]!, { observation: 'x' });",
           '',
         ].join('\n'),
       );

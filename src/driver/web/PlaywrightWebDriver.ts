@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Browser, CDPSession, Locator as PWLocator, Page } from 'playwright';
 import type {
   Action,
@@ -67,9 +68,12 @@ interface PageGlobals {
  */
 const COLLECTOR_SOURCE = `(() => { globalThis.__qaiCollect = ${collectTree.toString()}; globalThis.__qaiClosedHosts ??= new WeakSet(); })()`;
 
-/** Range les éléments parmi les hôtes de racine fermée de la page ; rend le nombre de nouveaux. */
+/**
+ * Range les éléments parmi les hôtes de racine fermée de la page, y laisse la
+ * marque de ceux qu'on sait rangés ; rend le nombre de nouveaux.
+ */
 const MARK_CLOSED_HOSTS =
-  'function (...hosts) { const known = (globalThis.__qaiClosedHosts ??= new WeakSet()); const added = hosts.filter((host) => !known.has(host)); added.forEach((host) => known.add(host)); return added.length; }';
+  'function (mark, ...hosts) { const known = (globalThis.__qaiClosedHosts ??= new WeakSet()); const added = hosts.filter((host) => !known.has(host)); added.forEach((host) => known.add(host)); globalThis.__qaiClosedMark = mark; return added.length; }';
 
 /** Ce que `DOM.describeNode` dit d'un nœud, réduit à ce qu'on en lit. */
 interface DomNode {
@@ -79,13 +83,21 @@ interface DomNode {
   shadowRootType?: string;
 }
 
+/** Les hôtes déjà rangés, par leur identifiant Chromium, et la marque laissée avec eux dans la page. */
+export interface MarkedHosts {
+  mark?: string;
+  hosts: Set<number>;
+}
+
 /**
  * Une racine shadow fermée ne se voit pas de la page, déclarative ou non :
  * Chromium seul la liste. Chaque hôte est rangé dans `__qaiClosedHosts`, que
  * le collecteur reçoit : ce qu'il slotte passe une frontière, et garde le
- * jugement de 0.5.0. Vrai si un hôte s'y ajoute.
+ * jugement de 0.5.0. Vrai si un hôte s'y ajoute. Un hôte déjà rangé (`marked`)
+ * n'est pas relu tant que la page porte la marque laissée avec lui : la liste
+ * coûte un parcours du DOM, pas un aller-retour par hôte.
  */
-export async function markClosedHosts(session: CDPSession): Promise<boolean> {
+export async function markClosedHosts(session: CDPSession, marked: MarkedHosts = { hosts: new Set() }): Promise<boolean> {
   const objectGroup = 'qai-closed-hosts';
   const idOf = (remote: { objectId?: string }): string => {
     if (remote.objectId === undefined) throw new Error('Chromium returned no object');
@@ -94,22 +106,32 @@ export async function markClosedHosts(session: CDPSession): Promise<boolean> {
   try {
     const { result } = await session.send('Runtime.evaluate', { expression: 'document', objectGroup });
     const { node } = await session.send('DOM.describeNode', { objectId: idOf(result), depth: -1, pierce: true });
+    // Un identifiant ne vaut que dans son processus : un autre document peut
+    // réemployer ceux du précédent. Seule la marque dit que la page a reçu ces hôtes.
+    const seen = await session.send('Runtime.evaluate', { expression: 'globalThis.__qaiClosedMark', returnByValue: true });
+    if (marked.mark === undefined || seen.result.value !== marked.mark) {
+      marked.mark = randomUUID();
+      marked.hosts.clear();
+    }
     const hosts: number[] = [];
     const visit = (each: DomNode): void => {
-      if (each.shadowRoots?.some((shadow) => shadow.shadowRootType === 'closed') === true) hosts.push(each.backendNodeId);
+      if (each.shadowRoots?.some((shadow) => shadow.shadowRootType === 'closed') === true && !marked.hosts.has(each.backendNodeId)) {
+        hosts.push(each.backendNodeId);
+      }
       each.children?.forEach(visit);
       each.shadowRoots?.forEach(visit);
     };
     visit(node);
     if (hosts.length === 0) return false;
     const objects = await Promise.all(hosts.map((backendNodeId) => session.send('DOM.resolveNode', { backendNodeId, objectGroup })));
-    const marked = await session.send('Runtime.callFunctionOn', {
+    const added = await session.send('Runtime.callFunctionOn', {
       objectId: idOf(result),
       functionDeclaration: MARK_CLOSED_HOSTS,
-      arguments: objects.map(({ object }) => ({ objectId: idOf(object) })),
+      arguments: [{ value: marked.mark }, ...objects.map(({ object }) => ({ objectId: idOf(object) }))],
       returnByValue: true,
     });
-    return marked.result.value !== 0;
+    for (const host of hosts) marked.hosts.add(host);
+    return added.result.value !== 0;
   } finally {
     await session.send('Runtime.releaseObjectGroup', { objectGroup });
   }
@@ -157,6 +179,7 @@ export class PlaywrightWebDriver implements Driver {
   #console: ConsoleEntry[] = [];
   /** La session qui liste les racines fermées ; `null` hors de Chromium. */
   #cdp: Promise<CDPSession | null> | null = null;
+  #marked: MarkedHosts = { hosts: new Set() };
 
   constructor(launcher: () => Promise<Browser>) {
     this.#launch = launcher;
@@ -435,7 +458,7 @@ export class PlaywrightWebDriver implements Driver {
     const session = await this.#cdp;
     const first = await read(session !== null);
     if (!first.changed || session === null) return first.value;
-    const added = await markClosedHosts(session).catch(() => null);
+    const added = await markClosedHosts(session, this.#marked).catch(() => null);
     if (added === false) return first.value;
     return (await read(added === true)).value;
   }
@@ -544,5 +567,6 @@ export class PlaywrightWebDriver implements Driver {
     this.#page = null;
     this.#browser = null;
     this.#cdp = null;
+    this.#marked = { hosts: new Set() };
   }
 }

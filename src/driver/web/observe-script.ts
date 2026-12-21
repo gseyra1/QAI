@@ -466,8 +466,11 @@ export function collectTree(
     const clipsX = overflows(el, style.overflowX) && el.clientWidth === 0;
     const clipsY = overflows(el, style.overflowY) && el.clientHeight === 0;
     if (!clipsX && !clipsY) return PLAIN;
-    // Une marge de rognage laisse peindre au-delà de la boîte.
-    return CLIPPING_DISPLAYS.has(style.display) && style.overflowClipMargin === '0px' ? CLIPPER : OPAQUE;
+    // Une marge de rognage laisse peindre au-delà de la boîte ; la légende d'un
+    // fieldset est peinte hors de son rognage.
+    return CLIPPING_DISPLAYS.has(style.display) && style.overflowClipMargin === '0px' && el.tagName !== 'FIELDSET'
+      ? CLIPPER
+      : OPAQUE;
   }
 
   interface Judged {
@@ -567,7 +570,8 @@ export function collectTree(
     const judged: Judged = { el, up, fenced, style, rect, legacy, hidden: false, clip: false, fade: false };
     const parent = fenced ? null : up;
     const clipped = parent !== null && parent.clip && kind(judged) !== OPAQUE;
-    const faded = parent !== null && parent.fade && !inTopLayer(el, style);
+    // Une annotation ruby est peinte sous l'opacité nulle d'un ancêtre en ligne.
+    const faded = parent !== null && parent.fade && !inTopLayer(el, style) && display !== 'ruby-text' && el.tagName !== 'RT';
     // Sans boîte, l'opacité ne s'applique pas ; en SVG, rien n'est supposé.
     const transparent = opacity === 0 && display !== 'contents' && el.namespaceURI === HTML_NS;
     judged.hidden =
@@ -588,15 +592,17 @@ export function collectTree(
     return /^rgba\(.*,\s*0\)$/.test(color) || /\/\s*0\)$/.test(color);
   }
 
-  /** Les éléments qui peignent leur boîte d'eux-mêmes. */
-  const REPLACED = new Set(['IMG', 'INPUT', 'TEXTAREA', 'SELECT', 'VIDEO', 'CANVAS', 'IFRAME']);
-
-  /** Une boîte qui peint : un élément remplacé ou de formulaire, un fond, une bordure. Ni ombre ni contour. */
-  function paintsBox(el: Element, style: CSSStyleDeclaration): boolean {
-    if (REPLACED.has(el.tagName)) return true;
-    // `background-clip: text` ne peint le fond qu'à travers des glyphes.
-    if (style.backgroundClip !== 'text' && (!inkless(style.backgroundColor) || style.backgroundImage !== 'none')) return true;
-    return style.borderStyle !== 'none' && ['top', 'right', 'bottom', 'left'].some((side) => {
+  /**
+   * Une boîte qui peint à coup sûr : une couleur de fond sous toute la boîte,
+   * une bordure sans image. Une image, de fond, de bordure ou non, peut ne pas
+   * être chargée, ou transparente ; un élément remplacé ou de formulaire sans
+   * fond ni bordure ne peint parfois rien. Ni ombre ni contour.
+   */
+  function paintsBox(style: CSSStyleDeclaration): boolean {
+    // Rognée à la boîte de remplissage ou au texte, la couleur peut ne rien couvrir.
+    if (style.backgroundClip === 'border-box' && !inkless(style.backgroundColor)) return true;
+    if (style.borderStyle === 'none' || style.borderImageSource !== 'none') return false;
+    return ['top', 'right', 'bottom', 'left'].some((side) => {
       const line = style.getPropertyValue(`border-${side}-style`);
       return (
         line !== 'none' &&
@@ -645,7 +651,7 @@ export function collectTree(
     const { el, style, up, rect } = judged;
     if (style === null || style.visibility !== 'visible' || (up !== null && !within(rect, viewOf(up)))) return false;
     if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true })) return false;
-    return paintsText(judged) || paintsBox(el, style) || below();
+    return paintsText(judged) || paintsBox(style) || below();
   }
 
   /** La même décision, sans construire de nœud : pour ce que l'arbre ne parcourt pas. */

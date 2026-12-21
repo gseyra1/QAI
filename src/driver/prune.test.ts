@@ -390,6 +390,30 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     <button style="opacity:0">Transparent own text</button>
     <div style="height:30px;overflow:hidden"><div role="group" aria-label="Shifted out" style="display:contents"><p style="position:relative;top:200px;margin:0">Shifted A</p><p style="position:relative;top:200px;margin:0">Shifted B</p></div></div>
     <div role="heading" aria-label="Hidden link" style="display:contents"><span aria-hidden="true" style="display:contents"><link style="display:block;width:40px;height:40px"></span></div>
+    <div role="button" aria-label="Border button" style="display:contents"><div style="width:16px;height:16px;border:2px solid #333"></div></div>
+    <div role="button" aria-label="Clip text button" style="display:contents"><div style="width:16px;height:16px;background:#333;background-clip:text;color:transparent"></div></div>
+    <div role="button" aria-label="Clipped fill button" style="display:contents"><div style="width:0;height:0;border:8px solid transparent;background:#333;background-clip:padding-box"></div></div>
+    <div role="button" aria-label="Border image button" style="display:contents"><div style="width:16px;height:16px;border:4px solid #333;border-image:linear-gradient(transparent,transparent) 1"></div></div>
+    <div role="button" aria-label="Image button" style="display:contents"><img alt="" width="16" height="16" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23333'/%3E%3C/svg%3E"></div>
+    <div role="button" aria-label="Background image button" style="display:contents"><div style="width:16px;height:16px;background-image:linear-gradient(#333,#333)"></div></div>
+    <div role="button" aria-label="Field button" style="display:contents"><input aria-label="Field inside" style="border:0;background:transparent;outline:none"></div>
+    <div role="button" aria-label="Nested contents" style="display:contents"><span style="display:contents">Bare nested</span></div>
+    <div style="height:30px;overflow:hidden"><div role="button" aria-label="Shifted box" style="display:contents"><div style="position:relative;top:200px;width:16px;height:16px;background:#333"></div></div></div>
+    <div style="height:30px;overflow:hidden"><div role="button" aria-label="Inside box" style="display:contents"><div style="width:16px;height:16px;background:#333"></div></div></div>
+    <div role="button" aria-label="Under transparent contents" style="display:contents"><span style="display:contents;opacity:0"><em style="display:inline-block;width:16px;height:16px;background:#333"></em></span></div>
+    <div role="button" aria-label="Under opaque contents" style="display:contents"><span style="display:contents"><em style="display:inline-block;width:16px;height:16px;background:#333"></em></span></div>
+    <div style="width:30px;overflow:hidden;white-space:nowrap"><div role="button" aria-label="Shifted right" style="display:contents"><span style="position:relative;left:200px">Right text</span></div></div>
+    <div style="width:30px;overflow:hidden;white-space:nowrap"><div role="button" aria-label="Inside right" style="display:contents"><span>Inside text</span></div></div>
+    <div style="scale:0.5"><div role="button" aria-label="Scaled" style="display:contents"><span>Scaled text</span></div></div>
+    <div style="transform-style:preserve-3d"><div role="button" aria-label="Preserve 3D" style="display:contents"><span>3D text</span></div></div>
+    <div><div role="button" aria-label="Unscaled" style="display:contents"><span>Unscaled text</span></div></div>
+    <svg width="200" height="30"><g opacity="0"><foreignObject width="200" height="30"><div role="button" aria-label="In faded svg" style="width:100px;height:20px">x</div></foreignObject></g></svg>
+    <div role="button" aria-label="Hidden painted link" style="display:contents"><span aria-hidden="true" style="display:contents"><link style="display:block;width:40px;height:40px;background:#333"></span></div>
+    <div role="button" aria-label="Hidden painted box" style="display:contents"><span aria-hidden="true" style="display:contents"><em style="display:block;width:40px;height:40px;background:#333"></em></span></div>
+    <fieldset style="width:0;min-width:0;padding:0;margin:0;border:0;overflow:hidden"><legend><button>Legend button</button></legend><p>Fieldset text</p><p>Fieldset text too</p></fieldset>
+    <p>Reading <span style="opacity:0"><ruby>Base<rt>Inline ruby reading</rt></ruby></span></p>
+    <div style="opacity:0"><ruby>Base<rt>Block ruby reading</rt></ruby></div>
+    <p>Reading <ruby>Base<rt style="opacity:0">Own ruby reading</rt></ruby></p>
     <details><summary>Closed two</summary><div role="group" aria-label="In closed details" style="display:contents"><p>Closed A</p><p>Closed B</p></div></details>
     <style>#filtered::details-content { filter: opacity(0); }</style>
     <details id="filtered" open><summary>Filtered</summary><div role="group" aria-label="Filtered content" style="display:contents"><p>Filtered A</p><p>Filtered B</p></div></details>
@@ -455,6 +479,22 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     'Faded host text': false,
     // Un dialogue qui quitte la top layer y est encore peint, hors de l'opacité de ses ancêtres.
     'Leaving dialog': true,
+    // Ce qui peint à coup sûr : une bordure, une couleur sous toute la boîte, jamais une image ni un champ nu.
+    'Border button': true, 'Clip text button': false, 'Clipped fill button': false, 'Border image button': false,
+    'Image button': false, 'Background image button': false, 'Field button': false,
+    // Un emballage montré par un autre ; une boîte hors de ce que son rogneur laisse voir, sur chaque axe.
+    'Nested contents': true, 'Shifted box': false, 'Inside box': true, 'Shifted right': false, 'Inside right': true,
+    // Sous un display:contents transparent, rien ne montre l'emballage.
+    'Under transparent contents': false, 'Under opaque contents': true,
+    // scale et transform-style ne sont pas simples.
+    Scaled: false, 'Preserve 3D': false, Unscaled: true,
+    // L'opacité d'un groupe SVG n'est pas supposée : le jugement de 0.5.0.
+    'In faded svg': true,
+    // Une balise écartée ne peint pas, même sous aria-hidden ; une boîte, si.
+    'Hidden painted link': false, 'Hidden painted box': true,
+    // La légende d'un fieldset qui rogne, une annotation ruby sous une opacité nulle : le jugement de 0.5.0.
+    'Legend button': true, 'Fieldset text': false, 'Inline ruby reading': true, 'Block ruby reading': true,
+    'Own ruby reading': false,
   };
 
   it('rend exactement ce qu\'élague le pilote, sur chaque règle de visibilité, simple ou non', async () => {

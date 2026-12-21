@@ -71,13 +71,16 @@ the browser paints every CSS property does not converge; an allowlist does.
   descendant up to that box, both included, is plain. Nothing on such a path
   can carry content out of the box, so the box clips all of it. The root never
   clips, and neither does `body` while the root leaves its own overflow
-  `visible`: it is propagated to the viewport.
+  `visible`: it is propagated to the viewport. A `fieldset`, which paints its
+  legend outside its own clipping, is not such a box.
 - **Hidden by opacity, or skipped**: an HTML element with `opacity:0` is
-  hidden, whatever it holds, and so are its descendants unless an element of
-  the top layer (a modal `<dialog>`, an open popover, the fullscreen element,
-  or one of them still painted there during its exit transition, which
-  Chromium reports as `overlay: auto`) lies in between, since the top layer
-  escapes its ancestors' opacity; positioning, transforms or SVG do not.
+  hidden, whatever it holds, and so are its descendants unless the descendant,
+  or an element in between, is in the top layer (a modal `<dialog>`, an open
+  popover, the fullscreen element, or one of them still painted there during
+  its exit transition, which Chromium reports as `overlay: auto`) or is a ruby
+  annotation (`rt`): the top layer escapes its ancestors' opacity, and Chromium
+  paints an annotation under a transparent inline ancestor. Positioning,
+  transforms or SVG do not escape it.
   `opacity` does not apply to a `display:contents` element, which has no box.
   Content Chromium skips is hidden too, as `checkVisibility()` reports it,
   through any element: under `content-visibility:hidden` where it applies (not
@@ -94,11 +97,14 @@ the browser paints every CSS property does not converge; an allowlist does.
   origin of the page, where a scroll can bring it. A box 0.5.0 judged visible
   counts only if its `visibility` is `visible`, no ancestor in Chromium's flat
   tree has a computed `opacity` of 0 (`checkVisibility()`, which also counts a
-  `display:contents` ancestor), and it paints: it is an image, a form control
-  (`input`, `textarea`, `select`), a `video`, a `canvas` or an `iframe`, or it
-  has a background color that is not transparent or a background image (not
-  clipped to its text), or a visible border, or bare text of its own, or a
-  descendant that paints in turn. A shadow or an outline alone does not count.
+  `display:contents` ancestor), and it certainly paints: a background color
+  that is not transparent, under its whole box (`background-clip: border-box`),
+  a visible border with no border image, bare text of its own, or a descendant
+  that paints in turn. An image, a background or border image, a `video`, a
+  `canvas`, an `iframe` or a form control count only by their own background
+  color or border, as a text field drawn with its default border does: an
+  image may fail to load or be transparent, and a field with neither paints
+  only its value. A shadow or an outline alone does not count.
   Bare text counts only if its `color` and `-webkit-text-fill-color` are not
   transparent. Never through a descendant that kept 0.5.0's verdict, nor
   through content a box clips away, shifted out of it or scrolled out of
@@ -126,9 +132,10 @@ sheet can move or hide (`::details-content`, `::picker(select)`): `details`,
 A closed shadow root, declarative or not, on any element, cannot be seen from
 the page. Chromium lists them: whenever a verdict differs from 0.5.0's, the
 driver asks it for every closed root of the page over the DevTools protocol
-(`DOM.describeNode`), and reads the page again if a new host turns up. Knowing
-one more host can only bring verdicts back to 0.5.0's, so a read in which
-every verdict is 0.5.0's needs no list. Without the list — a browser other
+(`DOM.describeNode`), marks in the page each host it has not marked there yet,
+and reads the page again if a new host turns up. Knowing one more host can only
+bring verdicts back to 0.5.0's, so a read in which every verdict is 0.5.0's
+needs no list. Without the list — a browser other
 than Chromium, or a protocol error —, every element that can carry a shadow
 root counts as a host: a custom element, `article`, `aside`, `blockquote`,
 `body`, `div`, `footer`, `h1` to `h6`, `header`, `main`, `nav`, `p`, `section`
@@ -145,9 +152,11 @@ None of these reads differently from 0.5.0:
   clipping box;
 - what a clipping box that is not plain holds: a transformed box (a rotation
   swaps its axes), `contain: paint`, `content-visibility:auto` (on screen or
-  far from it), an `overflow-clip-margin`;
+  far from it), an `overflow-clip-margin`, a `fieldset` (its legend and its
+  content alike);
 - for opacity, a modal, a popover or the fullscreen element under a
-  transparent ancestor, and what they hold;
+  transparent ancestor, and what they hold; a ruby annotation and what it
+  holds, under any transparent ancestor (Chromium hides it under a block one);
 - for the shown-by-a-descendant rule, a wrapper whose path, from the root to
   the descendant that would show it, is not plain, or whose content a box clips
   away: a container of floats under a transform, a `display:contents` element
@@ -156,7 +165,10 @@ None of these reads differently from 0.5.0:
   is shifted or scrolled out of an `overflow` box or lies before the page
   origin, a wrapper whose content sits under a transparent `display:contents`
   ancestor, a wrapper whose content paints nothing QAI reads (an empty box,
-  transparent text, a shadow, a pseudo-element);
+  transparent text, a shadow, a pseudo-element) or may paint nothing (an image,
+  loaded or not, a background or border image, a form control with neither
+  background color nor border, a color clipped to the padding box or the
+  text);
 - what lies behind a shadow boundary, open or closed: a clipping box or
   `opacity:0` inside or above a shadow root hides nothing across it, a modal,
   a popover, a `fixed` or an `absolute` element inside one stays visible, and a

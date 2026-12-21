@@ -125,7 +125,10 @@ export function serializeResolution(resolution: Resolution, options?: unknown): 
   return `${print(document, 0)}\n`;
 }
 
-export async function saveResolution(path: string, resolution: Resolution, options?: SerializeOptions): Promise<void> {
+/** Même raison : la signature de 0.5.0 d'abord, pour un rappel qui reçoit un index ou une clé en troisième. */
+export function saveResolution(path: string, resolution: Resolution): Promise<void>;
+export function saveResolution(path: string, resolution: Resolution, options?: SerializeOptions): Promise<void>;
+export async function saveResolution(path: string, resolution: Resolution, options?: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, serializeResolution(resolution, options), 'utf8');
+  await writeFile(path, serializeResolution(resolution, options as SerializeOptions | undefined), 'utf8');
 }
