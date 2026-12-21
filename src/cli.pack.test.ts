@@ -124,9 +124,9 @@ describe('the packaged binary', () => {
   /**
    * Les types publiés, pas seulement le bundle : un consommateur TypeScript
    * écrit pour 0.5.0 doit compiler tel quel. `serializeResolution` passé en
-   * rappel à `map` en est l'exemple : l'index devient son second argument, et
-   * une signature qui ne l'accepte pas casse la compilation sans que rien, côté
-   * JavaScript, ne le montre.
+   * rappel en est l'exemple : l'index de `map`, la clé de `Map#forEach` ou d'un
+   * itéré devient son second argument, et une signature qui ne l'accepte pas
+   * casse la compilation sans que rien, côté JavaScript, ne le montre.
    */
   it('compiles a TypeScript consumer written for 0.5.0 against the published types', async () => {
     const consumer = await mkdtemp(join(tmpdir(), 'qai-types-'));
@@ -142,9 +142,16 @@ describe('the packaged binary', () => {
         [
           "import { OBSERVATION_VERSION, observedUnder, serializeResolution, type Resolution } from 'tilmiqai';",
           'declare const resolutions: Resolution[];',
+          'declare const files: Map<string, Resolution>;',
+          'declare function mapValues<T, R>(o: Record<string, T>, f: (v: T, k: string, o: Record<string, T>) => R): Record<string, R>;',
           'export const written: string[] = resolutions.map(serializeResolution);',
+          'files.forEach(serializeResolution);',
+          'export const texts: Record<string, string> = mapValues(Object.fromEntries(files), serializeResolution);',
           'export const bare: string[] = resolutions.map((resolution) => serializeResolution(resolution, { observation: null }));',
           'export const stale: boolean = resolutions.some((resolution) => observedUnder(resolution) < OBSERVATION_VERSION);',
+          '// Les options restent vérifiées.',
+          "// @ts-expect-error -- une observation est un nombre",
+          "serializeResolution(resolutions[0]!, { observation: 'x' });",
           '',
         ].join('\n'),
       );

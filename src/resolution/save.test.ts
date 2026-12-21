@@ -88,7 +88,10 @@ describe('sérialisation d\'une résolution', () => {
     const resolution = await loadResolution(EXAMPLE);
     const direct = serializeResolution(resolution);
     const mapped = [resolution, resolution, resolution].map(serializeResolution);
-    for (const written of mapped) {
+    // `Map#forEach` passe la clé en second, un itéré à la lodash aussi.
+    const keyed: string[] = [];
+    new Map([['a', resolution]]).forEach((value, key, map) => keyed.push((serializeResolution as (...args: unknown[]) => string)(value, key, map)));
+    for (const written of [...mapped, ...keyed]) {
       assert.equal(written, direct);
       assert.equal(parseResolution(written).observation, OBSERVATION_VERSION);
     }

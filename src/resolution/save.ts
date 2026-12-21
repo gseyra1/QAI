@@ -76,23 +76,29 @@ export interface SerializeOptions {
 
 /**
  * Les options passent par un objet, pas par une position : la signature de
- * 0.5.0 se passe en rappel — `resolutions.map(serializeResolution)` —, et
- * l'index du tableau ne doit jamais devenir une observation. Un nombre est
- * donc accepté, et ignoré : ce rappel compile et s'exécute comme en 0.5.0.
- * Tout ce qui n'est pas un objet est ignoré.
+ * 0.5.0 se passe en rappel — `resolutions.map(serializeResolution)`,
+ * `files.forEach(serializeResolution)`, un itéré qui reçoit une clé —, et ce
+ * second argument ne doit jamais devenir une observation. Tout ce qui n'est pas
+ * un objet est donc ignoré : ces rappels s'exécutent comme en 0.5.0.
  */
-function observationOf(options: SerializeOptions | number | undefined): number | null {
-  if (typeof options !== 'object' || options === null || options.observation === undefined) {
-    return OBSERVATION_VERSION;
-  }
-  const { observation } = options;
+function observationOf(options: unknown): number | null {
+  if (typeof options !== 'object' || options === null) return OBSERVATION_VERSION;
+  const { observation } = options as SerializeOptions;
+  if (observation === undefined) return OBSERVATION_VERSION;
   if (observation !== null && !(Number.isInteger(observation) && observation >= 1)) {
     throw new TypeError(`invalid observation ${String(observation)} (expected an integer ≥ 1, or null)`);
   }
   return observation;
 }
 
-export function serializeResolution(resolution: Resolution, options?: SerializeOptions | number): string {
+/**
+ * La signature de 0.5.0 reste la première surcharge : passée en rappel, quel
+ * que soit le type de ce qui lui arrive en second, elle compile comme en
+ * 0.5.0. Les options, elles, restent vérifiées.
+ */
+export function serializeResolution(resolution: Resolution): string;
+export function serializeResolution(resolution: Resolution, options?: SerializeOptions): string;
+export function serializeResolution(resolution: Resolution, options?: unknown): string {
   const observation = observationOf(options);
   const document: Record<string, unknown> = {
     $comment: HEADER,
