@@ -499,14 +499,16 @@ const IOS_BARE_ROOT = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosEle
 )}</AppiumAUT>`;
 
 /**
- * Les règles de visibilité de l'observation 5 sur iOS : une boîte vide rendue
- * par ses descendants, et le rognage déduit sous elle seulement, quand XCUITest
- * dit hors de l'écran un élément dont la boîte est dans l'application.
+ * Les règles de visibilité de l'observation 5 sur iOS, là où la géométrie est
+ * sans ambiguïté, et les cas douteux qui gardent le jugement de 0.5.0 : une
+ * boîte vide rendue par un descendant à l'écran, le rognage déduit sous elle
+ * quand XCUITest dit hors de l'écran un élément dont une part non vide du cadre
+ * est dans ce que montrent ses ancêtres.
  */
 const iosAt = (type: string, attributes: string, box: string, children = ''): string =>
   `<XCUIElementType${type} type="XCUIElementType${type}" ${attributes} enabled="true" ${box}>${children}</XCUIElementType${type}>`;
-const at = (y: number, height: number, visible?: boolean): string =>
-  `${visible === undefined ? '' : `visible="${visible}" `}x="0" y="${y}" width="${height === 0 ? 0 : 390}" height="${height}"`;
+const at = (y: number, height: number, visible?: boolean, x = 0, width = 390): string =>
+  `${visible === undefined ? '' : `visible="${visible}" `}x="${x}" y="${y}" width="${height === 0 ? 0 : width}" height="${height}"`;
 const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt(
   'Application',
   'name="Visibility" label="Visibility" bundleId="com.example.visibility"',
@@ -516,47 +518,61 @@ const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt
     '',
     at(0, 844, true),
     [
-      // Rendue par ses descendants.
-      iosAt('Other', 'label=""', at(100, 0, true), iosAt('StaticText', 'label="Through an empty frame"', at(100, 20, true)) + iosAt('Button', 'label="Inside an empty frame"', at(120, 40, true))),
+      // Rendue par ses descendants à l'écran.
+      iosAt('Other', 'label="Empty frame"', at(100, 0, true), iosAt('StaticText', 'label="Through an empty frame"', at(100, 20, true)) + iosAt('Button', 'label="Inside an empty frame"', at(120, 40, true))),
       // …et effacée par l'élagage devant son unique enfant.
       iosAt('Other', 'label=""', at(160, 0, true), iosAt('StaticText', 'label="Inherits from an empty frame"', at(160, 20, true))),
       // Repliée : tout est rogné, elle ne rend rien.
-      iosAt('Other', 'label=""', at(200, 0, true), iosAt('StaticText', 'label="Clipped row"', at(200, 44, false)) + iosAt('Button', 'label="Clipped button"', at(250, 44, false))),
+      iosAt('Other', 'label="Collapsed"', at(200, 0, true), iosAt('StaticText', 'label="Clipped row"', at(200, 44, false)) + iosAt('Button', 'label="Clipped button"', at(250, 44, false))),
       // Rognée en partie : rendue par ce qui reste.
-      iosAt('Other', 'label=""', at(300, 0, true), iosAt('StaticText', 'label="Half clipped"', at(300, 44, false)) + iosAt('StaticText', 'label="Half shown"', at(300, 20, true))),
-      // Sous le pli, ou sans l'attribut : rien n'est déduit.
-      iosAt('Other', 'label=""', at(400, 0, true), iosAt('StaticText', 'label="Below the fold"', at(2000, 44, false))),
-      iosAt('Other', 'label=""', at(420, 0, true), iosAt('StaticText', 'label="No visible attribute"', at(420, 20))),
+      iosAt('Other', 'label="Half"', at(300, 0, true), iosAt('StaticText', 'label="Half clipped"', at(300, 44, false)) + iosAt('StaticText', 'label="Half shown"', at(300, 20, true))),
+      // Sous le pli, ou sans l'attribut : rien n'est déduit, ni rognage, ni rendu par l'enfant.
+      iosAt('Other', 'label="Above the fold"', at(400, 0, true), iosAt('StaticText', 'label="Below the fold"', at(2000, 44, false)) + iosAt('StaticText', 'label="Below the fold too"', at(2100, 44, false))),
+      iosAt('Other', 'label="Without the attribute"', at(420, 0, true), iosAt('StaticText', 'label="No visible attribute"', at(420, 20)) + iosAt('StaticText', 'label="No visible attribute either"', at(440, 20))),
       // Hors d'une boîte vide : une ligne sortie d'une liste intérieure reste rendue.
       iosAt('Table', 'label=""', at(450, 100, true), iosAt('Cell', 'label="Scrolled out of its list"', at(600, 44, false))),
       // Sous une boîte vide, rognée avec la boîte pleine qui la porte, même hors de l'application.
       iosAt('Other', 'label=""', at(700, 0, true), iosAt('Other', 'label=""', at(700, 100, false), iosAt('StaticText', 'label="Nested clipped"', at(2000, 44, false)))),
-      // Sous une boîte vide, à travers une boîte pleine qui n'est pas à l'écran.
-      iosAt('Other', 'label=""', at(720, 0, true), iosAt('Other', 'label=""', at(900, 100, false), iosAt('StaticText', 'label="Clipped through an off-screen box"', at(720, 20, false)))),
+      // Hors du cadre de la boîte pleine qui la porte : défilée ou rognée par elle, on ne sait pas.
+      iosAt('Other', 'label=""', at(720, 0, true), iosAt('Other', 'label=""', at(900, 100, false), iosAt('StaticText', 'label="Outside its parent frame"', at(720, 20, false)))),
       // Une boîte pleine à l'écran arrête la déduction : la ligne sortie de sa liste reste rendue.
       iosAt('Other', 'label=""', at(760, 0, true), iosAt('Table', 'label=""', at(760, 80, true), iosAt('Cell', 'label="Scrolled out under an empty frame"', at(700, 44, false)))),
+      // Une liste intérieure sous le pli : l'intersection est d'aire nulle, rien n'est déduit.
+      iosAt('Other', 'label=""', at(780, 0, true), iosAt('ScrollView', 'label=""', at(900, 300, false), iosAt('Cell', 'label="Row over the edge"', at(880, 88, false)))),
+      // Un texte défilé dans sa vue de texte, hors de son cadre.
+      iosAt('Other', 'label=""', at(790, 0, true), iosAt('TextView', 'label=""', at(900, 200, false), iosAt('Link', 'label="Scrolled in a text view"', at(600, 20, false, 0, 80)))),
+      // Sans cadre complet : le jugement de 0.5.0, et rien n'est déduit dessous.
+      iosAt('Other', 'label="No frame"', 'visible="true"', iosAt('StaticText', 'label="Under a frameless element"', at(800, 20, true))),
+      iosAt('Other', 'label=""', at(810, 0, true), iosAt('Other', 'label=""', 'visible="false"', iosAt('StaticText', 'label="Clipped through a frameless element"', at(810, 20, false)))),
+      // Rognée, mais un descendant à l'écran : il l'emporte, le jugement de 0.5.0.
+      iosAt('Other', 'label=""', at(820, 0, true), iosAt('Other', 'label="Contradicted"', at(820, 20, false), iosAt('StaticText', 'label="On screen inside"', at(820, 20, true)))),
       // Rendus par un descendant que l'élagage efface : une image sans libellé.
-      iosAt('Button', 'label="Go through an image"', at(800, 0, true), iosAt('Image', 'label=""', 'visible="true" x="0" y="800" width="44" height="44"')),
-      iosAt('StaticText', 'label="Caption through an image"', at(800, 0, true), iosAt('Image', 'label=""', 'visible="true" x="50" y="800" width="44" height="44"')),
+      iosAt('Button', 'label="Go through an image"', at(830, 0, true), iosAt('Image', 'label=""', 'visible="true" x="0" y="830" width="14" height="14"')),
+      iosAt('StaticText', 'label="Caption through an image"', at(830, 0, true), iosAt('Image', 'label=""', 'visible="true" x="50" y="830" width="14" height="14"')),
     ].join(''),
   ),
 )}</AppiumAUT>`;
 
+/** Le jugement attendu de chaque règle iOS, sans ambiguïté ou dans le doute. */
+const IOS_JUDGED: Record<string, boolean> = {
+  'Empty frame': true, 'Through an empty frame': true, 'Inside an empty frame': true, 'Inherits from an empty frame': true,
+  Collapsed: false, 'Clipped row': false, 'Clipped button': false,
+  Half: true, 'Half clipped': false, 'Half shown': true,
+  'Above the fold': false, 'Below the fold': true, 'Without the attribute': false, 'No visible attribute': true,
+  'Scrolled out of its list': true, 'Nested clipped': false, 'Outside its parent frame': true,
+  'Scrolled out under an empty frame': true, 'Row over the edge': true, 'Scrolled in a text view': true,
+  'No frame': false, 'Under a frameless element': true, 'Clipped through a frameless element': true,
+  Contradicted: true, 'On screen inside': true, 'Go through an image': true, 'Caption through an image': true,
+};
+
 describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
-  it('rend exactement ce qu\'élague readScreen, sur chaque règle de visibilité', () => {
+  it('rend exactement ce qu\'élague readScreen, sur chaque règle de visibilité, sûre ou douteuse', () => {
     const full = readScreen(IOS_VISIBILITY, { mode: 'observe' }).root;
     const pruned = readScreen(IOS_VISIBILITY, { mode: 'observe', interactiveOnly: true }).root;
+    const complete = readScreen(IOS_VISIBILITY, { mode: 'complete' }).root;
     // Chaque règle a bien jugé : sinon la comparaison ne prouverait rien.
-    const nodes = everyNode(full);
-    const names = new Set(nodes.map((each) => each.name));
-    for (const name of ['Through an empty frame', 'Inside an empty frame', 'Inherits from an empty frame', 'Half shown', 'Below the fold', 'No visible attribute', 'Scrolled out of its list', 'Scrolled out under an empty frame']) {
-      assert.ok(names.has(name), name);
-    }
-    for (const name of ['Clipped row', 'Clipped button', 'Half clipped', 'Nested clipped', 'Clipped through an off-screen box']) {
-      assert.equal(names.has(name), false, name);
-    }
-    const empty = nodes.filter((each) => each.rect.height === 0);
-    assert.ok(empty.length >= 5 && empty.every((each) => each.state.visible), 'empty frames rendered by their descendants');
+    const judged = new Map(everyNode(complete).map((each) => [each.name, each.state.visible] as const));
+    for (const [name, visible] of Object.entries(IOS_JUDGED)) assert.equal(judged.get(name), visible, name);
     const parentOf = (root: UINode, name: string): UINode | undefined =>
       everyNode(root).find((each) => each.children.some((child) => child.name === name));
     assert.equal(parentOf(full, 'Inherits from an empty frame')?.rect.height, 0);
