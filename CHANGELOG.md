@@ -21,19 +21,22 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 - **A capture located by position only is asked about once**: an `nth` at some
   level of its `from`, and no non-blank name in it or any `within`. The model is
   shown what it read, where, and its own tree, never the full tree; secrets
-  masked. The answer is adopted only if it passes every check again (on both
-  trees with the built-in drivers), has no `nth`, has a non-blank name, holds in
-  no name a digit, a value read at this step or a part of a known secret, reads
-  another element than the proposed capture, and leaves the step's warnings as
-  they were; only the asked captures are taken from it. Otherwise the capture
-  stays as proposed, with a note that `--strict` ignores: the question never adds
-  a warning, never removes one, never refuses a step. At most two model calls per
-  step, outside the attempts, asked even on the last one, counted by
-  `--max-cost`; with the whole-text question, at most four model calls beyond a
-  step's attempts. Every driver, with no extra screen read. Known limits: a
-  positional capture the model confirms stays; an answer that names another
-  element by data with no digit that the step did not read is adopted, and
-  finds nothing once that data changes.
+  masked. Asked last: the whole-text question goes out first, exactly as in
+  0.5.0, and a capture that still reads a whole text is not asked. The answer is
+  adopted only if it passes every check again (on both trees with the built-in
+  drivers), has no `nth`, has a non-blank name, holds in no name a digit, a value
+  read at this step or a part of a known secret, reads another element than the
+  proposed capture, gives the same warnings, reads no whole text, and leaves every
+  other capture of the step with the same form and value; only the asked captures
+  are taken from it. Otherwise the capture stays as proposed, with a note that
+  `--strict` ignores: the question never adds a warning, never removes one, never
+  refuses a step. At most two model calls per step, outside the attempts, asked
+  even on the last one, counted by `--max-cost`; with the whole-text question, at
+  most four model calls beyond a step's attempts. Every driver, with no extra
+  screen read. Known limits: a positional capture the model confirms, or one that
+  reads a whole text, stays; an answer that names another element by data with no
+  digit and no whole value read at this step (a fragment of a title another
+  capture read included) is adopted, and finds nothing once that data changes.
 
 ### Fixed
 

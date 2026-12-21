@@ -1639,117 +1639,6 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
     }
 
     /**
-     * Une capture située par sa seule position (voir `locatedByPosition`) : une
-     * question, hors du compte des tours, posée même au dernier, en deux appels au
-     * plus, puisqu'une réponse refusée se corrige dès qu'on montre le refus. Le
-     * modèle voit ce qu'elle a lu, où, et son propre arbre, jamais l'arbre complet.
-     *
-     * Une réponse n'est retenue que si elle passe `assess` sur le même regard, lit
-     * un autre élément, le nomme sans donnée (`positionAnswer`), et laisse les
-     * signalements de l'étape tels quels. Lire le même élément ne change rien
-     * aujourd'hui, et un nom pris dans sa valeur (« Horde » pour « La Horde du
-     * Contrevent ») ne trouverait plus rien demain : la capture proposée reste.
-     * Les signalements identiques : la question ne peut ni en ajouter un, ni en
-     * taire un de 0.5.0. Sinon la capture reste celle proposée, avec une note.
-     */
-    const meant = (name: string): string => JSON.stringify(step.capture?.[name]);
-    const readFrom = (name: string): string => {
-      const node = designated(after.shown, (checks.captures[name] as CaptureSpec).from, { ...bag, ...outcome.produced });
-      return `"${outcome.produced[name]}"${node === null ? '' : ` from ${renderAt(after.shown, node)}`}`;
-    };
-    const byPosition = (): string[] =>
-      Object.keys(checks.captures).filter(
-        (name) => outcome.produced[name] !== undefined && locatedByPosition((checks.captures[name] as CaptureSpec).from),
-      );
-    /** Lit-elle un texte entier, que la question suivante interroge ou signale ? */
-    const wholeText = (spec: CaptureSpec, read: Readonly<Record<string, string>>, name: string): boolean => {
-      const value = read[name];
-      const node = value === undefined ? null : designated(after.shown, spec.from, { ...bag, ...read });
-      return node !== null && value !== undefined && readsWholeText(spec, value, captureSource(node, spec));
-    };
-    const positional = byPosition();
-    /** Avant toute réponse retenue : ce qui revient si une réponse laissait un texte entier non borné. */
-    let original: { checks: Pick<Proposal, 'captures' | 'assertions'>; outcome: CheckOutcome } | undefined;
-    /** Les captures qu'une réponse retenue fait lire un texte entier, que la capture proposée ne lisait pas. */
-    const turnedWhole = new Set<string>();
-    if (positional.length > 0) {
-      original = { checks, outcome };
-      const doubted = Object.fromEntries(positional.map((name) => [name, checks.captures[name]]));
-      const asking: ModelMessage[] = [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: [
-                'Before these captures are accepted:',
-                ...positional.map(
-                  (name) =>
-                    `- capture "${name}" is located by position only, and read ${readFrom(name)}; it is meant to hold ${meant(name)}: if that is not this value, point "from" at the element that shows it, by a stable part of its name or within a named container, without "nth" and without data (a number, a value read here); if it is, resend it unchanged`,
-                ),
-                '',
-                'Current screen:',
-                '',
-                renderTree(after.shown),
-                '',
-                `What you proposed: ${JSON.stringify({ captures: doubted })}`,
-              ].join('\n'),
-            },
-          ],
-        },
-      ];
-      let pending = positional;
-      for (let tries = 0; tries < 2 && pending.length > 0; tries += 1) {
-        const output = await refine(asking, checksProposalSchema(platform));
-        if (output === null) break;
-        const answer = positionAnswer(checks.captures, pending, output, Object.values(outcome.produced), secretPart);
-        const refusals = answer.refusals.map((refusal) => secrets.redact(refusal));
-        const known = { ...bag, ...outcome.produced };
-        // Le même élément : la capture proposée le lit déjà.
-        const same = Object.keys(answer.candidates).filter((name) => {
-          const node = designated(after.shown, (answer.candidates[name] as CaptureSpec).from, known);
-          return node !== null && node === designated(after.shown, (checks.captures[name] as CaptureSpec).from, known);
-        });
-        const candidates = Object.fromEntries(Object.entries(answer.candidates).filter(([name]) => !same.includes(name)));
-        let adopted: string[] = [];
-        if (Object.keys(candidates).length > 0) {
-          // Sur une copie : une réponse écartée n'a rien interrogé, et une réponse
-          // retenue n'a rien à interroger.
-          const retried = assess(after, { captures: { ...checks.captures, ...candidates }, assertions: checks.assertions }, new Set(challenged));
-          // Ce qu'elle lit maintenant compte aussi : un nom ne doit pas le porter.
-          const read = [...Object.values(outcome.produced), ...Object.values(retried.outcome.produced)];
-          const named = Object.entries(candidates).flatMap(([name, spec]) => {
-            const issue = dataIssue(`capture "${name}"`, spec.from, read, secretPart);
-            return issue === null ? [] : [secrets.redact(issue)];
-          });
-          if (retried.outcome.errors.length > 0) {
-            // Des questions ne sont pas un refus : la réponse est écartée, sans plus.
-            if (retried.outcome.questions !== true) refusals.push(...retried.outcome.errors);
-          } else if (named.length > 0) {
-            refusals.push(...named);
-          } else {
-            const was = (name: string): boolean => wholeText(checks.captures[name] as CaptureSpec, outcome.produced, name);
-            const now = (name: string): boolean => wholeText(retried.checks.captures[name] as CaptureSpec, retried.outcome.produced, name);
-            // Un texte entier qui ne l'est plus tairait la question, ou le signalement, de 0.5.0.
-            if (sameWarnings(retried.outcome.warnings, outcome.warnings) && Object.keys(candidates).every((name) => !was(name) || now(name))) {
-              for (const name of Object.keys(candidates)) if (!was(name) && now(name)) turnedWhole.add(name);
-              const notes = [...(outcome.notes ?? []), ...(retried.outcome.notes ?? [])];
-              ({ checks } = retried);
-              outcome = { ...retried.outcome, notes };
-              adopted = Object.keys(candidates);
-            }
-          }
-        }
-        pending = pending.filter((name) => !adopted.includes(name) && !same.includes(name) && !answer.confirmed.includes(name));
-        if (refusals.length === 0) break;
-        asking.push(
-          { role: 'assistant', content: [{ type: 'text', text: JSON.stringify(output) }] },
-          { role: 'user', content: [{ type: 'text', text: retryMessage(refusals) }] },
-        );
-      }
-    }
-
-    /**
      * Une capture qui rapporte un texte entier : une question hors du compte des
      * tours, jamais sans un tour restant. Seules ses bornes sont retenues, et la
      * forme bornée repasse par toutes les vérifications ; si l'une tombe, rien ne
@@ -1808,26 +1697,138 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
         );
       }
     }
-    let unbounded = settled ? [] : loose.map((name) => ({ name, read: produced[name] }));
-    // Une réponse à la question de position qui laisse un texte entier non borné
-    // ajouterait un signalement : la capture proposée revient, avec les siens.
-    if (original !== undefined && unbounded.some(({ name }) => turnedWhole.has(name))) {
-      ({ checks, outcome } = original);
-      unbounded = Object.keys(checks.captures)
-        .filter((name) => wholeText(checks.captures[name] as CaptureSpec, outcome.produced, name))
-        .map((name) => ({ name, read: outcome.produced[name] }));
+    if (!settled) {
+      for (const name of loose) {
+        warn(`capture "${name}" reads the whole text "${produced[name]}": if the value is only part of it, bound it with "after" and "before"`);
+      }
     }
-    for (const { name, read } of unbounded) {
-      warn(`capture "${name}" reads the whole text "${read}": if the value is only part of it, bound it with "after" and "before"`);
+
+    /**
+     * Une capture située par sa seule position (voir `locatedByPosition`) : une
+     * question, hors du compte des tours, posée même au dernier, en deux appels au
+     * plus, puisqu'une réponse refusée se corrige dès qu'on montre le refus. Le
+     * modèle voit ce qu'elle a lu, où, et son propre arbre, jamais l'arbre complet.
+     *
+     * Posée après tout ce que fait 0.5.0, question du texte entier comprise : ses
+     * appels partent tels quels, et une réponse n'est retenue que si elle laisse
+     * ses signalements tels quels. Elle doit passer `assess` sur le même regard
+     * avec les mêmes signalements, lire un autre élément, le nommer sans donnée
+     * (`positionAnswer`), ne lire de texte entier ni avant ni après, et laisser
+     * chaque autre capture de l'étape telle quelle, avec la même valeur : un
+     * `from` qui cite la capture interrogée (`{{article}}`) la suivrait. Lire le
+     * même élément ne change rien aujourd'hui, et un nom pris dans sa valeur
+     * (« Contre » pour « Contrevent ») ne trouverait plus rien demain : la capture
+     * proposée reste. Sinon aussi, avec une note, jamais un signalement.
+     *
+     * Une capture qui lit encore un texte entier n'est pas interrogée : aucune
+     * réponse ne serait retenue (revue #49, v2 round 1).
+     */
+    const meant = (name: string): string => JSON.stringify(step.capture?.[name]);
+    const readFrom = (name: string): string => {
+      const node = designated(after.shown, (checks.captures[name] as CaptureSpec).from, { ...bag, ...outcome.produced });
+      return `"${outcome.produced[name]}"${node === null ? '' : ` from ${renderAt(after.shown, node)}`}`;
+    };
+    const byPosition = (): string[] =>
+      Object.keys(checks.captures).filter(
+        (name) => outcome.produced[name] !== undefined && locatedByPosition((checks.captures[name] as CaptureSpec).from),
+      );
+    /** Lit-elle un texte entier, que la question du texte entier interroge ou signale ? */
+    const wholeText = (spec: CaptureSpec, read: Readonly<Record<string, string>>, name: string): boolean => {
+      const value = read[name];
+      const node = value === undefined ? null : designated(after.shown, spec.from, { ...bag, ...read });
+      return node !== null && value !== undefined && readsWholeText(spec, value, captureSource(node, spec));
+    };
+    const positional = byPosition().filter((name) => !wholeText(checks.captures[name] as CaptureSpec, outcome.produced, name));
+    if (positional.length > 0) {
+      const doubted = Object.fromEntries(positional.map((name) => [name, checks.captures[name]]));
+      const asking: ModelMessage[] = [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: [
+                'Before these captures are accepted:',
+                ...positional.map(
+                  (name) =>
+                    `- capture "${name}" is located by position only, and read ${readFrom(name)}; it is meant to hold ${meant(name)}: if that is not this value, point "from" at the element that shows it, by a stable part of its name or within a named container, without "nth" and without data (a number, a value read here); if it is, resend it unchanged`,
+                ),
+                '',
+                'Current screen:',
+                '',
+                renderTree(after.shown),
+                '',
+                `What you proposed: ${JSON.stringify({ captures: doubted })}`,
+              ].join('\n'),
+            },
+          ],
+        },
+      ];
+      let pending = positional;
+      for (let tries = 0; tries < 2 && pending.length > 0; tries += 1) {
+        const output = await refine(asking, checksProposalSchema(platform));
+        if (output === null) break;
+        const answer = positionAnswer(checks.captures, pending, output, Object.values(outcome.produced), secretPart);
+        const refusals = answer.refusals.map((refusal) => secrets.redact(refusal));
+        const known = { ...bag, ...outcome.produced };
+        // Le même élément : la capture proposée le lit déjà.
+        const same = Object.keys(answer.candidates).filter((name) => {
+          const node = designated(after.shown, (answer.candidates[name] as CaptureSpec).from, known);
+          return node !== null && node === designated(after.shown, (checks.captures[name] as CaptureSpec).from, known);
+        });
+        const candidates = Object.fromEntries(Object.entries(answer.candidates).filter(([name]) => !same.includes(name)));
+        let adopted: string[] = [];
+        if (Object.keys(candidates).length > 0) {
+          // Sur une copie : une réponse écartée n'a rien interrogé, et une réponse
+          // retenue n'a rien à interroger.
+          const retried = assess(after, { captures: { ...checks.captures, ...candidates }, assertions: checks.assertions }, new Set(challenged));
+          // Ce qu'elle lit maintenant compte aussi : un nom ne doit pas le porter.
+          const read = [...Object.values(outcome.produced), ...Object.values(retried.outcome.produced)];
+          const named = Object.entries(candidates).flatMap(([name, spec]) => {
+            const issue = dataIssue(`capture "${name}"`, spec.from, read, secretPart);
+            return issue === null ? [] : [secrets.redact(issue)];
+          });
+          if (retried.outcome.errors.length > 0) {
+            // Des questions ne sont pas un refus : la réponse est écartée, sans plus.
+            if (retried.outcome.questions !== true) refusals.push(...retried.outcome.errors);
+          } else if (named.length > 0) {
+            refusals.push(...named);
+          } else {
+            const was = (name: string): boolean => wholeText(checks.captures[name] as CaptureSpec, outcome.produced, name);
+            const now = (name: string): boolean => wholeText(retried.checks.captures[name] as CaptureSpec, retried.outcome.produced, name);
+            // Ce que la question du texte entier a réglé ou signalé reste tel quel :
+            // aucun texte entier pour une capture retenue, et chaque autre capture
+            // garde sa forme, sa valeur, et son texte entier ou non.
+            const untouched = Object.keys(checks.captures).every((name) =>
+              candidates[name] !== undefined
+                ? !was(name) && !now(name)
+                : isDeepStrictEqual(retried.checks.captures[name], checks.captures[name]) &&
+                  retried.outcome.produced[name] === outcome.produced[name] &&
+                  was(name) === now(name),
+            );
+            if (untouched && sameWarnings(retried.outcome.warnings, outcome.warnings)) {
+              const notes = [...(outcome.notes ?? []), ...(retried.outcome.notes ?? [])];
+              ({ checks } = retried);
+              // Les mêmes, dans l'ordre de 0.5.0.
+              outcome = { ...retried.outcome, ...(outcome.warnings === undefined ? {} : { warnings: outcome.warnings }), notes };
+              adopted = Object.keys(candidates);
+            }
+          }
+        }
+        pending = pending.filter((name) => !adopted.includes(name) && !same.includes(name) && !answer.confirmed.includes(name));
+        if (refusals.length === 0) break;
+        asking.push(
+          { role: 'assistant', content: [{ type: 'text', text: JSON.stringify(output) }] },
+          { role: 'user', content: [{ type: 'text', text: retryMessage(refusals) }] },
+        );
+      }
     }
 
     // Toujours située par sa seule position : une note, jamais un signalement,
     // avec ce qu'elle lit une fois bornée.
-    const positionNotes = byPosition()
-      .filter((name) => positional.includes(name))
-      .map((name) =>
-        secrets.redact(`capture "${name}" is located by position only, and reads ${readFrom(name)}: nothing ties it to ${meant(name)}`),
-      );
+    const positionNotes = byPosition().map((name) =>
+      secrets.redact(`capture "${name}" is located by position only, and reads ${readFrom(name)}: nothing ties it to ${meant(name)}`),
+    );
     if (positionNotes.length > 0) outcome = { ...outcome, notes: [...(outcome.notes ?? []), ...positionNotes] };
 
     for (const warning of outcome.warnings ?? []) warn(warning);

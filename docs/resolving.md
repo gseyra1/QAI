@@ -333,6 +333,11 @@ request. A capture located by its role alone, with no `nth` (`{ "role": "heading
 is not asked about: it is only accepted when it is the only element of its role,
 on both trees with the built-in drivers.
 
+It is asked last, after everything 0.5.0 does, the whole-text question included:
+that question goes out exactly as in 0.5.0, on the same captures, and is never
+asked again. A capture that still reads a whole text then is not asked about:
+no answer could be adopted (see the last rule below).
+
 The answer is adopted only if all of these hold, and only the asked captures are
 taken from it:
 
@@ -343,20 +348,21 @@ taken from it:
   case, before or after the answer), or a part of a known secret (three
   characters or more, or the `[secret]` mask);
 - it reads another element than the proposed capture: an answer that reads the
-  same element changes nothing today, and a name taken from the data ("Horde"
-  for "La Horde du Contrevent") would find nothing tomorrow;
-- the step reports exactly the warnings it reported before, and the answer reads
-  a whole text wherever the proposed capture did. If it reads a whole text the
-  proposed capture did not, the whole-text question above must then bound it or
-  confirm it; otherwise the proposed capture comes back.
+  same element changes nothing today, and a name taken from the data ("Contre"
+  for "Contrevent") would find nothing tomorrow;
+- nothing the whole-text question settled or reported moves: the step gives
+  exactly the warnings it gave before, the answer reads no whole text, and every
+  other capture of the step keeps its form, its value, and whether it reads a
+  whole text. A capture located through the asked one (`"name": { "contains":
+  "{{article}}" }`) would follow it to another element.
 
 An answer that is malformed, leaves out an asked capture, fails a check, or
 breaks the second or third rule is shown the refusal once. One that reads the
-same element counts as a confirmation. One set aside for the step's warnings, for
-a question it would raise, or for a whole text, is not retried: the model never
-sees warnings. After a failed call, a confirmation, or an answer not adopted, the
-capture stays as proposed, with a note (not a warning: `--strict` does not stop
-on it) that it is located by position only, quoting what it reads once bounded.
+same element counts as a confirmation. One set aside by the last rule, or for a
+question it would raise, is not retried: the model never sees warnings. After a
+failed call, a confirmation, or an answer not adopted, the capture stays as
+proposed, with a note (not a warning: `--strict` does not stop on it) that it is
+located by position only, quoting what it reads once bounded.
 
 So the question never adds a warning, never removes one, and never refuses a
 step. It comes on top of the attempts, even on the last one, costs at most two
@@ -365,10 +371,13 @@ the screen. It applies to every driver, a third-party one included. With the
 whole-text question, a step makes at most four model calls beyond its attempts.
 
 Known limits. A positional capture the model confirms stays as it is, with a
-note: replay reads whatever stands at that position. An answer that reads
-another element and names it by data holding no digit that no capture of the step
-read (a product title in a container's name) is adopted: it finds nothing once
-that data changes, red on replay, never green.
+note: replay reads whatever stands at that position. So does one that still
+reads a whole text after the whole-text question (a title), which is not asked.
+An answer that reads another element and names it by data with no digit and no
+whole value read at this step is adopted: a product title in a container's name,
+or a fragment of a title another capture read ("Fiche Chaise" when "Chaise de
+bureau" was read). It finds nothing once that data changes: red on replay, never
+green.
 
 **An action target whose name holds a number is reported.** "Panier 1" no longer
 exists when the cart changes, and the prompt alone does not stop the copy. "Étape

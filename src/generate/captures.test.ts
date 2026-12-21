@@ -993,32 +993,34 @@ describe('une capture située par sa seule position', () => {
     const fiche = { from: { role: 'text', within: { role: 'group', name: { contains: 'Fiche' } } }, extract: 'number' };
     const provider = new ScriptedProvider([
       { captures: { article, prix: badge } },
+      // La question du texte entier sur le titre, posée d'abord comme en 0.5.0 : c'est le titre entier.
+      { captures: { article } },
       // Le conteneur porte « Chaise de bureau », lu par `article` à cette étape (revue passe 4, round 2 #4).
       { captures: { prix: { from: { role: 'text', within: { role: 'group', name: 'Fiche chaise de bureau' } }, extract: 'number' } } },
       { captures: { prix: fiche } },
-      // La question du texte entier sur le titre : c'est le titre entier.
-      { captures: { article } },
     ]);
 
     const result = await generateResolution({ scenario, driver: new Aligned(sheet()), provider });
 
     assert.equal(result.status, 'complete', JSON.stringify(result.steps));
-    assert.ok(text(provider.requests[2]).includes('capture "prix": a name holds "Chaise de bureau", a value read at this step'), text(provider.requests[2]));
+    assert.equal(provider.requests.length, 4);
+    assert.ok(text(provider.requests[3]).includes('capture "prix": a name holds "Chaise de bureau", a value read at this step'), text(provider.requests[3]));
     assert.deepEqual(result.resolution.steps['s1']?.captures, { article, prix: fiche });
     assert.deepEqual(result.steps[0]?.warnings, []);
 
     // Après : le nom porte la valeur que la réponse lit elle-même.
     const titles = parseScenario("id: t\ntitle: t\nsteps:\n  - id: s1\n    capture:\n      article: le nom de l'article\n");
     const first = { from: { role: 'heading', nth: 0 }, extract: 'text' };
-    const listing = () => page(node('heading', 'Résultats'), node('group', 'Fiche', [node('heading', 'Chaise de bureau')]));
-    const own = { from: { role: 'heading', name: 'Chaise de bureau' }, extract: 'text' };
+    const listing = () => page(node('heading', 'Résultats'), node('group', 'Fiche', [node('heading', 'Contrevent')]));
+    const own = { from: { role: 'heading', name: 'Contrevent' }, extract: 'text' };
     const within = { from: { role: 'heading', within: { role: 'group', name: 'Fiche' } }, extract: 'text' };
-    const second = new ScriptedProvider([{ captures: { article: first } }, { captures: { article: own } }, { captures: { article: within } }, { captures: { article: within } }]);
+    const second = new ScriptedProvider([{ captures: { article: first } }, { captures: { article: own } }, { captures: { article: within } }]);
 
     const again = await generateResolution({ scenario: titles, driver: new Aligned(listing()), provider: second });
 
     assert.equal(again.status, 'complete', JSON.stringify(again.steps));
-    assert.ok(text(second.requests[2]).includes('capture "article": a name holds "Chaise de bureau", a value read at this step'), text(second.requests[2]));
+    assert.equal(second.requests.length, 3);
+    assert.ok(text(second.requests[2]).includes('capture "article": a name holds "Contrevent", a value read at this step'), text(second.requests[2]));
     assert.deepEqual(again.resolution.steps['s1']?.captures?.['article'], within);
     assert.deepEqual(again.steps[0]?.warnings, []);
   });
@@ -1030,24 +1032,22 @@ describe('une capture située par sa seule position', () => {
    * #1, #3 et #4).
    */
   describe('une réponse qui lit le même élément', () => {
-    const notice = () => page(node('heading', 'La Horde du Contrevent'), node('heading', 'Emprunt enregistré', [], { state: { visible: false } }));
+    const notice = () => page(node('heading', 'Contrevent'), node('heading', 'Emprunt enregistré', [], { state: { visible: false } }));
     for (const Driver of [Aligned, Screen]) {
       it(`nommée par une partie du titre qu'elle lit, n'est pas retenue (${Driver.name})`, async () => {
         const scenario = parseScenario("id: t\ntitle: t\nsteps:\n  - id: s1\n    capture:\n      ouvrage: le titre de l'ouvrage\n");
         const first = { from: { role: 'heading', nth: 0 }, extract: 'text' } as const;
-        const fragment = { from: { role: 'heading', name: { contains: 'Horde' } }, extract: 'text' } as const;
-        // Puis la question sur un texte entier, à laquelle le modèle répond de même.
-        const provider = new ScriptedProvider([{ captures: { ouvrage: first } }, { captures: { ouvrage: fragment } }, { captures: { ouvrage: first } }]);
+        const fragment = { from: { role: 'heading', name: { contains: 'Contre' } }, extract: 'text' } as const;
+        const provider = new ScriptedProvider([{ captures: { ouvrage: first } }, { captures: { ouvrage: fragment } }]);
 
         const result = await generateResolution({ scenario, driver: new Driver(notice()), provider });
 
         assert.equal(result.status, 'complete', JSON.stringify(result.steps));
-        assert.equal(provider.requests.length, 3, 'aucun refus renvoyé : la réponse vaut confirmation');
-        assert.match(text(provider.requests[2]), /read the whole text "La Horde du Contrevent"/);
+        assert.equal(provider.requests.length, 2, 'aucun refus renvoyé : la réponse vaut confirmation');
         assert.equal(JSON.stringify(provider.requests).includes('Emprunt enregistré'), false);
         assert.deepEqual(result.resolution.steps['s1']?.captures?.['ouvrage'], first);
         assert.deepEqual(result.steps[0]?.warnings, []);
-        assert.deepEqual(result.steps[0]?.notes, [located('ouvrage', '"La Horde du Contrevent" from heading "La Horde du Contrevent"', "le titre de l'ouvrage")]);
+        assert.deepEqual(result.steps[0]?.notes, [located('ouvrage', '"Contrevent" from heading "Contrevent"', "le titre de l'ouvrage")]);
         // Le livre suivant : la réponse ne trouverait plus rien, la capture proposée le lit.
         const next = page(node('heading', 'Dune'));
         assert.equal(matchNodes(next, fragment.from).length, 0);
@@ -1073,20 +1073,24 @@ describe('une capture située par sa seule position', () => {
       });
     }
 
-    it('nommée par un libellé stable, laisse la capture, bornée ensuite, et sa note dit ce qu\'elle lit alors', async () => {
+    it('nommée par un libellé stable, laisse la capture bornée par la question du texte entier, et sa note dit ce qu\'elle lit', async () => {
       const scenario = parseScenario("id: t\ntitle: t\nsteps:\n  - id: s1\n    capture:\n      reference: la référence de l'emprunt\n");
       const sheet = () =>
         page(node('link', 'Panier 0', [node('text', '0')]), node('group', '', [node('heading', 'Chaise de bureau'), node('text', '129,00 €'), node('text', 'Référence EMP-4418')]));
       const position = { from: { role: 'text', nth: 2 }, extract: 'text' };
       const provider = new ScriptedProvider([
         { captures: { reference: position } },
-        { captures: { reference: { from: { role: 'text', name: { contains: 'Référence' } }, extract: 'text' } } },
+        // La question du texte entier d'abord, comme en 0.5.0 ; puis celle de la position, sur la forme bornée.
         { captures: { reference: { ...position, after: 'Référence ' } } },
+        { captures: { reference: { from: { role: 'text', name: { contains: 'Référence' } }, after: 'Référence ', extract: 'text' } } },
       ]);
 
       const result = await generateResolution({ scenario, driver: new Aligned(sheet()), provider });
 
       assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+      assert.equal(provider.requests.length, 3);
+      assert.match(text(provider.requests[1]), /capture "reference" read the whole text "Référence EMP-4418"/);
+      assert.match(text(provider.requests[2]), /capture "reference" is located by position only, and read "EMP-4418" from text "Référence EMP-4418";/);
       assert.deepEqual(result.resolution.steps['s1']?.captures?.['reference'], { ...position, after: 'Référence ' });
       assert.deepEqual(result.steps[0]?.warnings, []);
       assert.deepEqual(result.steps[0]?.notes, [located('reference', '"EMP-4418" from text "Référence EMP-4418"', "la référence de l'emprunt")]);
@@ -1144,6 +1148,112 @@ describe('une capture située par sa seule position', () => {
       assert.deepEqual(result.steps[0]?.warnings, []);
     });
 
+    /**
+     * Une réponse qui fait lire un texte entier n'est jamais retenue, même bornée
+     * ensuite : la question du texte entier la bornait par « Réf 2024 : », qui
+     * porte un nombre, et le signalement de cette borne s'ajoutait (revue #49, v2
+     * round 1 #1). En 0.5.0 : aucun signalement, en un appel.
+     */
+    for (const Driver of [Aligned, Screen]) {
+      for (const [label, screen, position] of [
+        ['lit le compteur', () => page(node('link', 'Panier 0', [node('text', '0')]), node('text', 'Réf 2024 : CMD-1042')), { role: 'text', nth: 0 }],
+        ['lit déjà le numéro', () => page(node('link', 'Panier 0', [node('text', '0')]), node('text', 'CMD-1042'), node('text', 'Réf 2024 : CMD-1042')), { role: 'text', nth: 1 }],
+      ] as const) {
+        it(`une réponse qui ferait lire un texte entier n'est pas retenue, ni bornée ensuite : la capture ${label} (${Driver.name})`, async () => {
+          const scenario = parseScenario('id: t\ntitle: t\nsteps:\n  - id: s1\n    capture:\n      commande: le numéro de commande\n');
+          const proposed = { from: position, extract: 'text' };
+          const sentence = { from: { role: 'text', name: { contains: 'Réf' } }, extract: 'text' };
+          const provider = new ScriptedProvider([
+            { captures: { commande: proposed } },
+            { captures: { commande: sentence } },
+            // Si une question du texte entier partait ensuite : la borne qui porte un nombre.
+            { captures: { commande: { ...sentence, after: 'Réf 2024 : ' } } },
+          ]);
+
+          const result = await generateResolution({ scenario, driver: new Driver(screen()), provider });
+
+          assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+          assert.equal(provider.requests.length, 2);
+          assert.deepEqual(result.resolution.steps['s1']?.captures?.['commande'], proposed);
+          assert.deepEqual(result.steps[0]?.warnings, []);
+          assert.equal(result.steps[0]?.notes?.length, 1);
+        });
+      }
+    }
+
+    /**
+     * La question du texte entier part d'abord, telle qu'en 0.5.0, sur les seules
+     * captures que 0.5.0 interroge : la borne juste du statut est retenue, même
+     * quand la réponse à la position est écartée ensuite (revue #49, v2 round 1
+     * #2 et #3). En 0.5.0 : statut borné, aucun signalement, en deux appels.
+     */
+    for (const Driver of [Aligned, Screen]) {
+      it(`la question du texte entier part d'abord, sur les captures de 0.5.0, et sa borne reste (${Driver.name})`, async () => {
+        const scenario = parseScenario('id: t\ntitle: t\nsteps:\n  - id: s1\n    capture:\n      commande: le numéro de commande\n      statut: le statut\n');
+        const screen = () =>
+          page(node('link', 'Panier 0', [node('text', '0')]), node('text', 'Réf client : CMD-1042'), node('text', 'Statut : expédiée'));
+        const commande = { from: { role: 'text', nth: 0 }, extract: 'text' };
+        const statut = { from: { role: 'text', name: { contains: 'Statut' } }, extract: 'text' };
+        const provider = new ScriptedProvider([
+          { captures: { commande, statut } },
+          { captures: { statut: { ...statut, after: 'Statut : ' } } },
+          { captures: { commande: { from: { role: 'text', name: { contains: 'Réf' } }, extract: 'text' }, statut: { ...statut, after: 'Statut : ' } } },
+        ]);
+
+        const result = await generateResolution({ scenario, driver: new Driver(screen()), provider });
+
+        assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+        assert.equal(provider.requests.length, 3);
+        const wholeQuestion = text(provider.requests[1]);
+        assert.match(wholeQuestion, /capture "statut" read the whole text "Statut : expédiée"/);
+        assert.equal(wholeQuestion.includes('located by position only'), false);
+        assert.equal(wholeQuestion.includes('capture "commande" read'), false);
+        assert.match(text(provider.requests[2]), /capture "commande" is located by position only, and read "0"/);
+        assert.deepEqual(result.resolution.steps['s1']?.captures, { commande, statut: { ...statut, after: 'Statut : ' } });
+        assert.deepEqual(result.steps[0]?.warnings, []);
+        assert.deepEqual(result.steps[0]?.notes, [located('commande', '"0" from text "0", inside link "Panier 0"', 'le numéro de commande')]);
+      });
+    }
+
+    /**
+     * Une autre capture de l'étape, qui situe son élément par la capture
+     * interrogée (`{{article}}`), la suit : une réponse qui changerait ce qu'elle
+     * lit n'est pas retenue. Sinon le titre lisait « Chaise longue », un texte
+     * entier, et un signalement s'ajoutait, ou celui de 0.5.0 se taisait (revue
+     * #49, v2 round 1 #4).
+     */
+    for (const Driver of [Aligned, Screen]) {
+      for (const [label, first, inside, warnings] of [
+        ['n\'ajoute pas de signalement', 'Tabouret', 'Chaise', []],
+        [
+          'ne tait pas celui de 0.5.0',
+          'Chaise',
+          'Tabouret',
+          ['capture "titre" reads the whole text "Chaise longue": if the value is only part of it, bound it with "after" and "before"'],
+        ],
+      ] as const) {
+        it(`une réponse qui changerait une capture qui la cite n'est pas retenue, et ${label} (${Driver.name})`, async () => {
+          const scenario = parseScenario("id: t\ntitle: t\nsteps:\n  - id: s1\n    capture:\n      article: l'article choisi\n      titre: le titre de l'article\n");
+          const screen = () =>
+            page(node('text', first), node('group', 'Sélection', [node('text', inside)]), node('heading', 'Tabouret'), node('heading', 'Chaise longue'));
+          const article = { from: { role: 'text', nth: 0 }, extract: 'text' };
+          const titre = { from: { role: 'heading', name: { contains: '{{article}}' } }, extract: 'text' };
+          const provider = new ScriptedProvider([
+            { captures: { article, titre } },
+            { captures: { article: { from: { role: 'text', within: { role: 'group', name: 'Sélection' } }, extract: 'text' } } },
+          ]);
+
+          const result = await generateResolution({ scenario, driver: new Driver(screen()), provider, attemptsPerStep: 1 });
+
+          assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+          assert.equal(provider.requests.length, 2);
+          assert.deepEqual(result.resolution.steps['s1']?.captures, { article, titre });
+          assert.deepEqual(result.steps[0]?.warnings, warnings);
+          assert.deepEqual(result.steps[0]?.notes, [located('article', `"${first}" from text "${first}"`, "l'article choisi")]);
+        });
+      }
+    }
+
     it('une réponse qui soulèverait une question n\'est pas retenue, et la question ne part pas comme un refus', async () => {
       const key = 'le message cite le stock {{stock}}';
       const scenario = parseScenario(`id: t\ntitle: t\nsteps:\n  - id: s1\n    capture:\n      stock: le stock\n    expect: ${JSON.stringify(key)}\n`);
@@ -1164,19 +1274,39 @@ describe('une capture située par sa seule position', () => {
       assert.deepEqual(result.steps[0]?.warnings, []);
     });
 
-    it('une réponse qui ne lirait plus le texte entier que la capture lisait n\'est pas retenue', async () => {
+    describe('une capture qui lit un texte entier n\'est pas interrogée : la question de 0.5.0 part seule', () => {
       const screen = () => page(node('link', 'Panier 0', [node('text', '0')]), node('text', 'Livraison offerte'), node('group', 'Fiche', [node('text', '129 €')]));
       const position = { from: { role: 'text', nth: 1 }, extract: 'text' };
-      // Puis la question sur le texte entier de la capture proposée, qui reste posée.
-      const provider = new ScriptedProvider([{ captures: { prix: position } }, { captures: { prix: right } }, { captures: { prix: position } }]);
+      const LIVRAISON = located('prix', '"Livraison offerte" from text "Livraison offerte"', 'le prix affiché');
+      for (const Driver of [Aligned, Screen]) {
+        it(`confirmée par la question du texte entier, sans signalement (${Driver.name})`, async () => {
+          // Une réponse à la position, si elle partait, serait retenue.
+          const provider = new ScriptedProvider([{ captures: { prix: position } }, { captures: { prix: position } }, { captures: { prix: right } }]);
 
-      const result = await generateResolution({ scenario: reading, driver: new Aligned(screen()), provider });
+          const result = await generateResolution({ scenario: reading, driver: new Driver(screen()), provider });
 
-      assert.equal(result.status, 'complete', JSON.stringify(result.steps));
-      assert.equal(provider.requests.length, 3);
-      assert.match(text(provider.requests[2]), /capture "prix" read the whole text "Livraison offerte"/);
-      assert.deepEqual(result.resolution.steps['s1']?.captures?.['prix'], position);
-      assert.deepEqual(result.steps[0]?.warnings, []);
+          assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+          assert.equal(provider.requests.length, 2);
+          assert.match(text(provider.requests[1]), /capture "prix" read the whole text "Livraison offerte"/);
+          assert.deepEqual(result.resolution.steps['s1']?.captures?.['prix'], position);
+          assert.deepEqual(result.steps[0]?.warnings, []);
+          assert.deepEqual(result.steps[0]?.notes, [LIVRAISON]);
+        });
+
+        it(`sans tour pour la question du texte entier, signalée comme en 0.5.0 (${Driver.name})`, async () => {
+          const provider = new ScriptedProvider([{ captures: { prix: position } }, { captures: { prix: right } }]);
+
+          const result = await generateResolution({ scenario: reading, driver: new Driver(screen()), provider, attemptsPerStep: 1 });
+
+          assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+          assert.equal(provider.requests.length, 1);
+          assert.deepEqual(result.resolution.steps['s1']?.captures?.['prix'], position);
+          assert.deepEqual(result.steps[0]?.warnings, [
+            'capture "prix" reads the whole text "Livraison offerte": if the value is only part of it, bound it with "after" and "before"',
+          ]);
+          assert.deepEqual(result.steps[0]?.notes, [LIVRAISON]);
+        });
+      }
     });
   });
 
