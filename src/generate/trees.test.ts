@@ -212,7 +212,8 @@ describe('deux arbres, pilote intégré : une capture lit le même élément sur
 
   it('accepte une position qui lit le même élément sur les deux arbres, et le rejeu la passe', async () => {
     const screen = () => page(node('text', '42'), unnamed());
-    const provider = new ScriptedProvider([reading({ role: 'text' }), reading({ role: 'text', nth: 0 })]);
+    // Située par sa seule position : la question qui suit, confirmée (voir captures.test.ts).
+    const provider = new ScriptedProvider([reading({ role: 'text' }), reading({ role: 'text', nth: 0 }), reading({ role: 'text', nth: 0 })]);
 
     const result = await generateResolution({ scenario: capturing, driver: new BuiltIn(screen()), provider });
 
