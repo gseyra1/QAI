@@ -18,9 +18,12 @@ Replay behavior changes: release this as 0.6.0 at least.
   wrapper is now visible when its content is, and so is a `visibility:hidden`
   element whose descendant sets `visibility:visible` again — only where every
   element from the root down to that content is plain (an allowlist: no
-  positioning out of the flow, no transform, filter, containment, mask or SVG,
-  outside the top layer), and only through content no `overflow` box clips
-  away. Elsewhere the element keeps 0.5.0's verdict. See
+  positioning out of the flow, no transform, filter, containment, mask, mask
+  border or SVG, outside the top layer), only through content no `overflow` box
+  clips away and that lies after the page origin, never through content under
+  an ancestor of computed `opacity` 0 in Chromium's flat tree, nor through text
+  whose color is transparent. An element whose own `opacity` is 0 stays hidden
+  whatever text it holds. Elsewhere the element keeps 0.5.0's verdict. See
   [what `visible` means](docs/driver.md#what-visible-means).
 - **A resolution records the observation it was written under**, in a new
   `observation` field (5 for this release). The format stays v4: nothing stored
@@ -67,16 +70,22 @@ Replay behavior changes: release this as 0.6.0 at least.
   `content-visibility:hidden` or inside a closed `<details>`, the children kept
   their own box and read as visible: `visible` was green and `absent` red
   although nothing was on screen. Such an ancestor now hides its descendants,
-  which leave the tree, and `resolve` answers `not-visible` on them. A clipping
-  box hides only through a plain path; `opacity:0` hides unless a modal, a
-  popover or a fullscreen element lies in between; skipped content is what
-  Chromium's `checkVisibility()` reports. On any other path the element keeps
-  0.5.0's verdict: an `absolute`, `fixed` or `sticky` element under a clipping
-  box, anything under a transformed, filtered, contained, masked, SVG,
-  `content-visibility:auto` or top-layer element, a clipping box that is
-  itself transformed or contained, and everything across a shadow root, slotted
-  content included: a shadow root is a boundary, which only
-  `checkVisibility()` crosses.
+  which leave the tree, and `resolve` answers `not-visible` on them. Each rule
+  has its own condition. A clipping box hides only through a plain path, and
+  only what lies inside the overflow Chromium measures for it: an `absolute`,
+  `fixed` or `sticky` element under it, anything under a transformed, filtered,
+  contained, masked, SVG, `content-visibility:auto` or top-layer element between
+  them, and a clipping box that is itself transformed or contained keep 0.5.0's
+  verdict. `opacity:0` hides through anything but a modal, a popover or a
+  fullscreen element. Skipped content is what Chromium's `checkVisibility()`
+  reports, through anything. No rule crosses a shadow root, slotted content
+  included, except `checkVisibility()`: an open root, a defined custom element,
+  and the user-agent roots of `details`, `select`, `optgroup`, `option`,
+  `marquee`, `object` and `embed`, whose parts a style sheet can move or hide.
+  A closed root on any other element cannot be seen: an element Chromium
+  paints under a `fixed` or top-layer element of it, or outside the clipping
+  box's overflow, keeps 0.5.0's verdict, and two cases are known to read wrong
+  (see [what `visible` means](docs/driver.md#what-visible-means)).
 - The content of a closed `<details>` was shown to the model as visible.
 - **With the built-in drivers, captures and assertions are verified on the tree
   replay reads, too.** They were judged on the pruned tree the model is shown
@@ -90,11 +99,13 @@ Replay behavior changes: release this as 0.6.0 at least.
   as in 0.5.0.
 
 Every web verdict is checked on Chromium against what it paints: each finding
-of the three review rounds of this change, the measurement bench's traps, and
-a page of exotic CSS (positioning, transforms, SVG, top layer,
-`content-visibility:auto`, shadow DOM, iframes) in `fixtures/visibility/`. A
-verdict is either 0.5.0's or the painted truth, never one that is both new and
-wrong, and on every non-plain path it is 0.5.0's.
+of the three review rounds of this change and of the first review of its
+prudent form, the measurement bench's traps, and a page of exotic CSS
+(positioning, transforms, SVG, top layer, `content-visibility:auto`, shadow
+DOM, iframes) in `fixtures/visibility/`. A verdict is either 0.5.0's or the
+painted truth, never one that is both new and wrong, except in the two
+closed-shadow-root cases listed; where a rule's path is not plain, it is
+0.5.0's.
 
 The visibility change was compared with 0.5.0's on every screen the example
 scenarios observe — the three shop scenarios against the healthy demo and each
@@ -105,11 +116,12 @@ of the affected layouts, so no replay verdict changes. The new tests of each
 changed case fail on 0.5.0's observation.
 
 Cost, measured on Chromium against 0.5.0's collector on pages of 9,000
-elements (median of 15 interleaved reads, full and pruned tree alike): +10 to
-+20 % on a page of cards, and on one made of components with open shadow roots
-and slots; about +40 % when every card sits in a `display:contents` wrapper;
-+60 to +75 % when half of the cards sit in collapsed boxes, since every element
-under a clipping box is checked against the allowlist.
+elements (median of 15 interleaved reads, full and pruned tree alike): +15 to
++20 % on a page of cards, on one made of components with open shadow roots and
+slots, and when half of the cards sit under `opacity:0`; about +40 % when every
+card sits in a `display:contents` wrapper; +75 to +90 % when half of the cards
+sit in collapsed boxes, since every element under a clipping box is checked
+against the allowlist, the box's overflow and its `offsetParent`.
 
 ## [0.5.0] - 2026-11-04
 

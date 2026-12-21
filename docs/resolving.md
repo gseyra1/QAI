@@ -359,30 +359,36 @@ What the model is shown and what `visible`, `absent` and `resolve()` read
 follow [what `visible` means](driver.md#what-visible-means). QAI 0.5.0 judged
 each element on its own box. Observation 5 corrects that judgment by three
 rules, each applied only where the path between the element and what decides
-it is plain — an allowlist of CSS that cannot move content out of an ancestor,
-clip it or hide it in a way QAI does not read:
+it is plain for that rule — an allowlist of CSS that cannot move content out of
+an ancestor, clip it or hide it in a way QAI does not read:
 
 - an empty box that clips on its empty axis (a collapsed accordion) hides its
-  descendants;
-- an ancestor with `opacity:0` hides its descendants, unless a modal, a popover
-  or a fullscreen element lies in between; content Chromium skips
-  (`content-visibility:hidden`, a closed `<details>`) is hidden, as
-  `checkVisibility()` reports it;
+  descendants, through a plain path only, and only those inside the overflow
+  Chromium measures for it;
+- an element with `opacity:0` is hidden whatever it holds, and so are its
+  descendants, through anything but a modal, a popover or a fullscreen element;
+  content Chromium skips (`content-visibility:hidden`, a closed `<details>`) is
+  hidden, through anything, as `checkVisibility()` reports it;
 - a wrapper 0.5.0 hid for its empty box or its `visibility:hidden` (a
   `display:contents` element, a container of floats) is shown by a descendant
   visible by these rules, through a plain path only, and only if no `overflow`
-  box clips that descendant away.
+  box clips that descendant away, it lies after the page origin, no ancestor in
+  Chromium's flat tree has `opacity:0`, and its text is not transparent.
 
-On a path that is not plain, QAI keeps 0.5.0's verdict, true or false: an
-`absolute`, `fixed` or `sticky` element under a clipping box, anything under a
-transformed, filtered, contained, masked, SVG, `content-visibility:auto` or
-top-layer element, a clipping box that is itself transformed or contained, a
-wrapper whose path is not plain, and everything across a shadow root, which is
-a boundary. Each of these is listed in
-[what `visible` means](driver.md#what-visible-means). Tests check, on Chromium,
-that every verdict is either 0.5.0's or what the browser paints — never one that
-is both new and wrong — and that every element with a non-plain path keeps
-0.5.0's verdict.
+Where a rule's path is not plain, QAI keeps 0.5.0's verdict for that rule, true
+or false: for the clipping rule, an `absolute`, `fixed` or `sticky` element
+under a clipping box, anything under a transformed, filtered, contained,
+masked, SVG, `content-visibility:auto` or top-layer element between them, a
+clipping box that is itself transformed or contained; for opacity, the top
+layer; for a wrapper, a path that is not plain from the root down to its
+content. No rule but `checkVisibility()` crosses a shadow root, user-agent
+roots that place their children included (`details`, `select`…). A closed root
+on any other element cannot be seen: QAI keeps 0.5.0's verdict where Chromium
+shows content painted elsewhere, and two known cases still read wrong. Each of
+these is listed in [what `visible` means](driver.md#what-visible-means). Tests
+check, on Chromium, that every verdict is either 0.5.0's or what the browser
+paints — never one that is both new and wrong — and that every element whose
+rule has a non-plain path keeps 0.5.0's verdict.
 
 `qai resolve --strict` writes nothing when a warning remains, and exits 1.
 Without it, warnings are printed and the file is written. It turns every signal

@@ -60,68 +60,93 @@ empty, and its own style is neither `display:none`, `visibility:hidden` nor
 | collapsed accordion, `height:0; overflow:hidden` | zero height, clips | hidden: the children keep their own box, the ancestor decides |
 
 Since observation 5, three rules correct 0.5.0's judgment, each only where the
-path between the element and what decides it is **plain**. Everywhere else the
-element keeps 0.5.0's verdict, true or false. Emulating how the browser paints
-every CSS property does not converge; an allowlist does.
+path between the element and what decides it is **plain** for that rule.
+Everywhere else the element keeps 0.5.0's verdict, true or false. Emulating how
+the browser paints every CSS property does not converge; an allowlist does.
 
 - **Hidden by an empty box that clips**: a block, flow-root, list-item,
   inline-block, flex or grid box whose padding box (borders excluded) is empty
   on an axis where `overflow` is `hidden`, `clip`, `auto` or `scroll`, with no
   `overflow-clip-margin`, hides its descendants — when every element from the
-  descendant up to that box, both included, is plain. The root never clips, and
-  neither does `body` while the root leaves its own overflow `visible`: it is
-  propagated to the viewport.
-- **Hidden by an ancestor**: an HTML ancestor with `opacity:0` hides its
-  descendants unless an element of the top layer (a modal `<dialog>`, an open
-  popover, the fullscreen element) lies in between, since the top layer escapes
-  its ancestors' opacity; positioning does not. `opacity` does not apply to a
-  `display:contents` element, which has no box. Content Chromium skips is hidden
-  too, as `checkVisibility()` reports it: under `content-visibility:hidden`
-  where it applies (not on a `display:contents` element, an inline box, a table
-  row or an SVG group), or in a closed `<details>` unless a style sheet shows
-  its `::details-content`.
+  descendant up to that box, both included, is plain, and the descendant's box
+  lies inside that box's overflow on the empty axis, as Chromium measures it
+  (`scrollWidth`, `scrollHeight`). The root never clips, and neither does
+  `body` while the root leaves its own overflow `visible`: it is propagated to
+  the viewport.
+- **Hidden by opacity, or skipped**: an HTML element with `opacity:0` is
+  hidden, whatever it holds, and so are its descendants unless an element of
+  the top layer (a modal `<dialog>`, an open popover, the fullscreen element)
+  lies in between, since the top layer escapes its ancestors' opacity;
+  positioning, transforms or SVG do not. `opacity` does not apply to a
+  `display:contents` element, which has no box. Content Chromium skips is
+  hidden too, as `checkVisibility()` reports it, through any element: under
+  `content-visibility:hidden` where it applies (not on a `display:contents`
+  element, an inline box, a table row or an SVG group), or in a closed
+  `<details>` unless a style sheet shows its `::details-content`.
 - **Shown by a descendant**: an element 0.5.0 judged hidden for its empty box
   or its `visibility:hidden` (a `display:contents` wrapper, a container holding
   only floats, a parent whose child sets `visibility:visible` again, bare text
   in a box-less element) is visible when a descendant is visible by these rules,
   every element from the root down to that descendant is plain, and the
   descendant's box (or the text's line) lies, in part at least, inside the
-  padding box of every ancestor whose `overflow` is not `visible` — never
-  through a descendant that kept 0.5.0's verdict, nor through content a box
-  clips away, shifted out of it or scrolled out of view.
+  padding box of every ancestor whose `overflow` is not `visible` and after the
+  origin of the page, where a scroll can bring it. A box counts only if no
+  ancestor in Chromium's flat tree has a computed `opacity` of 0
+  (`checkVisibility()`, which also counts a `display:contents` ancestor); bare
+  text only if its `color` and `-webkit-text-fill-color` are not transparent.
+  Never through a descendant that kept 0.5.0's verdict, nor through content a
+  box clips away, shifted out of it or scrolled out of view.
 
 An element is **plain** when it is an HTML element (not SVG) with `position`
-`static` or `relative` (`static` only, on a `display:contents` element), no
-`transform`, `translate`, `rotate`, `scale`, `perspective` or
-`transform-style: preserve-3d`, no `filter` or `backdrop-filter`,
-`contain: none`, `container-type: normal`, `will-change: auto`,
-`offset-path: none`, `content-visibility: visible`, no `clip-path` or
-`mask-image`, `zoom: 1`, outside the top layer, is not a closed `<details>`, and
-clips no empty axis unless it is a clipping box as above. When unsure, it is
-not plain.
+`static` or `relative` (`static` only, on a `display:contents` element; the top
+layer is always positioned), no `transform`, `translate`, `rotate`, `scale`,
+`perspective` or `transform-style: preserve-3d`, no `filter` or
+`backdrop-filter`, `contain: none`, `container-type: normal`,
+`will-change: auto`, `offset-path: none`, `content-visibility: visible`, no
+`clip-path`, `mask-image` or `-webkit-mask-box-image` (mask border),
+`overlay: none`, `zoom: 1`, and clips no empty axis unless it is a clipping box
+as above. When unsure, it is not plain.
 
 A shadow root is a boundary. The children of a host — slotted, or the top of
 its shadow root — are painted through a tree the walk does not see: nothing
 their ancestors decide applies to them, and nothing is shown through them. Only
 `checkVisibility()`, native, crosses it. A host is an element with an open
-shadow root, or a defined custom element, whose root may be closed.
+shadow root, a defined custom element, whose root may be closed, or an element
+Chromium renders through a user-agent shadow root that places its children,
+whose parts a style sheet can move or hide (`::details-content`,
+`::picker(select)`): `details`, `select`, `optgroup`, `option`, `marquee`,
+`object`, `embed`.
 
-**On a path that is not plain, QAI keeps 0.5.0's verdict.** None of these reads
-differently from 0.5.0:
+A closed shadow root on any other element (a `div`, a `span`, an undefined
+custom element, declarative shadow DOM included) cannot be seen from the page.
+QAI reads what Chromium lets show of it, and keeps 0.5.0's verdict there: an
+element painted under a `fixed` or top-layer element of that tree (Chromium
+gives it no `offsetParent`) is neither clipped nor faded; content outside the
+clipping box's overflow is not clipped; a wrapper is not shown through content
+a transparent element of that tree hides.
 
-- an `absolute`, `fixed` or `sticky` element under a clipping box, whether the
-  box clips it or not (visible, as in 0.5.0), and anything under a transformed,
-  filtered, contained, masked, `clip-path`, `content-visibility:auto`, SVG or
-  top-layer element between it and a clipping box;
+**Where a rule's path is not plain, QAI keeps 0.5.0's verdict for that rule.**
+None of these reads differently from 0.5.0:
+
+- for the clipping rule, an `absolute`, `fixed` or `sticky` element under a
+  clipping box, whether the box clips it or not (visible, as in 0.5.0), and
+  anything under a transformed, filtered, contained, masked, `clip-path`,
+  `content-visibility:auto`, SVG or top-layer element between it and the
+  clipping box; content that lies outside the box's overflow, such as content
+  pulled above it by a negative margin or offset;
 - what a clipping box that is not plain holds: a transformed box (a rotation
   swaps its axes), `contain: paint`, `content-visibility:auto` (on screen or
   far from it), an `overflow-clip-margin`;
-- a wrapper whose path, from the root to the descendant that would show it, is
-  not plain, or whose content a box clips away: a container of floats under a
-  transform, a `display:contents` element under a positioned one, a button
-  painted by an SVG icon, a wrapper inside a popover or a modal, the box-less
-  wrapper of a modal, a wrapper whose content is shifted or scrolled out of an
-  `overflow` box;
+- for opacity, a modal, a popover or the fullscreen element under a
+  transparent ancestor, and what they hold;
+- for the shown-by-a-descendant rule, a wrapper whose path, from the root to
+  the descendant that would show it, is not plain, or whose content a box clips
+  away: a container of floats under a transform, a `display:contents` element
+  under a positioned one, a button painted by an SVG icon, a wrapper inside a
+  popover or a modal, the box-less wrapper of a modal, a wrapper whose content
+  is shifted or scrolled out of an `overflow` box or lies before the page
+  origin, a wrapper whose content sits under a transparent `display:contents`
+  ancestor;
 - what lies behind a shadow boundary: a clipping box or `opacity:0` inside or
   above a shadow root hides nothing across it, and a modal, a popover, a
   `fixed` or an `absolute` element inside one stays visible.
@@ -139,9 +164,12 @@ renders (`script`, `style`, `link`…) never count.
 
 Not covered, as in 0.5.0: content clipped by `clip`, `clip-path`, a `mask` or a
 box of 1×1 pixel (the usual "visually hidden" class), content covered by
-another element, content scrolled out of an inner scroll container, and a
-closed shadow root on an element that is not a defined custom element
-(declarative shadow DOM), which cannot be seen. These read as visible.
+another element, content scrolled out of an inner scroll container. These read
+as visible. Behind a closed shadow root that cannot be seen, two cases can
+still read wrong: a clipping, masked or filtered element of that tree can show
+a host with no box through the slotted content it hides, as can a transparent
+one through bare text slotted directly; an `absolute` element of that tree that
+lands inside the overflow of a clipping box above the host is hidden.
 
 ## Uploading a file
 
