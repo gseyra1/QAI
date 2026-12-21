@@ -105,11 +105,11 @@ of the affected layouts, so no replay verdict changes. The new tests of each
 changed case fail on 0.5.0's observation.
 
 Cost, measured on Chromium against 0.5.0's collector on pages of 9,000
-elements (median of 13 reads, full and pruned tree alike): +5 to +20 % on a
-page of cards, and on one made of components with open shadow roots and slots;
-about +30 % when every card sits in a `display:contents` wrapper; about +60 %
-when half of the cards sit in collapsed boxes, since every element under a
-clipping box is checked against the allowlist.
+elements (median of 15 interleaved reads, full and pruned tree alike): +10 to
++20 % on a page of cards, and on one made of components with open shadow roots
+and slots; about +40 % when every card sits in a `display:contents` wrapper;
++60 to +75 % when half of the cards sit in collapsed boxes, since every element
+under a clipping box is checked against the allowlist.
 
 ## [0.5.0] - 2026-11-04
 
