@@ -229,11 +229,6 @@ export async function serveTiming(): Promise<TimingServer> {
   const hits = new Map<string, number>();
   /** State of the `channel` page, reset each time it is served. */
   let listeners: ServerResponse[] = [];
-  /** A delay read from the query string, clamped to [0, 30 s]: tests never need more. */
-  const delayParam = (url: URL, name: string, fallback: number): number => {
-    const value = Number(url.searchParams.get(name) ?? fallback);
-    return Number.isFinite(value) ? Math.min(Math.max(value, 0), 30_000) : fallback;
-  };
   let rejectedAt = Infinity;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
@@ -244,7 +239,12 @@ export async function serveTiming(): Promise<TimingServer> {
       return;
     }
     if (url.pathname === '/api/send') {
-      const after = delayParam(url, 'after', 1500);
+      const after = Number(url.searchParams.get('after') ?? '1500');
+      // Bounded: a test never needs more, and a timer is never longer than 30 s.
+      if (!(after >= 0 && after <= 30_000)) {
+        json(response, 400, { error: 'after out of range' });
+        return;
+      }
       rejectedAt = Date.now() + after;
       setTimeout(() => {
         const waiting = listeners;
@@ -264,7 +264,11 @@ export async function serveTiming(): Promise<TimingServer> {
     }
 
     if (url.pathname === '/api/slow') {
-      const delay = delayParam(url, 'delay', 0);
+      const delay = Number(url.searchParams.get('delay') ?? '0');
+      if (!(delay >= 0 && delay <= 30_000)) {
+        json(response, 400, { error: 'delay out of range' });
+        return;
+      }
       const status = Number(url.searchParams.get('status') ?? '200');
       setTimeout(() => {
         if (url.searchParams.get('abort') === '1') {
