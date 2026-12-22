@@ -96,9 +96,11 @@ screen again, so both trees follow the same
 and the text the model receives, are exactly what
 `observe({ interactiveOnly: true })` returns, on every demo page, every iOS
 source fixture, the pages of `fixtures/visibility/` and a page and a source that
-exercise each visibility rule on a plain path and on one that is not, and the
-bounds of the opacity rule's rest in the viewport (not every combination of
-every rule). An
+exercise each visibility rule on a plain path and on one that is not, the
+bounds of the opacity rule's rest in the viewport, and one page per condition
+under which a rule keeps 0.5.0's verdict (a clipping box that animates, or
+whose parent does, a transparent root or `body`, each way a gesture rule cannot
+be read, a pending `@import` included) — not every combination of every rule. An
 element carries the same id in both trees, and every capture and assertion is
 verified on both:
 
@@ -479,7 +481,8 @@ an ancestor, clip it or hide it in a way QAI does not read:
   its ancestors' `overflow` boxes show — its top in the upper three quarters
   unless `fixed`, no animation or transition of its own under way, no
   `:hover`, `:focus`, `:focus-within`, `:focus-visible` or `:active` rule
-  that may lift its opacity —, through anything but the top layer (a modal, a
+  that may lift its opacity, and never the root or `body` —, through anything
+  but the top layer (a modal, a
   popover, a fullscreen element, or one of them during its exit transition)
   and a ruby annotation; content Chromium skips (`content-visibility:hidden`, a
   closed `<details>`) is hidden, through anything, as `checkVisibility()`
@@ -505,9 +508,12 @@ masked, SVG, `content-visibility:auto` or top-layer element between them, a
 clipping box that is itself transformed or contained, a `fieldset`, whose
 legend Chromium paints outside its clipping; for opacity, the top layer, a
 ruby annotation, and what a transparent element holds while a scroll, a delay
-or a gesture may still reveal it (a section revealed on scroll, outside what an
-inner scroll container shows included, a staggered entrance, a layer revealed
-on hover or a menu, which Playwright hovers before clicking), what every
+an animation or a transition exposes, or a gesture may still reveal it (a
+section revealed on scroll, outside what an inner scroll container shows
+included, a staggered entrance, a layer revealed on hover or a menu, which
+Playwright hovers before clicking), what a transparent root or `body` holds (a
+page waiting to show itself: an A/B-testing prehiding or anti-flicker snippet,
+a page fade-in), what every
 transparent element holds on a page with a style sheet it cannot read (from
 another origin without CORS, or an `@import` still loading), a gesture rule
 nested in another rule, or a gesture in a `:not()` list or behind an `:is()`
@@ -529,8 +535,10 @@ non-plain path keeps 0.5.0's verdict.
 Known limits, listed there too. On the web, a reveal still to come under an
 element already at rest in the viewport — one that waits until it is past three
 quarters of the viewport, a staggered entrance driven by script frame by
-frame, or a reveal a script plays on hover or focus (a `mouseenter` handler),
-which no style rule shows — reads as hidden until it comes: `visible` fails,
+frame, a reveal a script plays on hover or focus (a `mouseenter` handler),
+which no style rule shows, or a reveal a timer plays (a class or an inline
+opacity set by script after a delay), which exposes no animation until it
+starts — reads as hidden until it comes: `visible` fails,
 `absent` passes, and the model is not shown what such a script reveals;
 `resolve()` still finds it as an action target, so a click 0.5.0 replayed
 through such a hover replays the same. A clipping box whose entrance animates

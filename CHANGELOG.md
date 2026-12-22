@@ -135,22 +135,29 @@ Replay behavior changes: release this as 0.6.0 at least.
   unless `fixed`, no animation or transition of its own under way, and no
   style rule under `:hover`, `:focus`, `:focus-within`, `:focus-visible` or
   `:active` that sets its `opacity`, an animation or a custom property. The descendants of any other
-  transparent element keep 0.5.0's verdict, since a scroll, a delay or a
-  gesture may still reveal them: a section revealed on scroll (AOS, Framer
+  transparent element keep 0.5.0's verdict, since a scroll, a delay an
+  animation or a transition exposes, or a gesture may still reveal them: a
+  section revealed on scroll (AOS, Framer
   Motion `whileInView`, `animation-timeline: view()`), below the fold,
   scrolled past, beside the viewport, too tall for it, just entering it or
   outside what an inner scroll container shows, an item a staggered entrance
   has not reached, and a layer revealed on hover or focus (a quick view over a
   product card, a CSS-only menu, the actions of a table row), which Playwright
-  hovers before clicking. So do those of every transparent element of a page
-  with a style sheet it cannot read (from another origin without CORS, a font
+  hovers before clicking. So do those of a transparent root or `body`,
+  whatever its geometry: a page waiting to show itself (an A/B-testing
+  prehiding or anti-flicker snippet such as `body { opacity: 0 !important }`
+  or `.async-hide` on the root, a page fade-in), which a script lifts, at
+  times seconds after the network is idle. So do those of every transparent
+  element of a page with a style sheet it cannot read (from another origin without CORS, a font
   service's included, or an `@import` still loading), a gesture rule nested in
   another rule or in `@scope`, or a gesture in a `:not()` list or behind an
   `:is()` or a `:where()` in one, and those of one in a shadow root or in
   slotted content. Known limits: a reveal still to come under an element
   already at rest there (a trigger past three quarters of the viewport, a
   stagger driven by script frame by frame, a reveal a script plays on hover or
-  focus, such as a `mouseenter` handler) reads as hidden until it comes, and
+  focus, such as a `mouseenter` handler, a reveal a timer plays, a class or an
+  inline opacity set by script after a delay) reads as hidden until it comes
+  (`absent` passes, `visible` waits), and
   the model is not shown what such a script reveals, though `resolve` still
   finds it; a clipping box whose entrance animates another ancestor than its
   parent reads as clipping until it opens. Skipped content is what Chromium's

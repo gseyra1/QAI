@@ -668,11 +668,15 @@ export function collectTree(
    * entrée échelonnée, un calque révélé au survol) : ses descendants gardent le
    * jugement de 0.5.0. Dans une racine shadow, ou dans ce que slotte un hôte,
    * les feuilles qui l'estompent ne se lisent pas de la page : jamais au repos.
+   * La racine ou `body` transparents non plus : c'est une page qui attend de
+   * se montrer (un masque d'A/B test ou anti-scintillement, un fondu
+   * d'entrée), jamais un état de repos.
    */
   function atRest(judged: Judged): boolean {
     const { el, style, rect, up } = judged;
-    const view = el.ownerDocument.defaultView;
-    if (view === null) return false;
+    const doc = el.ownerDocument;
+    const view = doc.defaultView;
+    if (view === null || el === doc.documentElement || el === doc.body) return false;
     for (let at: Judged | null = judged; at !== null; at = at.up) if (at.fenced) return false;
     const inside = rect.left >= 0 && rect.top >= 0 && rect.right <= view.innerWidth && rect.bottom <= view.innerHeight;
     const shown = up === null || wholly(rect, viewOf(up));

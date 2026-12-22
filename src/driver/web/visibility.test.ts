@@ -5,11 +5,13 @@ import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { chromium, type Page } from 'playwright';
 import { evaluateCheck } from '../../engine/assert.ts';
+import { runScenario } from '../../engine/run.ts';
 import { renderTree } from '../../generate/render.ts';
 import type { Check } from '../../resolution/types.ts';
 import type { Locator, UINode } from '../types.ts';
 import { markClosedHosts, PlaywrightWebDriver } from './PlaywrightWebDriver.ts';
 import { collectTree } from './observe-script.ts';
+import { ENTRANCES, PREHIDDEN, serveStyles, unreadable, unreadableHeads } from './visibility-pages.ts';
 
 /**
  * Le collecteur dans la page, avec les hôtes de racine fermée que Chromium
@@ -547,6 +549,42 @@ interface Probe {
 }
 
 /**
+ * Une capture de la page. Une machine très chargée fait parfois refuser une
+ * capture à Chromium : rien n'a été lu, la reprendre ne change aucune mesure.
+ */
+async function captureOf(tab: Pick<Page, 'screenshot'>): Promise<Buffer> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await tab.screenshot({ caret: 'hide', animations: 'disabled' });
+    } catch (error) {
+      if (tries === 5 || !String(error).includes('Unable to capture screenshot')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 200 * tries));
+    }
+  }
+}
+
+describe('les sondes de visibilité', () => {
+  it('reprennent une capture que Chromium refuse sous la charge, et rien d\'autre', async () => {
+    let calls = 0;
+    const loaded = {
+      screenshot: async (): Promise<Buffer> => {
+        calls += 1;
+        if (calls < 3) throw new Error('page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot');
+        return Buffer.from('captured');
+      },
+    };
+    assert.equal((await captureOf(loaded)).toString(), 'captured');
+    assert.equal(calls, 3);
+    const closed = {
+      screenshot: async (): Promise<Buffer> => {
+        throw new Error('Target page, context or browser has been closed');
+      },
+    };
+    await assert.rejects(captureOf(closed), /has been closed/);
+  });
+});
+
+/**
  * Chaque sonde d'une page, jugée par QAI, par 0.5.0 et par les pixels.
  *
  * La page est servie : une racine shadow déclarative ne se lit qu'au
@@ -604,7 +642,7 @@ async function probe(html: string): Promise<Probe[]> {
       await tab.setViewportSize({ width: 1280, height });
       height = Math.max(800, await tab.evaluate(() => document.documentElement.scrollHeight));
     }
-    const capture = () => tab.screenshot({ caret: 'hide', animations: 'disabled' });
+    const capture = () => captureOf(tab);
     const stable = async (): Promise<Buffer> => {
       let last = await capture();
       for (let next = await capture(); !next.equals(last); next = await capture()) last = next;
@@ -1310,49 +1348,14 @@ describe('visibilité prudente : une opacité nulle hors de ce que montre un pan
  * repos, tout garde le jugement de 0.5.0.
  */
 describe('visibilité prudente : une règle de geste illisible', () => {
-  let styles: Server;
-  let origin: string;
+  let styles: Awaited<ReturnType<typeof serveStyles>>;
   before(async () => {
-    styles = createServer((req, res) => {
-      const send = (): void => {
-        res.writeHead(200, { 'content-type': 'text/css' });
-        res.end('.remote:hover .veil { opacity: 1; }');
-      };
-      // Une feuille qui tarde : l'`@import` qui la demande reste en attente.
-      if (req.url === '/slow.css') setTimeout(send, 5000);
-      else send();
-    });
-    await new Promise<void>((resolve) => styles.listen(0, '127.0.0.1', resolve));
-    origin = `http://localhost:${(styles.address() as AddressInfo).port}`;
+    styles = await serveStyles();
   });
-  after(async () => {
-    styles.closeAllConnections();
-    await new Promise<void>((resolve) => styles.close(() => resolve()));
-  });
-
-  const unreadable = (head: string): string => `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Unreadable</title>${head}
-<style>body { margin: 0; color: #c00; } .veil { opacity: 0; }</style></head>
-<body><div class="wrap"><div class="veil"><p data-testid="u-veil" data-legacy>Veiled</p></div></div></body></html>`;
+  after(() => styles.close());
 
   it('jamais au repos : le jugement de 0.5.0', async () => {
-    const heads = [
-      `<link rel="stylesheet" href="${origin}/remote.css">`,
-      '<style>.wrap { &:hover .veil { opacity: 1; } }</style>',
-      '<style>.wrap:hover { .veil { opacity: 1; } }</style>',
-      '<style>@scope (.wrap:hover) { .veil { opacity: 1; } }</style>',
-      '<style>.wrap:not(:hover, :focus-within) .veil { opacity: 0; }</style>',
-      '<style>.wrap:not(:is(:hover, :focus-within)) .veil { opacity: 0; }</style>',
-      '<style>.veil:not(:where(:hover)) { opacity: 0; }</style>',
-      `<script>
-        const matches = Element.prototype.matches;
-        Element.prototype.matches = function (selector) {
-          if (selector.includes(':is(*)')) throw new SyntaxError('refused');
-          return matches.call(this, selector);
-        };
-      </script><style>.elsewhere:hover .other { opacity: 1; }</style>`,
-    ];
-    for (const head of heads) {
+    for (const head of unreadableHeads(styles.origin)) {
       const rows = await probe(unreadable(head));
       assert.deepEqual(rows.map((row) => [row.tree, row.alone]), [[true, true]], head);
       assertPrudent(rows);
@@ -1384,7 +1387,7 @@ describe('visibilité prudente : une règle de geste illisible', () => {
         style.textContent = `@import url("${url}");`;
         document.head.append(style);
         return (style.sheet?.cssRules[0] as CSSImportRule | undefined)?.styleSheet === null;
-      }, `${origin}/slow.css`);
+      }, `${styles.origin}/slow.css`);
       assert.ok(pending, 'the import must still be loading');
       assert.equal(await veiled(), true);
       const still = await tab.evaluate(() => (document.styleSheets[document.styleSheets.length - 1]?.cssRules[0] as CSSImportRule | undefined)?.styleSheet === null);
@@ -1421,29 +1424,7 @@ describe('visibilité prudente : les règles qui ne décident qu\'à un endroit 
   });
 });
 
-/**
- * Une boîte vide qui rogne pendant que sa taille, ou celle de la piste de
- * grille qui la porte, s'anime encore : une entrée retardée par `max-height`
- * ou par `grid-template-rows`. Elle peut s'ouvrir d'un instant à l'autre, comme
- * une opacité nulle qu'une animation lève : son contenu garde le jugement de
- * 0.5.0. Sans animation, elle cache.
- */
-const ENTRANCES = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Entrances</title>
-<style>
-  body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }
-  @keyframes open { to { max-height: 40px; } }
-  @keyframes rows { to { grid-template-rows: 1fr; } }
-  .bar { max-height: 0; overflow: hidden; animation: open .4s 600s forwards; }
-  .grid { display: grid; grid-template-rows: 0fr; animation: rows .4s 600s forwards; }
-  .grid > div { overflow: hidden; min-height: 0; }
-</style></head>
-<body>
-  <div class="bar"><p data-testid="e-bar" data-legacy style="margin:0">Free shipping this week</p></div>
-  <div class="grid"><div><p data-testid="e-grid" data-legacy style="margin:0">Members save 10%</p></div></div>
-  <div style="max-height:0;overflow:hidden"><p data-testid="e-still" data-expect="0" style="margin:0">Collapsed for good</p></div>
-</body></html>`;
-
+/** Une boîte vide qui rogne pendant que sa taille s'anime (voir visibility-pages.ts). */
 describe('visibilité prudente : une boîte qui rogne pendant que sa taille s\'anime', () => {
   it('le jugement de 0.5.0 tant qu\'elle ou son parent s\'anime, caché sinon', async () => {
     assertPrudent(await probe(ENTRANCES));
@@ -1562,6 +1543,42 @@ describe('visibilité prudente : rien n\'est montré à travers un élément tra
     assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
   });
 });
+
+/** Une page masquée avant de se montrer (voir visibility-pages.ts). */
+for (const [label, page] of PREHIDDEN) {
+  describe(`visibilité prudente : une page masquée avant de se montrer (${label})`, () => {
+    const observed = observedPage(page);
+
+    it('le jugement de 0.5.0 : chaque descendant visible, présent et résolu', async () => {
+      const below = flatten(observed.root()).slice(1);
+      assert.ok(below.length >= 3);
+      assert.deepEqual(below.filter((node) => !node.state.visible).map((node) => node.name), []);
+      assert.equal(check(observed.root(), 'absent', { role: 'text', name: { contains: 'Payment failed' } }), false);
+      assert.ok(check(observed.root(), 'visible', { role: 'button', name: 'Pay again' }));
+      assert.equal((await observed.driver().resolve({ primary: { role: 'button', name: 'Pay again' } })).found, true);
+    });
+
+    it('une étape qui n\'affirme que l\'absence du texte présent échoue', async () => {
+      const report = await runScenario({
+        scenario: { id: 'prehide', title: 'Prehide', steps: [{ id: 's1', expect: 'no payment error is shown' }] },
+        resolution: {
+          scenario: 'prehide',
+          platform: 'web',
+          recordedAt: '2026-12-22T00:00:00Z',
+          steps: {
+            s1: {
+              actions: [],
+              assertions: { 'no payment error is shown': { check: 'absent', target: { role: 'text', name: { contains: 'Payment failed' } } } },
+            },
+          },
+        },
+        driver: observed.driver(),
+        assertTimeoutMs: 0,
+      });
+      assert.equal(report.status, 'failed', JSON.stringify(report.steps));
+    });
+  });
+}
 
 /**
  * Les pièges du banc de mesure que la visibilité prudente corrige, sur une page

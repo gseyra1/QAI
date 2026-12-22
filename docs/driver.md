@@ -92,13 +92,18 @@ the browser paints every CSS property does not converge; an allowlist does.
   hovers its target before clicking it, so a layer revealed on hover (a quick
   view over a product card, `opacity-0 group-hover:opacity-100`, a CSS-only
   menu, the actions of a table row) shows what it holds. Anywhere else a
-  scroll, a delay or a gesture may still reveal it — a section revealed on
-  scroll (AOS, Framer Motion `whileInView`, an IntersectionObserver,
-  `animation-timeline: view()`), whether below the fold, scrolled past, beside
-  the viewport, too tall to fit in it, just entering it or outside what an
-  inner scroll container shows, an item a staggered entrance has not reached,
-  a layer a hover or a focus reveals —, and its descendants keep 0.5.0's
-  verdict: the user sees them once there. Every style sheet of the document is
+  scroll, a delay an animation or a transition exposes, or a gesture may
+  still reveal it — a section revealed on scroll (AOS, Framer Motion
+  `whileInView`, an IntersectionObserver, `animation-timeline: view()`),
+  whether below the fold, scrolled past, beside the viewport, too tall to fit
+  in it, just entering it or outside what an inner scroll container shows, an
+  item a staggered entrance has not reached, a layer a hover or a focus
+  reveals —, and its descendants keep 0.5.0's verdict: the user sees them once
+  there. The root and `body` are never at rest, whatever their geometry: a
+  transparent root or `body` is a page waiting to show itself (an A/B-testing
+  prehiding or anti-flicker snippet, such as `body { opacity: 0 !important }`
+  or the `.async-hide` class on the root, a page fade-in), and what it holds
+  keeps 0.5.0's verdict. Every style sheet of the document is
   read for this, `@media`, `@supports`, `@layer` and `@import` included, and
   the sheets the document adopts. When one cannot be read (from another
   origin without CORS, a font service's included, or an `@import` still
@@ -199,7 +204,9 @@ None of these reads differently from 0.5.0:
   transition of its own under way, or a gesture rule that may lift it: a
   layer revealed on hover, a menu, row actions, suggestions shown on focus), a
   transparent toast inside a `fixed` toaster near the bottom of the viewport
-  included; what every transparent element of a page holds when one of its
+  included; whatever a transparent root or `body` holds, whatever its
+  geometry (an A/B-testing prehiding or anti-flicker snippet, a page
+  fade-in); what every transparent element of a page holds when one of its
   style sheets cannot be read or is still loading, a gesture rule is nested or
   in `@scope`, or a gesture sits in a `:not()` list or behind an `:is()` or a
   `:where()` in one; and what a transparent element holds in a shadow root or
@@ -286,13 +293,15 @@ element at rest in the viewport as above read as hidden even when a reveal is
 still to come — one that waits until its element is past three quarters of the
 viewport (a GSAP ScrollTrigger `start: "top center"`), a staggered entrance
 driven by script frame by frame (GSAP's `stagger`, which writes an inline
-`opacity` and exposes no animation), or a reveal a script plays on a pointer
-or focus event (a `mouseenter` handler that sets a class or an inline
-`opacity`), which no style rule shows. Scrolling a little further, waiting or
-hovering shows them; until then `visible` fails and `absent` passes on them,
-and the tree shown to the model leaves them out, so generation cannot pick a
-control only such a script reveals. `resolve()` still finds them as the target
-of an action, as above, so a click 0.5.0 replayed
+`opacity` and exposes no animation), a reveal a script plays on a pointer or
+focus event (a `mouseenter` handler that sets a class or an inline `opacity`),
+which no style rule shows, or a reveal a timer plays (a class or an inline
+`opacity` set by script after a delay: a delayed banner, a promo bar, a
+newsletter prompt), which exposes no animation until it starts. Scrolling a
+little further, waiting or hovering shows them; until then `visible` fails and
+`absent` passes on them, and the tree shown to the model leaves them out, so
+generation cannot pick a control only such a script reveals. `resolve()` still
+finds them as the target of an action, as above, so a click 0.5.0 replayed
 through a script-driven hover replays the same.
 
 Wrong under the clipping rule, a known limit: only the clipping box's own

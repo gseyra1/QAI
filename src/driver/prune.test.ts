@@ -27,6 +27,7 @@ import type {
   UISnapshot,
 } from './types.ts';
 import { PlaywrightWebDriver } from './web/PlaywrightWebDriver.ts';
+import { ENTRANCES, pendingImportHead, PREHIDDEN, serveStyles, unreadable, unreadableHeads } from './web/visibility-pages.ts';
 
 function everyNode(root: UINode): UINode[] {
   return [root, ...root.children.flatMap(everyNode)];
@@ -575,6 +576,47 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       }
     });
   }
+
+  /**
+   * Les règles qui ne décident qu'à certaines conditions, une condition par
+   * page : une boîte qui rogne pendant qu'elle ou son parent s'anime, une
+   * racine ou un `body` transparents, et chaque façon de rendre une règle de
+   * geste illisible, `@import` en attente compris (une règle illisible en
+   * masque une autre). Le verdict attendu est vérifié dans l'arbre élagué :
+   * sinon la comparaison ne prouverait rien.
+   */
+  it('rend exactement ce qu\'élague le pilote, sous chaque règle qui ne décide qu\'à certaines conditions', { timeout: 120_000 }, async () => {
+    const styles = await serveStyles();
+    try {
+      const heads = [...unreadableHeads(styles.origin), pendingImportHead(styles.origin)];
+      const pages: [label: string, html: string, shown: string[], hidden: string[]][] = [
+        ['entrances', ENTRANCES, ['Free shipping this week', 'Members save 10%'], ['Collapsed for good']],
+        ...PREHIDDEN.map(([label, html]): [string, string, string[], string[]] => [label, html, ['Payment failed: card declined', 'Pay again'], []]),
+        ...heads.map((head): [string, string, string[], string[]] => [head, unreadable(head), ['Veiled'], []]),
+      ];
+      for (const [label, html, shown, hidden] of pages) {
+        const server = createServer((_request, response) => {
+          response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          response.end(html);
+        });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        servers.push(server);
+        const driver = new PlaywrightWebDriver(() => chromium.launch());
+        try {
+          await driver.launch({ entry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, viewport: { width: 1280, height: 800 } });
+          const pair = await readBoth(driver);
+          const visible = (name: string): boolean => everyNode(pair.pruned).some((each) => each.name === name && each.state.visible);
+          for (const name of shown) assert.ok(visible(name), `${label}: ${name}`);
+          for (const name of hidden) assert.equal(visible(name), false, `${label}: ${name}`);
+          assertSame([pair], label);
+        } finally {
+          await driver.dispose();
+        }
+      }
+    } finally {
+      await styles.close();
+    }
+  });
 
   /** La racine ne rogne jamais, même en `overflow-y:scroll` : son débordement est celui de la fenêtre. */
   it('rend exactement ce qu\'élague le pilote, sous une racine en overflow-y:scroll', async () => {
