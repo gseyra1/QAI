@@ -13,6 +13,7 @@ import type {
   PreparedState,
   ResolvedTarget,
   ResolveOutcome,
+  SettleOptions,
   UINode,
   UISnapshot,
 } from '../types.ts';
@@ -48,7 +49,7 @@ const IGNORED = [/^data:/, /^blob:/, /favicon\.ico(\?|$)/];
  * request to start; short enough to stay under one poll of a page that polls
  * every few hundred milliseconds.
  */
-export const QUIET_MS = 150;
+const QUIET_MS = 150;
 
 /**
  * The quiet window after a new document: the 500 ms `networkidle` demanded,
@@ -56,7 +57,7 @@ export const QUIET_MS = 150;
  * from scripts, with gaps a 150 ms window could fall into; a settle after a
  * page load never observes earlier than 0.6.0 did.
  */
-export const DOCUMENT_QUIET_MS = 500;
+const DOCUMENT_QUIET_MS = 500;
 
 /**
  * Age past which a request in flight is no longer awaited (see `settle`): the
@@ -611,26 +612,31 @@ export class PlaywrightWebDriver implements Driver {
   /**
    * Wait until what the page started has finished, then a quiet window.
    *
-   * `networkidle` used to stand here: it resolves at once when the page already
-   * reached network idle since its last navigation, so after a click that
-   * starts a fetch it returned before the answer, and a response slower than
-   * a few tens of milliseconds rendered after the assertions had run.
-   *
    * Settled means no request in flight and nothing started or finished for
    * `QUIET_MS` (`DOCUMENT_QUIET_MS` after a new document), counted from this
    * call at the earliest: the request event of a fetch the gesture fired may
-   * still be on its way. A page that polls
-   * every second settles between two polls. Bounded by `timeoutMs`; at the
-   * bound we go on without throwing, as before — the failure that follows is
-   * a more reliable signal than a wait that never ends.
+   * still be on its way. What counts is the gap between the end of one
+   * request and the start of the next: a page that polls settles between two
+   * polls only if they leave that window empty. Bounded by `timeoutMs`; at
+   * the bound we go on without throwing — the failure that follows is a more
+   * reliable signal than a wait that never ends.
    *
    * Each request is awaited for at most `timeoutMs` (5 s at least) from its
-   * own start, not from this call: a long-poll opened at page load, or any request older than
-   * the bound, is not something the last gesture started, and waiting for it
-   * again would cost the whole bound on every step. Streams (`eventsource`)
-   * and the known noise in `IGNORED` are never awaited.
+   * own start, not from this call: a long-poll opened at page load, or any
+   * request older than the bound, is not something the last gesture started,
+   * and waiting for it again would cost the whole bound on every step.
+   * Streams (`eventsource`) and the known noise in `IGNORED` are never
+   * awaited.
+   *
+   * With `confirming`, the browser's `networkidle` is also awaited, within
+   * the same bound: it returns at once on a page that reached it since its
+   * document loaded, and never otherwise (a long-poll, dense polling, a
+   * request left hanging). Such a page may still be delivering the outcome
+   * of the gesture through a channel the gesture did not open; the look that
+   * confirms a negative verdict then comes no earlier than the only look
+   * 0.6.0 took, which waited for the same signal.
    */
-  async settle(timeoutMs = 5000): Promise<void> {
+  async settle(timeoutMs = 5000, options: SettleOptions = {}): Promise<void> {
     const page = this.#activePage;
     const started = Date.now();
     const deadline = started + Math.max(0, timeoutMs);
@@ -667,6 +673,14 @@ export class PlaywrightWebDriver implements Driver {
       }
       // A document that loaded meanwhile asks for its longer window.
       if (this.#freshDocument) await quiet();
+    }
+    const rest = deadline - Date.now();
+    if (options.confirming === true && rest > 0) {
+      try {
+        await page.waitForLoadState('networkidle', { timeout: rest });
+      } catch {
+        // Bound reached: go on, as above.
+      }
     }
     this.#freshDocument = false;
     await page.evaluate(

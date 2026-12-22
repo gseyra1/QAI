@@ -32,7 +32,8 @@ const PAGES: Record<string, string> = {
 
   /**
    * "Send" fetches `/api/slow`, which fails after the delay: with a 500, or
-   * with a dropped connection when `abort=1`.
+   * with a dropped connection when `abort=1`. With `wait`, the fetch starts
+   * that many ms after the click, from a timer.
    */
   send: `${HEAD}<body>
   <button id="send">Send</button>
@@ -41,11 +42,90 @@ const PAGES: Record<string, string> = {
     const params = new URLSearchParams(location.search);
     document.getElementById('send').addEventListener('click', () => {
       const abort = params.get('abort') === '1' ? '&abort=1' : '';
-      fetch('/api/slow?delay=' + (params.get('delay') ?? '0') + '&status=500' + abort).catch(() => {});
+      setTimeout(() => {
+        fetch('/api/slow?delay=' + (params.get('delay') ?? '0') + '&status=500' + abort).catch(() => {});
+      }, Number(params.get('wait') ?? '0'));
     });
   </script></body></html>`,
 
-  /** "Open" mounts a "Confirm" button after `mount` ms, with no request at all. */
+  /**
+   * "Save" fetches `/api/slow` (`delay` ms), then shows "Saved" for `show`
+   * ms only, as a toast does.
+   */
+  toast: `${HEAD}<body>
+  <button id="save">Save</button>
+  <main id="out"></main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    document.getElementById('save').addEventListener('click', async () => {
+      await fetch('/api/slow?delay=' + (params.get('delay') ?? '50'));
+      const toast = document.createElement('p');
+      toast.textContent = 'Saved';
+      document.getElementById('out').append(toast);
+      setTimeout(() => toast.remove(), Number(params.get('show') ?? '800'));
+    });
+  </script></body></html>`,
+
+  /**
+   * After its load, a timer of `wait` ms, then a fetch whose answer renders
+   * an alert: what an application does while it starts.
+   */
+  boot: `${HEAD}<body>
+  <main id="out"></main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    addEventListener('load', () => {
+      setTimeout(async () => {
+        const response = await fetch('/api/slow?status=402');
+        const body = await response.json();
+        const alert = document.createElement('div');
+        alert.setAttribute('role', 'alert');
+        alert.textContent = body.message;
+        document.getElementById('out').append(alert);
+      }, Number(params.get('wait') ?? '300'));
+    });
+  </script></body></html>`,
+
+  /**
+   * The outcome of "Send" comes through a channel the click did not open.
+   * `/api/send` answers at once and rejects the message `after` ms later:
+   * through a long-poll opened at load (`mode=longpoll`), or through a
+   * status polled every `every` ms (`mode=poll`). Either renders an alert.
+   */
+  channel: `${HEAD}<body>
+  <button id="send">Send</button>
+  <main id="out"></main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const show = (message) => {
+      if (document.querySelector('[role=alert]')) return;
+      const alert = document.createElement('div');
+      alert.setAttribute('role', 'alert');
+      alert.textContent = message;
+      document.getElementById('out').append(alert);
+    };
+    if (params.get('mode') === 'poll') {
+      setInterval(async () => {
+        const body = await (await fetch('/api/status')).json();
+        if (body.state === 'rejected') show('Message rejected');
+      }, Number(params.get('every') ?? '300'));
+    } else {
+      (async () => {
+        for (;;) {
+          const body = await (await fetch('/api/listen')).json();
+          if (body.message) show(body.message);
+        }
+      })().catch(() => {});
+    }
+    document.getElementById('send').addEventListener('click', () => {
+      fetch('/api/send?after=' + (params.get('after') ?? '1500'), { method: 'POST' });
+    });
+  </script></body></html>`,
+
+  /**
+   * "Open" mounts a "Confirm" button after `mount` ms, with no request at
+   * all; `count` of them (one by default).
+   */
   late: `${HEAD}<body>
   <button id="open">Open</button>
   <p id="state">Closed</p>
@@ -53,12 +133,14 @@ const PAGES: Record<string, string> = {
     const params = new URLSearchParams(location.search);
     document.getElementById('open').addEventListener('click', () => {
       setTimeout(() => {
-        const confirm = document.createElement('button');
-        confirm.textContent = 'Confirm';
-        confirm.addEventListener('click', () => {
-          document.getElementById('state').textContent = 'Confirmed';
-        });
-        document.body.append(confirm);
+        for (let i = 0; i < Number(params.get('count') ?? '1'); i += 1) {
+          const confirm = document.createElement('button');
+          confirm.textContent = 'Confirm';
+          confirm.addEventListener('click', () => {
+            document.getElementById('state').textContent = 'Confirmed';
+          });
+          document.body.append(confirm);
+        }
       }, Number(params.get('mount') ?? '300'));
     });
   </script></body></html>`,
@@ -97,9 +179,36 @@ export interface TimingServer {
 
 export async function serveTiming(): Promise<TimingServer> {
   const hits = new Map<string, number>();
+  /** State of the `channel` page, reset each time it is served. */
+  let listeners: ServerResponse[] = [];
+  let rejectedAt = Infinity;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     hits.set(url.pathname, (hits.get(url.pathname) ?? 0) + 1);
+
+    if (url.pathname === '/api/listen') {
+      listeners.push(response);
+      return;
+    }
+    if (url.pathname === '/api/send') {
+      const after = Number(url.searchParams.get('after') ?? '1500');
+      rejectedAt = Date.now() + after;
+      setTimeout(() => {
+        const waiting = listeners;
+        listeners = [];
+        for (const each of waiting) json(each, 200, { message: 'Message rejected' });
+      }, after);
+      json(response, 200, { ok: true });
+      return;
+    }
+    if (url.pathname === '/api/status') {
+      json(response, 200, { state: Date.now() >= rejectedAt ? 'rejected' : 'pending' });
+      return;
+    }
+    if (url.pathname === '/channel') {
+      listeners = [];
+      rejectedAt = Infinity;
+    }
 
     if (url.pathname === '/api/slow') {
       const delay = Number(url.searchParams.get('delay') ?? '0');

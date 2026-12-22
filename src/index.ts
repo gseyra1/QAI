@@ -26,6 +26,7 @@ export type {
   ResolvedTarget,
   ResolveOutcome,
   Role,
+  SettleOptions,
   UINode,
   UISnapshot,
 } from './driver/types.ts';

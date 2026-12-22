@@ -8,26 +8,43 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 Some replay verdicts differ from 0.6.0: the web replay now waits for what a
 gesture started before judging, so checks that passed before the application
 reacted now fail, and a target mounted shortly after a gesture is now found
-(see Fixed). Steps with `absent`, `noFailedRequests` or `noConsoleErrors` take
-longer when they pass.
+(see Fixed). A step with `absent`, `noFailedRequests` or `noConsoleErrors`
+looks at those checks a second time, never earlier than 0.6.0 looked, so it
+takes longer when it passes.
 
 ### Changed
 
 - **The web driver's `settle()` waits for the requests the page started**,
-  then for 150 ms of quiet (500 ms after a page load, as `networkidle`
-  demanded), instead of Playwright's `networkidle`. EventSource
-  streams are never awaited, and a request is awaited at most the bound (5 s
-  at least) from its own start, so a long-poll opened at page load costs one
-  bound at most instead of one per step. A page that polls less often than
-  the quiet window settles between two polls; one that polls faster costs the
-  bound, as before. Every settle now lasts at least the quiet window, during
-  replay and during `qai resolve`. The `Driver` contract is unchanged; its
-  documentation now says what the engine expects of `settle(timeoutMs)`.
-- **A negative check must hold twice.** A step with `absent`,
-  `noFailedRequests` or `noConsoleErrors` closes only when every check still
-  holds after 500 ms, a second settle and a second look, within the
-  `--assert-timeout` window. A step without such a check closes on its first
-  passing look, as before.
+  then for 150 ms with nothing in flight, started or finished (500 ms after a
+  page load, the quiet period of `networkidle`), instead of Playwright's
+  `networkidle` alone. EventSource streams are never awaited, and a request
+  is awaited at most the bound (5 s at least) from its own start, so a
+  long-poll opened at page load no longer holds every step without a negative
+  check for the whole bound. What counts for polling is the gap between the
+  end of one request and the start of the next: a page that leaves 150 ms
+  between them settles between two polls; one that does not costs the bound
+  on every settle. That was already the case in 0.6.0 when polling ran from
+  page load; polling that starts later (after a login, on opening a live
+  view), which 0.6.0 ignored once the page had been idle, now costs it too.
+  Every settle now lasts at least the quiet window, during replay and during
+  `qai resolve`.
+- **`Driver.settle` takes an optional second argument**,
+  `{ confirming: true }`, passed before the look that confirms a negative
+  check. The web driver then also waits for `networkidle`, within the bound.
+  A driver whose `settle` takes the bound only still compiles and works.
+- **A negative check must hold twice.** In a step with `absent`,
+  `noFailedRequests` or `noConsoleErrors`, captures and positive checks are
+  judged on the first look where everything holds, as before; the negative
+  checks must then hold again after 500 ms, a second settle and a second
+  look. The second look waits at least for what 0.6.0's settle waited for
+  after the gesture, `networkidle` included, and at least what is left of the
+  assertion window. On a page that never reaches network idle (a long-poll,
+  dense polling, a request left hanging), a passing step with a negative check
+  therefore costs about one more settle bound than in 0.6.0. A step without a
+  negative check closes on its first passing look.
+- **A watchdog set to `fail` gets the same second settle on every step**, so
+  a failure the gesture caused late is charged to its own step. `warn` and
+  `off` change nothing.
 - **A missing or hidden target is looked for again for up to 2 s** (every
   100 ms, after the settle) before the nearest labels are suggested, the
   healer is called or the step fails. Never for an ambiguous target. Only a
@@ -43,8 +60,10 @@ longer when they pass.
   showed one.
 - **False green: a request failing after the old settle point escaped
   `noFailedRequests`.** It landed in the next step's observations, or in none.
-  The observations are now read after the step's last settle, and a request
-  the gesture started that finished within the bound belongs to its step.
+  The observations are now read after the step's last settle: a request in
+  flight during that settle that finished within its bound belongs to the
+  step. A request a timer fires after that settle returned still belongs to
+  the next step.
 - **False green: `noFailedRequests` or `noConsoleErrors` in a
   verification-only step read an empty buffer**, the previous step having
   taken its gesture's observations. Such a step now reads everything since

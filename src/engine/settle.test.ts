@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { chromium } from 'playwright';
-import type { ResolvedTarget } from '../driver/types.ts';
+import type { ResolvedTarget, SettleOptions } from '../driver/types.ts';
 import { serveTiming, type TimingServer } from '../driver/web/timing-pages.ts';
 import { PlaywrightWebDriver } from '../driver/web/PlaywrightWebDriver.ts';
 import type { Resolution } from '../resolution/types.ts';
 import type { Scenario } from '../scenario/types.ts';
-import type { HealRequest, HealResult, Healer, ScenarioReport } from './run.ts';
+import type { HealRequest, HealResult, Healer, RunInput, ScenarioReport } from './run.ts';
 import { runScenario } from './run.ts';
 
 /**
@@ -24,6 +24,16 @@ class SpyHealer implements Healer {
 }
 
 const button = (name: string): ResolvedTarget => ({ primary: { role: 'button', name } });
+
+/** Records each settle: whether it was a confirming one. */
+class CountingDriver extends PlaywrightWebDriver {
+  readonly settles: boolean[] = [];
+
+  override async settle(timeoutMs?: number, options?: SettleOptions): Promise<void> {
+    this.settles.push(options?.confirming === true);
+    await super.settle(timeoutMs, options);
+  }
+}
 
 /**
  * Every journey starts with a verification-only step: the page has then been
@@ -66,9 +76,9 @@ describe('replay waits for what the gesture started', () => {
     page: string,
     s: Scenario,
     r: Resolution,
-    options: { healer?: Healer } = {},
+    options: Partial<Pick<RunInput, 'healer' | 'resolveTimeoutMs' | 'watchdogs'>> = {},
+    driver: PlaywrightWebDriver = new PlaywrightWebDriver(() => chromium.launch()),
   ): Promise<ScenarioReport> {
-    const driver = new PlaywrightWebDriver(() => chromium.launch());
     try {
       await driver.launch({ entry: `${server.origin}/${page}`, viewport: { width: 1024, height: 600 } });
       return await runScenario({ scenario: s, resolution: r, driver, ...options });
@@ -77,7 +87,10 @@ describe('replay waits for what the gesture started', () => {
     }
   }
 
-  for (const delay of [40, 300]) {
+  // 300 ms: 0.6.0 passed this step (its settle returned at once on a page
+  // already idle). 100 ms: just past where 0.6.0's two frames stopped
+  // covering the answer. 40 ms: 0.6.0 already caught it, kept as a floor.
+  for (const delay of [40, 100, 300]) {
     it(`fails "absent" when the gesture's fetch answers after ${delay} ms and renders an alert`, async () => {
       const report = await replay(
         `pay?delay=${delay}`,
@@ -152,38 +165,42 @@ describe('replay waits for what the gesture started', () => {
     assert.match(step(report, 's2')?.failures[0]?.reason ?? '', /api\/slow.*500/);
   });
 
-  it('acts on an element mounted 300 ms after the previous gesture, without a heal', async () => {
-    const healer = new SpyHealer();
-    const report = await replay(
-      'late?mount=300',
-      scenario([
-        { id: 's1', do: 'open' },
-        { id: 's2', do: 'confirm', expect: 'it is confirmed' },
-      ]),
-      resolution({
-        s1: { actions: [{ kind: 'click', target: button('Open') }] },
-        s2: {
-          actions: [{ kind: 'click', target: button('Confirm') }],
-          assertions: {
-            'it is confirmed': { check: 'textEquals', target: { role: 'text', name: 'Confirmed' }, value: 'Confirmed' },
+  // 300 ms: within the settle that follows the first miss. 1200 ms: beyond
+  // it, so only the bounded lookup that follows can find the element.
+  for (const mount of [300, 1200]) {
+    it(`acts on an element mounted ${mount} ms after the previous gesture, without a heal`, async () => {
+      const healer = new SpyHealer();
+      const report = await replay(
+        `late?mount=${mount}`,
+        scenario([
+          { id: 's1', do: 'open' },
+          { id: 's2', do: 'confirm', expect: 'it is confirmed' },
+        ]),
+        resolution({
+          s1: { actions: [{ kind: 'click', target: button('Open') }] },
+          s2: {
+            actions: [{ kind: 'click', target: button('Confirm') }],
+            assertions: {
+              'it is confirmed': { check: 'textEquals', target: { role: 'text', name: 'Confirmed' }, value: 'Confirmed' },
+            },
           },
-        },
-      }),
-      { healer },
-    );
+        }),
+        { healer },
+      );
 
-    assert.deepEqual(
-      report.steps.map((step) => [step.stepId, step.status, step.error]),
-      [
-        ['s0', 'passed', undefined],
-        ['s1', 'passed', undefined],
-        ['s2', 'passed', undefined],
-      ],
-    );
-    assert.equal(healer.calls.length, 0);
-  });
+      assert.deepEqual(
+        report.steps.map((step) => [step.stepId, step.status, step.error]),
+        [
+          ['s0', 'passed', undefined],
+          ['s1', 'passed', undefined],
+          ['s2', 'passed', undefined],
+        ],
+      );
+      assert.equal(healer.calls.length, 0);
+    });
+  }
 
-  it('still fails a target that never appears, without polling an ambiguous one', async () => {
+  it('still fails a target that never appears, within a bound', async () => {
     const started = Date.now();
     const report = await replay(
       'late?mount=60000',
@@ -195,6 +212,25 @@ describe('replay waits for what the gesture started', () => {
     assert.match(step(report, 's1')?.error ?? '', /target not found/);
     // Bounded: the settle bound plus the polling bound, with a wide margin.
     assert.ok(Date.now() - started < 20_000);
+  });
+
+  it('does not poll an ambiguous target', async () => {
+    const report = await replay(
+      'late?mount=0&count=2',
+      scenario([
+        { id: 's1', do: 'open' },
+        { id: 's2', do: 'confirm' },
+      ]),
+      resolution({
+        s1: { actions: [{ kind: 'click', target: button('Open') }] },
+        s2: { actions: [{ kind: 'click', target: button('Confirm') }] },
+      }),
+      { resolveTimeoutMs: 20_000 },
+    );
+
+    assert.match(step(report, 's2')?.error ?? '', /ambiguous target/);
+    // Polling would have lasted 20 s.
+    assert.ok((step(report, 's2')?.durationMs ?? Infinity) < 12_000, `took ${step(report, 's2')?.durationMs} ms`);
   });
 
   it('keeps "absent" green on a page that polls and holds a stream, within a bounded time', async () => {
@@ -211,11 +247,88 @@ describe('replay waits for what the gesture started', () => {
     );
 
     assert.equal(report.status, 'passed');
-    // Two settles at most (the step's, then the stability one), each bounded.
-    assert.ok(Date.now() - started < 30_000);
+    // Three settles at most (s0's, s1's, then the confirming one), each bounded.
+    assert.ok(Date.now() - started < 40_000);
+  });
+
+  // The outcome comes through a channel the click did not open, on a page
+  // that never reaches network idle: 0.6.0 looked once, 5 s after the
+  // gesture, and saw it. The confirming settle must look no earlier.
+  for (const page of ['channel?mode=longpoll&after=1500', 'channel?mode=poll&every=300&after=1500']) {
+    it(`fails "absent" when the rejection arrives late through a channel (${page})`, async () => {
+      const report = await replay(
+        page,
+        scenario([{ id: 's1', do: 'send', expect: 'no error is shown' }]),
+        resolution({
+          s1: {
+            actions: [{ kind: 'click', target: button('Send') }],
+            assertions: { 'no error is shown': { check: 'absent', target: { role: 'alert' } } },
+          },
+        }),
+      );
+
+      assert.equal(step(report, 's1')?.status, 'failed');
+      assert.match(step(report, 's1')?.failures[0]?.reason ?? '', /still present/);
+    });
+  }
+
+  it('passes a short-lived confirmation checked with negatives in the same step', async () => {
+    const report = await replay(
+      'toast?delay=50&show=800',
+      scenario([
+        {
+          id: 's1',
+          do: 'save',
+          expect: ['it is saved', 'no error is shown', 'no request failed'],
+          capture: { notice: 'the confirmation' },
+        },
+      ]),
+      resolution({
+        s1: {
+          actions: [{ kind: 'click', target: button('Save') }],
+          captures: { notice: { from: { role: 'text', name: 'Saved' }, extract: 'text' } },
+          assertions: {
+            'it is saved': { check: 'visible', target: { role: 'text', name: 'Saved' } },
+            'no error is shown': { check: 'absent', target: { role: 'alert' } },
+            'no request failed': { check: 'noFailedRequests' },
+          },
+        },
+      }),
+    );
+
+    assert.deepEqual(
+      report.steps.map((each) => [each.stepId, each.status, each.failures, each.error]),
+      [
+        ['s0', 'passed', [], undefined],
+        ['s1', 'passed', [], undefined],
+      ],
+    );
+    assert.equal(report.captures['notice'], 'Saved');
+  });
+
+  it('charges a failure a timer fires after the gesture to its own step, under a fail watchdog', async () => {
+    const report = await replay(
+      'send?wait=300',
+      scenario([
+        { id: 's1', do: 'send' },
+        { id: 's2', expect: 'the page is ready' },
+      ]),
+      resolution({
+        s1: { actions: [{ kind: 'click', target: button('Send') }] },
+        s2: {
+          actions: [],
+          assertions: { 'the page is ready': { check: 'visible', target: { role: 'text', name: 'Ready' } } },
+        },
+      }),
+      { watchdogs: { requestFailures: 'fail' } },
+    );
+
+    assert.equal(step(report, 's1')?.status, 'failed');
+    assert.match(step(report, 's1')?.error ?? '', /api\/slow.*500/);
   });
 
   it('does not slow a step without negative checks beyond the quiet window', async () => {
+    const driver = new CountingDriver(() => chromium.launch());
     const report = await replay(
       'busy',
       scenario([{ id: 's1', do: 'go', expect: 'it is done' }]),
@@ -225,11 +338,14 @@ describe('replay waits for what the gesture started', () => {
           assertions: { 'it is done': { check: 'textEquals', target: { role: 'text', name: 'Done' }, value: 'Done' } },
         },
       }),
+      {},
+      driver,
     );
 
     assert.equal(report.status, 'passed');
-    // Quiet window plus two frames, resolve and observe: far under the second
-    // the stability interval would add. Loose on purpose.
+    // One settle per step (s0's and s1's), no confirming one.
+    assert.deepEqual(driver.settles, [false, false]);
+    // Quiet window plus two frames, resolve and observe. Loose on purpose.
     assert.ok((step(report, 's1')?.durationMs ?? Infinity) < 1500, `step took ${step(report, 's1')?.durationMs} ms`);
   });
 });

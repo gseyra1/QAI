@@ -230,6 +230,19 @@ export interface ObserveOptions {
   interactiveOnly?: boolean;
 }
 
+/** Options of `Driver.settle`. Every field is optional; a driver may ignore them. */
+export interface SettleOptions {
+  /**
+   * This settle precedes the look that confirms a negative verdict (nothing
+   * shown, nothing failed, nothing logged). A driver that has a slower, more
+   * conservative idle signal should also wait for it here, within the bound:
+   * a negative that holds too early proves nothing. The web driver also
+   * waits for the browser's own network idle (`networkidle`), which is what
+   * every settle waited for in 0.6.0.
+   */
+  confirming?: boolean;
+}
+
 export interface Cookie {
   name: string;
   value: string;
@@ -315,10 +328,12 @@ export interface Driver {
    * (plus the cost of one last look) and must not throw when the bound is
    * reached: the engine goes on and lets its checks decide. The engine calls
    * it after each step's gestures, before a retry on a missing target, and
-   * again with a shorter bound to confirm a negative check — so a short
-   * `timeoutMs` is a real bound, never "no limit".
+   * again, with `{ confirming: true }`, before the look that confirms a
+   * negative check — so a short `timeoutMs` is a real bound, never "no
+   * limit". `options` is optional: a driver written for an older version,
+   * whose `settle` takes the bound only, keeps working.
    */
-  settle(timeoutMs?: number): Promise<void>;
+  settle(timeoutMs?: number, options?: SettleOptions): Promise<void>;
 
   /**
    * Rend et efface les politiques de dialogue armées mais jamais consommées.

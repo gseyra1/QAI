@@ -85,8 +85,50 @@ describe('PlaywrightWebDriver.settle', () => {
 
   it('does not wait for an EventSource stream', async () => {
     const web = await open('busy?sse=1');
-    await web.settle();
+    // The first settle, while the stream is younger than any bound: only
+    // its exclusion keeps settle from waiting it out.
     const elapsed = await timed(() => web.settle());
+
+    assert.ok(elapsed < 3000, `took ${elapsed} ms of a 5000 ms bound`);
+  });
+
+  it('ends the wait for a request when its connection drops', async () => {
+    const web = await open('send?delay=300&abort=1');
+    await web.settle();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'button', name: 'Send' } } });
+    const elapsed = await timed(() => web.settle());
+
+    assert.ok(elapsed < 3000, `a failed request still held settle for ${elapsed} ms`);
+  });
+
+  it('gives a freshly loaded page the longer quiet window', async () => {
+    // A timer of 300 ms after load, then a fetch: longer than the ordinary
+    // quiet window, within the one after a new document.
+    const web = await open('boot?wait=300');
+    await web.settle();
+
+    assert.ok(hasAlert((await web.observe()).root), 'the start-up request must be awaited');
+  });
+
+  it('waits for network idle when confirming, on a page that never reaches it', async () => {
+    const web = await open('busy?hang=1');
+    await web.settle();
+    // The long-poll is now older than the bound: an ordinary settle no
+    // longer waits for it, a confirming one waits for network idle.
+    const ordinary = await timed(() => web.settle(1500));
+    const confirming = await timed(() => web.settle(1500, { confirming: true }));
+
+    assert.ok(ordinary < 1300, `ordinary settle took ${ordinary} ms`);
+    assert.ok(confirming >= 1400, `confirming settle returned after ${confirming} ms, before its bound`);
+    assert.ok(confirming < 6000, `confirming settle took ${confirming} ms`);
+  });
+
+  it('confirms at once on a page that reached network idle', async () => {
+    const web = await open('pay?delay=0');
+    await web.settle();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const elapsed = await timed(() => web.settle(5000, { confirming: true }));
 
     assert.ok(elapsed < 3000, `took ${elapsed} ms of a 5000 ms bound`);
   });

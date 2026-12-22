@@ -24,15 +24,20 @@ it is the anti-flakiness filter placed **before** the repair stage. Without it,
 every not-yet-rendered element would trigger a model call and pollute the
 repair history with timing noise.
 
-### What `settle(timeoutMs)` must guarantee
+### What `settle(timeoutMs, options)` must guarantee
 
 Once it returns, what the last gesture started has had its effect. It returns
 within `timeoutMs` (5000 by default) plus one last look, and **never throws on
 the bound**: the engine goes on and lets its checks decide. The engine calls it
-after each step's gestures, before retrying a missing target, and with the
-time left in the assertion window to confirm a negative check — so a short
-bound is a real bound, never "no limit". The signature is unchanged since
-0.1: a driver written against an earlier version still compiles.
+after each step's gestures, before retrying a missing target, and once more,
+with `{ confirming: true }`, before the look that confirms a negative check —
+so a short bound is a real bound, never "no limit". `options` is optional: a
+driver whose `settle` takes the bound only, as up to 0.6.0, still compiles and
+works; it simply has nothing more conservative to wait for.
+
+`confirming` asks the driver to also wait for its slowest, most conservative
+idle signal, within the bound: a negative verdict ("no error is shown") that
+holds too early proves nothing.
 
 **On the web**, settled means no request started by the page is in flight
 (`request` → `requestfinished` / `requestfailed`), then a quiet window of
@@ -42,24 +47,36 @@ way. After a new document (a page load, not a same-document route change) the
 window is 500 ms, the quiet period `networkidle` demanded: a freshly loaded
 application starts its requests from scripts, with gaps a shorter window could
 fall into. A document still loading is awaited (`load`), then two animation
-frames.
+frames. With `confirming`, Playwright's `networkidle` is awaited too, within
+the bound: it returns at once on a page that reached it since its document
+loaded, and costs the bound on one that never does. Such a page may deliver
+the outcome of a gesture through a channel the gesture did not open — an
+answer pushed through a long-poll, a status poll that turns to "failed" — and
+the look that confirms a negative must come no earlier than the only look
+0.6.0 took, which waited for the same signal.
 
-- **Not `networkidle`.** Up to 0.6.0, `settle` waited for Playwright's
-  `networkidle`, which resolves at once when the page already reached it since
-  its last navigation: after a click that starts a fetch, it returned before the
-  answer, and an error the answer rendered after the assertions ran left
-  `absent` green.
+- **Not `networkidle` alone.** Up to 0.6.0, `settle` waited for Playwright's
+  `networkidle` only, which resolves at once when the page already reached it
+  since its last navigation: after a click that starts a fetch, it returned
+  before the answer, and an error the answer rendered after the assertions ran
+  left `absent` green.
 - **Streams are never awaited.** An `eventsource` request never finishes;
   WebSockets are not requests. Known noise (`data:`, `blob:`, `favicon.ico`)
   is ignored as in the observations.
 - **A request is awaited at most the bound (5 s at least) from its own
   start.** A long-poll opened at page load, or any request older than the
-  bound, is not something the last gesture started: it costs at most one
-  bound, once, instead of the full bound on every step.
-- **Polling.** A page that polls less often than the quiet window settles
-  between two polls. One that polls faster never gives 150 ms of quiet and
-  costs the bound, as `networkidle` did. No rule tells such a poll from the
-  request a gesture fired to the same address, so none is guessed.
+  bound, is not something the last gesture started: an ordinary settle stops
+  waiting for it. A confirming settle still waits for `networkidle`, which
+  such a request prevents, so a step with a negative check on that page costs
+  the bound as in 0.6.0.
+- **Polling.** What counts is the gap between the end of one request and the
+  start of the next, not the polling interval: a page whose polls leave
+  150 ms with nothing in flight (500 ms after a page load) settles between two
+  polls; one whose polls do not costs the bound on every settle. That was the
+  case in 0.6.0 for polling that ran from page load; polling started later (on
+  opening a live view, after a login), which `networkidle` ignored once
+  reached, now costs it too. No rule tells such a poll from the request a
+  gesture fired to the same address, so none is guessed.
 
 **On iOS**, see [below](#actions): two identical consecutive trees.
 

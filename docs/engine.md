@@ -22,7 +22,7 @@ same settle, assertion window and captures.
 
 After the last gesture the engine calls the driver's `settle()`: on the web,
 until the requests the page started have finished and it stayed quiet for a
-moment ([driver.md](driver.md#what-settletimeoutms-must-guarantee)). Only then
+moment ([driver.md](driver.md#what-settletimeoutms-options-must-guarantee)). Only then
 is the screen observed.
 
 The window relaxes nothing: the assertion is never rewritten or widened — it is
@@ -35,22 +35,41 @@ lands later. Without it, such applications could not assert any screen.
 `absent`, `noFailedRequests` and `noConsoleErrors` are true on a screen where
 the application has not reacted yet: "no error is shown" holds just as well
 before the error arrives. So a step with one of them does not close on its
-first passing observation. The engine waits 500 ms, settles again, observes
-again, and closes only if every check of the step still holds — all within the
-`assertTimeout` window (with no window left, the second look still happens,
-without the wait). If that second look fails, the step goes back to
-re-evaluating like any false assertion, and the next passing observation is
-confirmed in turn. 500 ms is the quiet period `networkidle` demanded in 0.6.0
-the first time it was reached.
+first passing observation.
+
+On the first look where every check holds, the captures are read and the
+positive checks are judged, as they always were: a short-lived confirmation
+("Saved", "Copied") was shown, and its value is captured. Then the engine
+waits 500 ms, settles again with `{ confirming: true }`, observes again, and
+closes only if the **negative** checks still hold. If one fails there, the step
+goes back to re-evaluating the negative checks like any false assertion, and
+the next passing observation is confirmed in turn; that failure is the one
+reported.
+
+The confirming settle is bounded by what is left of the `assertTimeout`
+window, and never by less than what is left of 0.6.0's own settle bound (5 s
+from the step's settle): its look never comes earlier than the only look
+0.6.0 took. With no window left, the second look still happens, without the
+500 ms. On a page that never reaches network idle (a long-poll, dense
+polling, a request left hanging), that settle runs to its bound: a passing
+step with a negative check then costs about one more settle bound than in
+0.6.0.
+
+A [suite watchdog](#two-levels-both-optional) set to `fail` counts as a negative check on every
+step: it gets the same confirming settle, so a failure the gesture caused late
+is charged to its own step.
 
 Positive checks (`visible`, `textEquals`, a URL…) cannot pass on a screen the
 gesture did not change unless they were already true before it, which
-resolving already questions ([resolving.md](resolving.md)). A step without a
-negative check closes on its first passing observation, as before: it pays the
-settle and nothing more.
+resolving questions ([resolving.md](resolving.md)) — and may keep as a
+deliberate invariant ("stays on the login page"). Replay does not know which
+checks those are, and judges them as positives. A step without a negative check
+closes on its first passing observation, as before: it pays the settle and
+nothing more.
 
 A failed request or console error never goes away within a step, so a step
-whose observation check already fails ends without the 500 ms.
+whose observation check or `fail` watchdog already caught one ends without the
+500 ms.
 
 ## Assertions live here, not in drivers
 
@@ -165,7 +184,11 @@ having set it.
 
 **These checks stay out of the re-evaluation window.** A console error does not
 become false by waiting, and leaving them in would make every noisy step wait
-out the whole assertion timeout.
+out the whole assertion timeout: a step whose observation check or `fail`
+watchdog already caught something ends at once. A clean one is a negative
+check, confirmed like `absent` (see
+[Negative checks must hold twice](#negative-checks-must-hold-twice)) before
+the observations are read.
 
 ## The safety boundary, made structural
 

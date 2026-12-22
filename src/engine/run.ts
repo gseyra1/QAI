@@ -171,8 +171,8 @@ export interface RunInput {
   /**
    * How long a cached target that is missing or hidden is looked for again,
    * after the settle that follows the first miss, before suggesting, healing
-   * or failing (2000 ms by default; see `RESOLVE_TIMEOUT_MS`). Only the
-   * failure path pays it. Never applied to an ambiguous target.
+   * or failing (2000 ms by default). Only the failure path pays it. Never
+   * applied to an ambiguous target.
    */
   resolveTimeoutMs?: number;
   /**
@@ -224,30 +224,45 @@ export function supports(driver: Driver, action: Action): boolean {
  * with room to spare, while a target that is really gone (a regression, a
  * stale cache) delays its failure or its heal by two seconds only.
  */
-export const RESOLVE_TIMEOUT_MS = 2000;
+const RESOLVE_TIMEOUT_MS = 2000;
 
 /** Interval between two lookups of a missing target. */
 const RESOLVE_POLL_MS = 100;
 
 /**
  * How long a negative verdict that holds must keep holding before the step
- * closes: the engine waits this long, settles again, and observes again.
+ * closes: the engine waits this long, settles again (a confirming settle,
+ * see `SettleOptions.confirming`), and looks at the negative checks again.
  *
  * A negative check (`absent`, `noFailedRequests`, `noConsoleErrors`) is true
  * on a screen where the application has not reacted yet: one passing
  * observation proves nothing. 500 ms is the quiet period `networkidle`
- * required in 0.6.0, the first time it was reached: the confirmed
- * observation comes after at least as much calm as 0.6.0 ever waited for.
+ * requires. The interval itself proves no calm; the confirming settle that
+ * follows does, and it waits at least for what 0.6.0's only settle waited
+ * for (see `SETTLE_BOUND_MS`).
  */
-export const STABILITY_MS = 500;
+const STABILITY_MS = 500;
+
+/**
+ * The bound of a settle called without one: the web driver's default, and
+ * what 0.6.0 waited at most after every gesture, whatever the assertion
+ * window. The confirming settle of a negative check is given at least what
+ * is left of it since the step's own settle began, so its look never comes
+ * earlier than 0.6.0's did.
+ */
+const SETTLE_BOUND_MS = 5000;
 
 /**
  * Checks whose truth can come from the application not having reacted yet:
- * nothing shown, nothing failed, nothing logged. A positive check (an element,
- * a text, a URL) cannot pass on a screen the gesture did not change unless it
- * was already true before — which generation already questions.
+ * nothing shown, nothing failed, nothing logged.
+ *
+ * A positive check (an element, a text, a URL) cannot pass on a screen the
+ * gesture did not change unless it was already true before. Generation
+ * questions such a check and may keep it as a deliberate invariant ("stays on
+ * the login page"): replay does not know which checks those are, and judges
+ * them as positives, on their first passing look.
  */
-export function isNegativeCheck(check: Check): boolean {
+function isNegativeCheck(check: Check): boolean {
   return check.check === 'absent' || isObservationCheck(check);
 }
 
@@ -738,6 +753,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       continue;
     }
 
+    const settleStarted = Date.now();
     await driver.settle();
 
     /**
@@ -750,12 +766,15 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     const evaluate = (
       root: UINode,
       location: string,
+      negativesOnly = false,
     ): { captureErrors: string[]; failures: AssertionFailure[] } => {
       // Une capture qui échoue n'interrompt pas l'étape : c'est le plus souvent
       // le symptôme d'une assertion fausse, et masquer celle-ci priverait le
       // rapport de son information la plus utile.
       const captureErrors: string[] = [];
-      for (const [name, spec] of Object.entries(cached.captures ?? {})) {
+      // Once captures and positive checks held together, they are settled
+      // (see the window below): only the negative checks are looked at again.
+      for (const [name, spec] of negativesOnly ? [] : Object.entries(cached.captures ?? {})) {
         try {
           const node = matchOne(root, interpolateLocator(spec.from, bag));
           if (node === null) {
@@ -791,6 +810,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
           failures.push({ assertion, reason: 'no machine form in cache' });
           continue;
         }
+        if (negativesOnly && !isNegativeCheck(check)) continue;
         // Les vérifications d'observation sortent de la fenêtre de
         // réévaluation : une erreur console ne devient pas fausse en
         // attendant, et les y laisser ferait patienter chaque étape bruyante
@@ -828,16 +848,27 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
      *
      * A step with a negative check does not close on its first passing
      * observation: a negative is also true before the application reacts.
-     * It closes once everything held again after `STABILITY_MS`, a new
-     * settle and a new observation — all within the window. When that
-     * confirmation fails, the step goes back to re-evaluating, and the next
-     * passing observation is confirmed in turn.
+     * The captures and positive checks are judged there, as they always
+     * were — a short-lived confirmation ("Saved") was shown, and its value
+     * is captured. The negative checks must then hold again after
+     * `STABILITY_MS`, a confirming settle and a new observation. When that
+     * confirmation fails, the step goes back to re-evaluating the negative
+     * checks, and the next passing observation is confirmed in turn.
+     *
+     * A watchdog at `fail` is a negative check on every step: it gets the
+     * same confirming settle, so what the gesture caused late is charged to
+     * its own step.
      */
     const assertTimeoutMs = input.assertTimeoutMs ?? 5000;
-    const negative = expectationsOf(step).some((assertion) => {
-      const check = cached.assertions?.[assertion];
-      return check !== undefined && isNegativeCheck(check);
-    });
+    const watched =
+      driver.drainObservations !== undefined &&
+      (input.watchdogs?.requestFailures === 'fail' || input.watchdogs?.consoleErrors === 'fail');
+    const negative =
+      watched ||
+      expectationsOf(step).some((assertion) => {
+        const check = cached.assertions?.[assertion];
+        return check !== undefined && isNegativeCheck(check);
+      });
     /**
      * What the step observed, drained into one list: the buffer may be read
      * before the window closes (below), and nothing read early may be lost.
@@ -894,9 +925,12 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     const deadline = Date.now() + assertTimeoutMs;
     const left = (): number => Math.max(0, deadline - Date.now());
     let confirmed = !negative;
+    /** Captures and positive checks held together on one look. */
+    let positivesHeld = false;
 
     for (;;) {
       const holds = captureErrors.length === 0 && failures.length === 0;
+      if (holds) positivesHeld = true;
       if (holds && confirmed) break;
       if (holds) {
         // A failed request or a console error stays failed: entries only
@@ -904,11 +938,14 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
         // so it ends now instead of spending the stability interval.
         drain();
         if (observationFailures(snapshot.root, snapshot.location).length > 0) break;
+        if (runWatchdogs(input.watchdogs, observed, secrets, platform).failures.length > 0) break;
         await sleep(Math.min(STABILITY_MS, left()));
-        // At least 1 ms: some wait APIs read 0 as "no limit".
-        await driver.settle(Math.max(1, left()));
+        // At least 1 ms: some wait APIs read 0 as "no limit". At least what
+        // is left of the bound 0.6.0's settle had, whatever the window.
+        const bound = Math.max(1, left(), settleStarted + SETTLE_BOUND_MS - Date.now());
+        await driver.settle(bound, { confirming: true });
         snapshot = await driver.observe();
-        ({ captureErrors, failures } = evaluate(snapshot.root, snapshot.location));
+        ({ captureErrors, failures } = evaluate(snapshot.root, snapshot.location, true));
         confirmed = captureErrors.length === 0 && failures.length === 0;
         continue;
       }
@@ -917,16 +954,17 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       // Ré-observer rend aussi l'URL courante : une redirection qui arrive
       // après le repos réseau est ainsi vue par les vérifications d'URL.
       snapshot = await driver.observe();
-      ({ captureErrors, failures } = evaluate(snapshot.root, snapshot.location));
+      ({ captureErrors, failures } = evaluate(snapshot.root, snapshot.location, positivesHeld));
     }
 
     /**
-     * Les observations sont relevées la fenêtre close, et jugées une fois.
-     *
-     * Une erreur console ne devient pas fausse en attendant : elles restent
-     * hors de la réévaluation. A step with an observation check is negative:
-     * its last settle came right before this drain, so every request its
-     * gesture started and that finished within the bound is in it.
+     * Observation checks are judged on what was drained once the window
+     * closed. The window only reads them early, to end a step that already
+     * failed: a console error does not turn false by waiting. A step with an
+     * observation check is negative, so its confirming settle came right
+     * before this drain: every request that was in flight during that settle
+     * and finished within its bound is in it. A request a timer fires after
+     * that settle returned belongs to the next step.
      */
     drain();
     failures.push(...observationFailures(snapshot.root, snapshot.location));
