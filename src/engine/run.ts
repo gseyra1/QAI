@@ -15,6 +15,8 @@ import { isObservationCheck, targetOf, valueOf, withTarget, withValue } from '..
 import { checkBaseFor } from '../resolution/url.ts';
 import type { Scenario } from '../scenario/types.ts';
 import { appliesTo, authoredTexts, expectationsOf, intentFor } from '../scenario/types.ts';
+import { ACTION_KINDS, ownEntry, scenarioEnvIssues } from '../resolution/validate.ts';
+import { assertValidResolution, ResolutionError } from '../resolution/load.ts';
 import {
   evaluateCheck,
   captureSource,
@@ -31,7 +33,7 @@ import {
 } from './assert.ts';
 import { actionsIssue, formatIssue, platformIssue } from './consistency.ts';
 import { resolveUpload } from './files.ts';
-import { matchOne } from './match.ts';
+import { matchOne, refuseRootMatch } from './match.ts';
 import { suggestNearest } from './nearest.ts';
 
 export interface AssertionFailure {
@@ -216,16 +218,29 @@ export interface RunInput {
   strict?: boolean;
 }
 
-/** Partagé avec la génération, qui refuse au modèle ce que le rejeu refuserait. */
+/**
+ * Partagé avec la génération, qui refuse au modèle ce que le rejeu refuserait.
+ *
+ * An allowlist: a gesture kind this engine does not know is unsupported, never
+ * handed to a driver that might ignore it in silence.
+ */
 export function supports(driver: Driver, action: Action): boolean {
-  if (action.kind === 'hover') return driver.capabilities.hover;
-  if (action.kind === 'swipe') return driver.capabilities.swipe;
-  if (action.kind === 'navigate') return driver.capabilities.navigateByUrl;
-  // Absent vaut non : un pilote antérieur à `expectDialog` ne déclare rien, et
-  // le laisser passer rendrait vert un « supprimer puis confirmer » où rien
-  // n'a été supprimé.
-  if (action.kind === 'expectDialog') return driver.capabilities.dialogs === true;
-  return true;
+  if (!ACTION_KINDS.has(action.kind)) return false;
+  switch (action.kind) {
+    case 'hover':
+      return driver.capabilities.hover;
+    case 'swipe':
+      return driver.capabilities.swipe;
+    case 'navigate':
+      return driver.capabilities.navigateByUrl;
+    // Absent vaut non : un pilote antérieur à `expectDialog` ne déclare rien, et
+    // le laisser passer rendrait vert un « supprimer puis confirmer » où rien
+    // n'a été supprimé.
+    case 'expectDialog':
+      return driver.capabilities.dialogs === true;
+    default:
+      return true;
+  }
 }
 
 /**
@@ -657,6 +672,23 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
   const refused = platformIssue(scenario, platform, resolution);
   if (refused !== null) throw new Error(formatIssue(refused));
 
+  /**
+   * Refused before any gesture, like the loader refuses the file: a harness
+   * may build the resolution in code, or skip `checkConsistency`. A malformed
+   * entry would replay a field the engine ignores, and a `{{env.NAME}}` the
+   * scenario does not name there would be read from the environment of the
+   * run, and typed into the application or compared.
+   */
+  assertValidResolution(resolution);
+  const unnamed = scenarioEnvIssues(scenario, platform, resolution);
+  if (unnamed.length > 0) {
+    throw new ResolutionError(
+      `${unnamed.length} {{env.NAME}} the scenario does not name where the resolution reads it — fix each one below:\n${unnamed.map((issue) => `  • ${issue}`).join('\n')}`,
+      '<inline>',
+      unnamed,
+    );
+  }
+
   const startedAt = new Date().toISOString();
   const started = Date.now();
 
@@ -737,7 +769,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       continue;
     }
 
-    const cached = resolution.steps[step.id];
+    const cached = ownEntry(resolution.steps, step.id);
     if (cached === undefined) {
       await fail('no cached resolution for this step');
       continue;
@@ -808,7 +840,9 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       // (see the window below): only the negative checks are looked at again.
       for (const [name, spec] of negativesOnly ? [] : Object.entries(cached.captures ?? {})) {
         try {
-          const node = matchOne(root, interpolateLocator(spec.from, bag));
+          const from = interpolateLocator(spec.from, bag);
+          const node = matchOne(root, from);
+          if (node !== null) refuseRootMatch(root, [node], from, true);
           if (node === null) {
             captureErrors.push(`capture "${name}": target not found or ambiguous`);
             continue;
@@ -838,7 +872,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       const failures: AssertionFailure[] = [];
       const warnings: string[] = [];
       for (const assertion of expectationsOf(step)) {
-        const check = cached.assertions?.[assertion];
+        const check = ownEntry(cached.assertions, assertion);
         if (check === undefined) {
           failures.push({ assertion, reason: 'no machine form in cache' });
           continue;
@@ -904,7 +938,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     const negative =
       watched ||
       expectationsOf(step).some((assertion) => {
-        const check = cached.assertions?.[assertion];
+        const check = ownEntry(cached.assertions, assertion);
         return check !== undefined && isNegativeCheck(check);
       });
     /**
@@ -933,7 +967,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     const observationFailures = (root: UINode, location: string): AssertionFailure[] => {
       const found: AssertionFailure[] = [];
       for (const assertion of expectationsOf(step)) {
-        const check = cached.assertions?.[assertion];
+        const check = ownEntry(cached.assertions, assertion);
         if (check === undefined || !isObservationCheck(check)) continue;
         // Sans observation, « aucune requête en échec » serait vrai faute
         // d'avoir regardé : un vert qui ne prouve rien. L'assertion échoue en

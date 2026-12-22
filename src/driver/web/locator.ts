@@ -1,5 +1,6 @@
 import type { Locator as PWLocator, Page } from 'playwright';
 import type { Locator, PlatformFallback, Role } from '../types.ts';
+import { LOCATOR_KEYS } from '../../resolution/validate.ts';
 
 type Scope = Pick<Page, 'getByRole' | 'getByText' | 'getByTestId' | 'locator'>;
 
@@ -51,6 +52,10 @@ function nameOptions(name: Locator['name']): { name: string; exact: boolean } | 
  * en pointant silencieusement le mauvais élément.
  */
 export function buildLocator(page: Page, loc: Locator, applyNth = true): PWLocator {
+  // An ignored key would widen what the gesture may land on: it raises, as the
+  // engine's matching does.
+  const extra = Object.keys(loc).find((key) => !LOCATOR_KEYS.includes(key));
+  if (extra !== undefined) throw new Error(`locator has an unknown key "${extra}" (a locator only takes ${LOCATOR_KEYS.join(', ')})`);
   const scope: Scope = loc.within ? buildLocator(page, loc.within) : page;
   const nameOpts = nameOptions(loc.name);
   const aria = loc.role !== undefined ? ARIA[loc.role] : undefined;

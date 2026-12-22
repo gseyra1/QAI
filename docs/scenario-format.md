@@ -106,6 +106,8 @@ verification-only step: its gesture silently dropped at the next `resolve`.
 
 Each step carries a stable identifier, assigned at creation. It **never**
 changes, even if the step text is reworded.
+Ids are unique within a scenario, and `__proto__` is refused: it keys the
+step's resolution, and a resolution cannot hold that key.
 
 This is subtle but critical: if steps were identified by position, inserting
 one mid-journey would invalidate the cache of every step after it, and a

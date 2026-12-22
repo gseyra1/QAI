@@ -851,7 +851,7 @@ describe('runScenario', () => {
       const driver = new FakeDriver(TREE);
       const report = await runScenario({
         driver,
-        scenario: scenario([{ id: 's1', do: 'se connecter' }]),
+        scenario: scenario([{ id: 's1', do: 'se connecter avec QAI_TEST_PASS' }]),
         resolution: resolution({
           s1: {
             actions: [
@@ -899,7 +899,7 @@ describe('runScenario', () => {
     const driver = new FakeDriver(TREE);
     const report = await runScenario({
       driver,
-      scenario: scenario([{ id: 's1', do: 'se connecter' }]),
+      scenario: scenario([{ id: 's1', do: 'se connecter avec QAI_TEST_ABSENT' }]),
       resolution: resolution({
         s1: { actions: [{ kind: 'fill', target: CLICK, value: '{{env.QAI_TEST_ABSENT}}' }] },
       }),
@@ -1171,7 +1171,7 @@ describe('runScenario', () => {
 
       const report = await runScenario({
         driver: new LeakyDriver(TREE),
-        scenario: scenario([{ id: 's1', do: 'se connecter' }]),
+        scenario: scenario([{ id: 's1', do: 'se connecter avec QAI_TEST_PASS' }]),
         resolution: resolution({
           s1: { actions: [{ kind: 'fill', target: CLICK, value: '{{env.QAI_TEST_PASS}}' }] },
         }),

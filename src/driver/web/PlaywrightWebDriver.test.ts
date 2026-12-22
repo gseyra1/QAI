@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 import { chromium, type Browser } from 'playwright';
-import type { UINode } from '../types.ts';
-import { PlaywrightWebDriver } from './PlaywrightWebDriver.ts';
+import type { Action, UINode } from '../types.ts';
+import { DriverError, PlaywrightWebDriver } from './PlaywrightWebDriver.ts';
 
 const FIXTURE = `<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><title>Boutique</title></head>
@@ -118,6 +119,33 @@ describe('PlaywrightWebDriver', () => {
   after(async () => {
     await driver.dispose();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('refuses a gesture kind it does not know instead of skipping it', async () => {
+    // Skipped, the gesture would let the step go on green.
+    await assert.rejects(
+      driver.act({ kind: 'longPress' } as unknown as Action),
+      (error: unknown) => error instanceof DriverError && error.code === 'unsupported' && /"longPress"/.test(error.message),
+    );
+  });
+
+  it('refuses to navigate to file: or data:, and leaves the page where it was', async () => {
+    const before = (await driver.observe()).location;
+    for (const to of ['file:///etc/hosts', 'data:text/html,<h1>Order confirmed</h1>', ' javascript:alert(1)']) {
+      await assert.rejects(
+        driver.act({ kind: 'navigate', to }),
+        (error: unknown) => error instanceof DriverError && error.code === 'unsupported' && /scheme/.test(error.message),
+        to,
+      );
+    }
+    assert.equal((await driver.observe()).location, before);
+  });
+
+  it('raises on an unknown locator key instead of ignoring it', async () => {
+    await assert.rejects(
+      driver.resolve({ primary: { role: 'button', name: 'Ajouter au panier', fallback: 'x' } as never }),
+      /unknown key "fallback"/,
+    );
   });
 
   it('normalise le DOM en rôles et noms accessibles', async () => {
@@ -553,6 +581,64 @@ describe('PlaywrightWebDriver', () => {
       assert.equal(cookie.value, 'x');
     } finally {
       await local.dispose();
+    }
+  });
+});
+
+describe('PlaywrightWebDriver under a file: base URL', () => {
+  it('replays a path that stays under the base, and refuses one that leaves it for another local file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'qai-file-base-'));
+    const site = join(dir, 'site');
+    const driver = new PlaywrightWebDriver(() => chromium.launch());
+    try {
+      await mkdir(site);
+      await writeFile(join(site, 'index.html'), '<!doctype html><title>Home</title><h1>Home</h1>');
+      await writeFile(join(site, 'next.html'), '<!doctype html><title>Next</title><h1>Next page</h1>');
+      await writeFile(join(dir, 'outside.txt'), 'LOCAL-CONTENT-OUTSIDE-THE-SITE');
+      await driver.launch({ entry: pathToFileURL(`${site}/`).href, viewport: { width: 800, height: 600 } });
+      await driver.act({ kind: 'navigate', to: 'next.html' });
+      assert.match((await driver.observe()).location, /\/site\/next\.html$/);
+      const outside = pathToFileURL(join(dir, 'outside.txt')).pathname;
+      for (const to of [outside, '../outside.txt', '%2e%2e/outside.txt']) {
+        await assert.rejects(
+          driver.act({ kind: 'navigate', to }),
+          (error: unknown) => error instanceof DriverError && error.code === 'unsupported' && /leaves the base URL/.test(error.message),
+          to,
+        );
+      }
+      assert.match((await driver.observe()).location, /\/site\/next\.html$/);
+    } finally {
+      await driver.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('under an entry page, replays the entry and its sibling pages by the path generation writes, and still refuses another local file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'qai-file-entry-'));
+    const site = join(dir, 'site');
+    const driver = new PlaywrightWebDriver(() => chromium.launch());
+    try {
+      await mkdir(site);
+      await writeFile(join(site, 'index.html'), '<!doctype html><title>Home</title><h1>Home</h1>');
+      await writeFile(join(site, 'next.html'), '<!doctype html><title>Next</title><h1>Next page</h1>');
+      await writeFile(join(dir, 'outside.txt'), 'LOCAL-CONTENT-OUTSIDE-THE-SITE');
+      const entry = pathToFileURL(join(site, 'index.html'));
+      entry.search = '?lang=fr';
+      await driver.launch({ entry: entry.href, viewport: { width: 800, height: 600 } });
+      // What `relativeToBase` writes for a page of the build: its absolute path.
+      await driver.act({ kind: 'navigate', to: pathToFileURL(join(site, 'next.html')).pathname });
+      assert.match((await driver.observe()).location, /\/site\/next\.html$/);
+      await driver.act({ kind: 'navigate', to: pathToFileURL(join(site, 'index.html')).pathname });
+      assert.match((await driver.observe()).location, /\/site\/index\.html$/);
+      for (const to of [pathToFileURL(join(dir, 'outside.txt')).pathname, `${pathToFileURL(site).pathname}/../outside.txt`]) {
+        await assert.rejects(
+          driver.act({ kind: 'navigate', to }),
+          (error: unknown) => error instanceof DriverError && error.code === 'unsupported' && /leaves the base URL/.test(error.message),
+          to,
+        );
+      }
+    } finally {
+      await driver.dispose();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

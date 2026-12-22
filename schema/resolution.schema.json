@@ -52,7 +52,8 @@
     "locator": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Semantic targeting: what the user sees, never a selector.",
+      "description": "Semantic targeting: what the user sees, never a selector. A role or a non-empty name must appear somewhere in the within chain: without either, a locator matches the whole screen, and QAI refuses the file when it loads it. In a check or a capture, QAI also refuses a locator that can match the root of the screen ({ \"role\": \"group\" } with no name, no within and no nth past 0), and in a visible, absent or countAtLeast check or a capture, a locator whose within chain holds only unnamed groups: target the element that shows what the step states, by its role and its visible name.",
+      "anyOf": [{ "required": ["role"] }, { "required": ["name"] }, { "required": ["within"] }],
       "properties": {
         "role": { "$ref": "#/$defs/role" },
         "name": {
@@ -100,7 +101,13 @@
           "type": "object",
           "required": ["kind", "to"],
           "additionalProperties": false,
-          "properties": { "kind": { "const": "navigate" }, "to": { "type": "string" } }
+          "properties": {
+            "kind": { "const": "navigate" },
+            "to": {
+              "type": "string",
+              "description": "On the web: a path relative to the base URL, an http(s) address, or about:blank. Any other scheme (file:, data:, javascript:…) is refused when the file loads. On mobile: a deep link, \".\" or \"/\"."
+            }
+          }
         },
         {
           "type": "object",
@@ -203,13 +210,19 @@
             },
             "target": { "$ref": "#/$defs/locator" },
             "value": { "type": ["string", "number"] }
+          },
+          "if": { "properties": { "check": { "const": "countAtLeast" } } },
+          "then": {
+            "required": ["value"],
+            "properties": { "value": { "type": "integer", "minimum": 1 } },
+            "description": "0 is true on any screen."
           }
         },
         {
           "type": "object",
           "required": ["check", "value"],
           "additionalProperties": false,
-          "description": "Check on the current address. No target: a URL is not a node. urlEquals: a relative value (\".\", \"orders?id=3\", \"/login\") is resolved against the run's base URL, then compared strictly; an absolute value is compared raw; an empty or blank value is never resolved and fails. urlContains: raw substring. Trailing slash, query and fragment are always part of what is asserted.",
+          "description": "Check on the current address. No target: a URL is not a node. urlEquals: a relative value (\".\", \"orders?id=3\", \"/login\") is resolved against the run's base URL, then compared strictly; an absolute value is compared raw; an empty or blank value is never resolved and fails. urlContains: raw substring; a blank value or a piece of the scheme (/, :, http, https://) is refused. Trailing slash, query and fragment are always part of what is asserted.",
           "properties": {
             "check": { "enum": ["urlContains", "urlEquals"] },
             "value": { "type": "string" }
@@ -224,8 +237,8 @@
             "check": { "enum": ["noFailedRequests", "noConsoleErrors"] },
             "allow": {
               "type": "array",
-              "items": { "type": "string" },
-              "description": "Tolerated URL or message fragments, so that a noisy third-party integration does not teach the team to switch the watchdog off."
+              "items": { "type": "string", "pattern": "\\S" },
+              "description": "Tolerated URL or message fragments, so that a noisy third-party integration does not teach the team to switch the watchdog off. A blank fragment is in every text, so it is refused. For noFailedRequests, a piece of the scheme every http(s) address holds (/, :, //, http, https://…) is refused too."
             }
           }
         }

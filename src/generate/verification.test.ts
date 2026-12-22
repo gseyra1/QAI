@@ -244,7 +244,7 @@ id: t
 title: t
 steps:
   - id: s1
-    do: ouvrir la page
+    do: ouvrir la page de la commande QAI_TEST_ORDER
     expect: ${JSON.stringify(KEY)}
 `);
 
@@ -470,7 +470,7 @@ id: t
 title: t
 steps:
   - id: s1
-    do: ouvrir la page
+    do: ouvrir la page QAI_TEST_PATH
     expect: ${JSON.stringify(KEY)}
 `);
 
@@ -604,7 +604,8 @@ steps:
     process.env['QAI_TEST_BADGE'] = 'S3CR3T-badge';
     try {
       const result = await generateResolution({
-        scenario,
+        // The intent names the variable: a template it does not name is refused.
+        scenario: parseScenario(`id: t\ntitle: t\nsteps:\n  - id: s1\n    do: ajouter au panier avec QAI_TEST_BADGE\n    expect: ${JSON.stringify(KEY)}\n`),
         driver: new FakeDriver('http://app.test/', node('group', 'page', [node('text', 'S3CR3T-badge'), BUTTON])).startsBlank(),
         provider: new ScriptedProvider([
           {
@@ -895,5 +896,52 @@ steps:
     assert.equal(result.status, 'complete');
     assert.match(result.steps[0]?.rejections[0] ?? '', /action 0: "swipe" is not supported on web/);
     assert.deepEqual(result.resolution.steps['s1']?.actions, [CLICK]);
+  });
+});
+
+describe('generation of a check on what the screen shows, not on its layout', () => {
+  it('refuses the root and the layout wrappers that every screen has, and ends on the element the step names', async () => {
+    const scenario = parseScenario('id: t\ntitle: t\nsteps:\n  - id: s1\n    expect: the dashboard is shown\n');
+    // An error page has the same root and the same wrapper under it.
+    const shell = node('group', '', [node('group', '', [node('heading', 'Dashboard'), node('text', 'Welcome back')])]);
+    const heading: Check = { check: 'visible', target: { role: 'heading', name: 'Dashboard' } };
+    const provider = new ScriptedProvider([
+      { assertions: { 'the dashboard is shown': { check: 'visible', target: { role: 'group' } } } },
+      // Another unnamed wrapper: an error page has it too.
+      { assertions: { 'the dashboard is shown': { check: 'visible', target: { role: 'group', nth: 1 } } } },
+      { assertions: { 'the dashboard is shown': heading } },
+    ]);
+
+    const result = await generateResolution({ scenario, driver: new FakeDriver('http://app.test/', shell), provider });
+
+    assert.equal(result.status, 'complete');
+    assert.deepEqual(result.resolution.steps['s1']?.assertions, { 'the dashboard is shown': heading });
+    const [root, layout] = result.steps[0]?.rejections ?? [];
+    assert.match(root ?? '', /can match the root of the screen/);
+    assert.match(layout ?? '', /designates only unnamed "group" containers/);
+    for (const rejection of [root, layout]) {
+      assert.match(rejection ?? '', /by its role and its visible name/);
+      assert.doesNotMatch(rejection ?? '', /"nth"|"within"/, 'the fix never points to another anonymous node');
+    }
+  });
+});
+
+describe('generation of a capture that replay would refuse', () => {
+  it('refuses a capture that reads the root of the screen, as replay does', async () => {
+    const scenario = parseScenario('id: t\ntitle: t\nsteps:\n  - id: s1\n    capture:\n      ref: the order number\n');
+    // A page whose body holds only text: its root is a text node, the content
+    // itself. Unnamed, the locator would read whatever text such a page shows.
+    const page = node('text', 'Your order number is 48213');
+    const named = { role: 'text', name: { contains: 'Your order number' } };
+    const provider = new ScriptedProvider([
+      { captures: { ref: { from: { role: 'text' }, extract: 'number' } } },
+      { captures: { ref: { from: named, extract: 'number' } } },
+    ]);
+
+    const result = await generateResolution({ scenario, driver: new FakeDriver('http://app.test/', page), provider });
+
+    assert.equal(result.status, 'complete');
+    assert.match(result.steps[0]?.rejections[0] ?? '', /capture "ref": locator matches the root of the screen/);
+    assert.deepEqual(result.resolution.steps['s1']?.captures, { ref: { from: named, extract: 'number' } });
   });
 });

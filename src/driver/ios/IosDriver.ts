@@ -653,6 +653,13 @@ export class IosDriver implements Driver {
           const element = encodeURIComponent(await this.#elementFor(screen, node));
           await this.#call('POST', `/element/${element}/value`, { text: action.option }, 'element send keys');
         };
+      default:
+        // A resolution read from JSON can hold a kind the type rules out: it is
+        // refused before any request, like every other gesture iOS cannot play.
+        throw new IosDriverError(
+          `unsupported action kind "${String((action as { kind?: unknown }).kind)}" on iOS`,
+          'unsupported',
+        );
     }
   }
 

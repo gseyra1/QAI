@@ -25,7 +25,7 @@ import { formatJUnit } from './report/junit.ts';
 import { formatMarkdown } from './report/markdown.ts';
 import { formatSuite, intentLabel } from './report/text.ts';
 import { applyHeals } from './resolution/apply.ts';
-import { loadResolution } from './resolution/load.ts';
+import { loadResolution, ResolutionError } from './resolution/load.ts';
 import { OBSERVATION_VERSION, observedUnder } from './resolution/types.ts';
 import { saveResolution, saveResolutionUnder } from './resolution/save.ts';
 import { loadScenario } from './scenario/load.ts';
@@ -615,6 +615,16 @@ export async function main(argv: string[]): Promise<number> {
     try {
       resolution = await loadResolution(resolutionPath);
     } catch (error) {
+      /**
+       * A file refused by the loader is reported like an inconsistency, every
+       * problem listed, and the command goes on with the other journeys: it
+       * fails all the same, after saying everything.
+       */
+      if (error instanceof ResolutionError) {
+        inconsistent = true;
+        process.stderr.write(`${scenario.id}: ${error.message}\n`);
+        continue;
+      }
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       inconsistent = true;
       process.stderr.write(

@@ -433,9 +433,34 @@ it to keep the tree small, so it cannot be captured.
 locator takes `role`, `name`, `nth` and `within` only; checks, actions,
 gestures and captures take exactly their own fields. A missing field is named
 (`textContains needs a "value"`) rather than surfacing later as `"undefined"
-not found`. Two shapes the schema allows are refused because they prove
-nothing: a `value` on `visible`/`absent` (never compared — the reviewer would
-believe it was) and `countAtLeast 0` (true on any screen).
+not found`. Shapes that prove nothing are refused: a `value` on
+`visible`/`absent` (never compared — the reviewer would believe it was),
+`countAtLeast` below 1 (0 is true on any screen), a locator with neither a
+role nor a non-empty name anywhere in its `within` chain (it matches the whole
+screen), a check or capture locator that can match the root of the screen
+(`{ "role": "group" }` with no name, no `within` and no `nth` past 0: the page
+on the web is an unnamed group, and the app on iOS a group named after the app,
+both visible on any screen), a `visible`, `absent` or `countAtLeast` check or a
+capture whose `within` chain holds only unnamed groups (`{ "role": "group",
+"nth": 1 }`: on the web every element wrapper is one, the first one under the
+page wraps an error page as well; on iOS it is the window), and an `allow`
+fragment every entry holds (blank, or for `noFailedRequests` a piece of the
+scheme such as `/`, `http` or `https://`), a `urlContains` that is blank or
+only a piece of the scheme (`/`, `:`, `http`, `https://`) and a blank
+`textContains`. Each locator refusal steers the model to the element that
+shows what the step states, by its role and its visible name (for a capture,
+inside a named container or by the fixed part of its name, never by the value
+it reads). At replay, a check or capture that still matches
+the root wrapper — the page's `<body>` group, the iOS app node — raises, named
+or not, and so does a presence check or a capture on unnamed groups under a
+container that is that wrapper; a page whose body holds only text is its own
+content, read by a locator that names it. On the web, a `navigate` to anything
+but a relative path, an http(s) address or `about:blank` is refused before it
+is played: `file:` would show a local file to the model. Under a base URL that
+is not http(s), such as a build opened from disk, the web driver replays only
+a path under the directory of the entry. These validators are the loader's own: a file that
+generation would refuse is refused when it loads (see
+[Loading a resolution](#loading-a-resolution)).
 
 **A verification-only step gets no actions; a step with an intent gets at least
 one.** For a step with no intent on the platform being resolved, phase A is
@@ -445,14 +470,123 @@ an empty `actions` list is refused. A step that has no intent there and nothing
 to verify fails without a model call. The prompt mentions it; the code enforces
 it.
 
-**`{{env.NAME}}` is refused when the intent does not name NAME.** The model
-readily generalises the secrets rule to any value it has to type: "fill in the
+**`{{env.NAME}}` is refused unless the scenario names NAME, as a whole
+word.** Replay substitutes a template in two places only. A value a gesture
+types into the application — a `fill` value, a `select` option — must be named
+by the step's own intent on the platform resolved. An assertion's value or
+locator, a capture's locator, may be named by any text of the scenario, which
+keeps what QAI 0.6.0 writes: after "sign in with QAI_EMAIL", a later step may
+assert `{{env.QAI_EMAIL}}` in the header, where the model sees `[secret]`; an
+assertion or a capture compares the value inside the engine and never sends
+it. A capture's bounds and an `allow` fragment are literals, matched braces
+included, but the rule judges every string of an assertion or a capture, so a
+template there needs a name too. Anywhere else — a gesture's target, a
+`navigate` address, a dialog's prompt text, a key, a file path — a template is
+passed on literally, braces included, and the rule does not judge it.
+"QAI_API_KEY" does not name `API_KEY`.
+`qai check` and `qai run` apply the same rule to the file.
+
+The model readily generalises the secrets rule to any value it has to type: "fill in the
 address with the client-fr data set" came back as `{{env.QAI_USER}}`. The noisy
 case — the variable does not exist — fails on its own. The silent case is the
 dangerous one: if CI does define `QAI_USER` for the login journey, the login is
 typed into the address field with no error, and because the value comes from
 the environment the registry masks it as `[secret]` in every report. Wrong value,
 and invisible to whoever reviews it.
+
+## Loading a resolution
+
+`qai run`, `qai check` and `loadResolution`/`parseResolution` validate every
+file before anything is replayed, with the validators generation applies to the
+model. A file is refused whole, with every problem listed by step and field, and
+the command exits 1. Refused:
+
+- an unknown gesture, check or locator key, and any field a gesture, check,
+  capture or locator does not take — ignored, `"kind": "clik"` played nothing
+  and `{ "rol": "listitem" }` matched every node, so both replayed green;
+- a locator without a role or a non-empty name anywhere in its `within` chain,
+  a check or capture locator that can match the root of the screen, a presence
+  check or capture on unnamed groups only, a `within` chain deeper than 32
+  levels;
+- `countAtLeast` with anything but an integer of at least 1, an `allow`
+  fragment every entry holds, a `urlContains` that is blank or only a piece of
+  the scheme, a blank `textContains`, a `value` on `visible` or `absent`;
+- on the web, a `navigate` whose scheme is not http or https (`about:blank`
+  aside); a path relative to the base URL is accepted, an http(s) address on
+  another origin too;
+- `__proto__` as a step id, a capture name or an assertion key;
+- a step or top-level key the format does not have, a non-list `actions`, a
+  field of the wrong type.
+
+Each message names the file, the step, the field and the fix:
+
+```
+journeys/.qai/resolutions/search.web.json: invalid resolution, 2 problem(s) — correct each field below, or re-run "qai resolve" to regenerate the file:
+  • step "s1": actions[0]: unknown gesture "clik" (known: navigate, click, fill, select, press, scrollTo, hover, swipe, upload, expectDialog)
+  • step "s1": assertions["the list holds an item"]: target has an unknown key "rol": a locator only takes role, name, nth, within
+```
+
+`qai check` reports it with the other inconsistencies and goes on with the next
+journey. Then, with the scenario at hand, `qai check` reports a `{{env.NAME}}`
+the scenario does not name where replay reads it (see above). An assertion the
+scenario no longer holds is not judged: replay never reads it.
+
+`qai run` plays no journey at all while one file of the suite is refused or
+inconsistent: it lists the problems and exits 1 before the first gesture. Run
+`qai check` before upgrading QAI in CI, and fix or regenerate what it lists.
+
+### Files written by earlier versions
+
+Files QAI 0.5.x and 0.6.0 write load and replay, except these shapes, which
+those versions could write. The first five are refused at load, the two
+`{{env.NAME}}` cases by `qai check` and `qai run`, and the last one only when
+its step is replayed:
+
+- a locator with neither a role nor a non-empty name (`{}`, `{ "nth": 5 }`),
+  or a check or capture locator that can match the root of the screen: either
+  matched the page itself, so `visible` and `countAtLeast 1` held on any
+  screen. A `textContains` on such a locator could still prove something (a
+  group's name contains the text): it is refused all the same. Regenerate with
+  `qai resolve`;
+- a `visible`, `absent` or `countAtLeast` check, or a capture, whose locator
+  holds only unnamed groups (`{ "role": "group", "nth": 1 }`, `{ "role":
+  "group", "within": { "role": "group" } }`): it designates a layout wrapper
+  that an error page has too, and says nothing about the step. Regenerate with
+  `qai resolve`;
+- on the web, a `navigate` to `file:`, `data:` or another scheme than http(s):
+  it never reached the application under test. Regenerate with `qai resolve`;
+- an `allow` fragment on `noFailedRequests` or `noConsoleErrors` that every
+  entry holds — blank, or for `noFailedRequests` a piece of the scheme such as
+  `/`, `http` or `https://` —: it tolerated every failure, so the check could
+  not fail. Remove the fragment, or name the path it tolerates;
+- a `urlContains` that every address holds (`/`, `:`, `http`, `https://`,
+  blank), or a `textContains` whose value is blank: true on any screen.
+  Regenerate with `qai resolve`;
+- a typed `{{env.NAME}}` whose NAME the step's intent contains only inside a
+  longer word (`QAI_API_KEY` for `API_KEY`): the wrong variable was typed.
+  Name the variable in the step's `do:`;
+- an `{{env.NAME}}` that no text of the scenario names, in an assertion or a
+  capture (0.6.0 checked only `fill` values and `select` options). The model
+  only learns a name from the scenario, so such a template is a guess that the
+  CI happened to define. Name the variable in the scenario — a step's `do:` or
+  a capture description keeps the cache, since the cache is keyed by step id
+  and expectation text; an expectation text keys its assertion, so rewording
+  it needs `qai resolve`;
+- a check or capture that matches the root wrapper of the screen by its name
+  (on iOS, the app node: `{ "role": "group", "name": "<App>" }`), a
+  `visible`, `absent` or `countAtLeast` check or a capture on unnamed groups
+  under it (`{ "role": "group", "within": { "name": "<App>" } }`, the
+  window), or an unnamed locator matching a page whose body holds only text
+  (`{ "role": "text" }`, which reads whatever text such a page shows). Only
+  the screen tells, so the file loads and passes `qai check`, then the step
+  fails at replay. Regenerate with `qai resolve`.
+
+`qai run` plays nothing while one of the first seven is in the suite (see
+above): run `qai check` first.
+
+Older files, such as those QAI 0.3.x wrote (its generation checked only gesture
+kinds), can be refused for any shape above or for a stray key (a `fallback`
+inside an assertion target): regenerate them with `qai resolve`.
 
 ## The output file
 

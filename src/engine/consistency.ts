@@ -1,6 +1,7 @@
 import type { Platform } from '../driver/types.ts';
 import type { Resolution } from '../resolution/types.ts';
 import { isBaselessNavigation } from '../resolution/url.ts';
+import { envNamers, ownEntry, stepEnvIssues } from '../resolution/validate.ts';
 import type { Scenario, Step } from '../scenario/types.ts';
 import {
   appliesTo,
@@ -20,7 +21,8 @@ export type IssueKind =
   | 'empty-step'
   | 'platform-mismatch'
   | 'not-on-platform'
-  | 'relative-navigate';
+  | 'relative-navigate'
+  | 'unnamed-env';
 
 export interface ConsistencyIssue {
   kind: IssueKind;
@@ -100,7 +102,7 @@ export function checkConsistency(
     if (!appliesTo(step, platform)) continue;
     known.add(step.id);
 
-    const cached = resolution.steps[step.id];
+    const cached = ownEntry(resolution.steps, step.id);
     if (cached === undefined) {
       issues.push({ kind: 'missing-step', stepId: step.id });
       continue;
@@ -119,14 +121,20 @@ export function checkConsistency(
       }
     }
 
+    // A variable the scenario does not name there is not the value it asks
+    // for, and replay would read it from the environment of the CI.
+    for (const detail of stepEnvIssues(step, cached, envNamers(scenario, step, platform))) {
+      issues.push({ kind: 'unnamed-env', stepId: step.id, detail });
+    }
+
     for (const assertion of expectationsOf(step)) {
-      if (cached.assertions?.[assertion] === undefined) {
+      if (ownEntry(cached.assertions, assertion) === undefined) {
         issues.push({ kind: 'missing-assertion', stepId: step.id, detail: assertion });
       }
     }
 
     for (const name of Object.keys(step.capture ?? {})) {
-      if (cached.captures?.[name] === undefined) {
+      if (ownEntry(cached.captures, name) === undefined) {
         issues.push({ kind: 'missing-capture', stepId: step.id, detail: name });
       }
     }
@@ -161,5 +169,7 @@ export function formatIssue(issue: ConsistencyIssue): string {
       return `no step of this journey runs on ${issue.detail ?? ''} ("platforms" or "only" exclude them all): it would pass without playing anything`;
     case 'relative-navigate':
       return `step "${issue.stepId}": navigate "${issue.detail ?? ''}" is a relative path, which has no meaning without a base URL — use a deep link, "." or "/"`;
+    case 'unnamed-env':
+      return `step "${issue.stepId}": ${issue.detail ?? ''} — name the variable in the step, or regenerate with "qai resolve"`;
   }
 }
