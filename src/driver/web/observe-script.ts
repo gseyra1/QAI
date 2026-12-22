@@ -703,8 +703,11 @@ export function collectTree(
     const parent = fenced ? null : up;
     const clipped = parent !== null && parent.clip && kind(judged) !== OPAQUE;
     // Une annotation ruby est peinte sous l'opacité nulle d'un ancêtre en ligne ;
-    // un `rt` qui n'est plus affiché en annotation ne l'est pas.
-    const faded = parent !== null && parent.fade && !inTopLayer(el, style) && display !== 'ruby-text';
+    // un `rt` qui n'est plus affiché en annotation ne l'est pas. Le contenu SVG
+    // garde le jugement de 0.5.0 : ce que Chromium en peint sous un ancêtre
+    // transparent varie d'une plateforme à l'autre (peint sous Linux en CI).
+    const faded =
+      parent !== null && parent.fade && el.namespaceURI === HTML_NS && !inTopLayer(el, style) && display !== 'ruby-text';
     judged.hidden =
       clipped || faded || transparent || (legacy && typeof el.checkVisibility === 'function' && !el.checkVisibility());
     // Une boîte vide qui rogne ? Le test rapide d'abord, la liste blanche

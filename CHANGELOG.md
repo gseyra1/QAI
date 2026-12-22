@@ -129,7 +129,8 @@ Replay behavior changes: release this as 0.6.0 at least.
   the top layer (a modal, a popover, a fullscreen element, or one of them
   during its exit transition, `overlay: auto`) and what is displayed as a
   ruby annotation (`display: ruby-text`, an `rt` by default), which Chromium
-  paints under an inline transparent ancestor, and only from an element at
+  paints under an inline transparent ancestor, nor into SVG content, which
+  keeps 0.5.0's verdict, and only from an element at
   rest in the viewport: its whole box inside, and inside what its
   ancestors' `overflow` boxes show, its top in the upper three quarters
   unless `fixed`, no animation or transition of its own under way, and no

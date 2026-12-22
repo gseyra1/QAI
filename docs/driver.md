@@ -119,7 +119,9 @@ the browser paints every CSS property does not converge; an allowlist does.
   `overlay: auto`) or is displayed as a ruby annotation (`display: ruby-text`,
   as an `rt` is by default): the top layer escapes its ancestors' opacity, and
   Chromium paints an annotation under a transparent inline ancestor; an `rt`
-  displayed otherwise is not. Positioning, transforms or SVG do not escape it.
+  displayed otherwise is not. Positioning or transforms do not escape it; SVG
+  content keeps 0.5.0's verdict, since what Chromium paints of it there varies
+  with the platform.
   `opacity` does not apply to a `display:contents` element, which has no box.
   Content Chromium skips is hidden too, as `checkVisibility()` reports it,
   through any element: under `content-visibility:hidden` where it applies (not

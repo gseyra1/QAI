@@ -484,7 +484,8 @@ an ancestor, clip it or hide it in a way QAI does not read:
   that may lift its opacity, and never the root or `body` —, through anything
   but the top layer (a modal, a
   popover, a fullscreen element, or one of them during its exit transition)
-  and a ruby annotation; content Chromium skips (`content-visibility:hidden`, a
+  and a ruby annotation, and never into SVG content, which keeps 0.5.0's
+  verdict; content Chromium skips (`content-visibility:hidden`, a
   closed `<details>`) is hidden, through anything, as `checkVisibility()`
   reports it. `resolve()`, which serves only the targets of actions, does not
   apply a transparent ancestor's opacity: Playwright hovers the target before
@@ -507,7 +508,7 @@ under a clipping box, anything under a transformed, filtered, contained,
 masked, SVG, `content-visibility:auto` or top-layer element between them, a
 clipping box that is itself transformed or contained, a `fieldset`, whose
 legend Chromium paints outside its clipping; for opacity, the top layer, a
-ruby annotation, and what a transparent element holds while a scroll, a delay
+ruby annotation, SVG content, and what a transparent element holds while a scroll, a delay
 an animation or a transition exposes, or a gesture may still reveal it (a
 section revealed on scroll, outside what an inner scroll container shows
 included, a staggered entrance, a layer revealed on hover or a menu, which

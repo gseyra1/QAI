@@ -58,11 +58,12 @@
 <section><div data-testid="r3-shifted" data-expect="0" style="display:contents"><p data-testid="r3-shifted-text" data-legacy style="position:relative;left:-5000px;margin:0">Shifted far left</p></div></section>
 <section><span data-testid="r3-plain" data-expect="1" style="display:contents;color:#c00">Plain box-less text</span></section>
 
-<!-- r7: opacity and skipped content cross a non-plain element, and hide. Each
+<!-- r7: opacity and skipped content cross a non-plain element, and hide; SVG
+     content keeps 0.5.0's verdict (Chromium paints it there on Linux). Each
      transparent element is fixed, at rest in the viewport: this block lies
      below the fold, where a scroll may still reveal what is transparent. -->
 <section><div style="opacity:0;position:fixed;top:400px;left:900px"><div style="transform:translateX(0)"><p data-testid="r7-transform" data-expect="0" style="margin:0">Faded through a transform</p></div></div></section>
-<section><div style="opacity:0;position:fixed;top:430px;left:900px"><svg width="200" height="20"><text data-testid="r7-svg" data-expect="0" x="0" y="15" fill="#c00">Faded SVG text</text></svg></div></section>
+<section><div style="opacity:0;position:fixed;top:430px;left:900px"><svg width="200" height="20"><text data-testid="r7-svg" data-legacy x="0" y="15" fill="#c00">Faded SVG text</text></svg></div></section>
 <section><details><summary>Closed</summary><div style="transform:translateX(0)"><p data-testid="r7-details" data-expect="0">Skipped through a transform</p></div></details></section>
 
 <!-- s0: a box 0.5.0 judged visible shows its wrapper only if it paints: its box, its text, or a descendant that paints. -->
