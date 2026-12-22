@@ -11,7 +11,6 @@ import type {
   Platform,
   ResolvedTarget,
   ResolveOutcome,
-  SettleOptions,
   UINode,
   UISnapshot,
 } from '../driver/types.ts';
@@ -107,6 +106,23 @@ class TardyDriver extends FakeDriver {
     this.observeCalls += 1;
     const snapshot = await super.observe();
     return this.observeCalls > this.#after ? { ...snapshot, root: this.#late } : snapshot;
+  }
+}
+
+/** Pilote dont chaque observation rend l'arbre que `frame` donne pour son rang (1, 2…). */
+class SequenceDriver extends FakeDriver {
+  observeCalls = 0;
+
+  readonly #frame: (call: number) => UINode;
+
+  constructor(frame: (call: number) => UINode) {
+    super(frame(1));
+    this.#frame = frame;
+  }
+
+  override async observe(): Promise<UISnapshot> {
+    this.observeCalls += 1;
+    return { ...(await super.observe()), root: this.#frame(this.observeCalls) };
   }
 }
 
@@ -539,11 +555,11 @@ describe('runScenario', () => {
       assert.match(report.steps[0]?.failures[0]?.reason ?? '', /still present/);
     });
 
-    it('confirms a holding "absent" after a new settle, within the window', async () => {
+    it('confirms a holding "absent" after a new settle, given what is left of the 5 s settle bound', async () => {
       const driver = new TardyDriver(calm, calm, 0);
-      const calls: { timeoutMs: number | undefined; confirming: boolean }[] = [];
-      driver.settle = async (timeoutMs?: number, options?: SettleOptions): Promise<void> => {
-        calls.push({ timeoutMs, confirming: options?.confirming === true });
+      const bounds: (number | undefined)[] = [];
+      driver.settle = async (timeoutMs?: number): Promise<void> => {
+        bounds.push(timeoutMs);
       };
       const report = await runScenario({
         driver,
@@ -554,12 +570,48 @@ describe('runScenario', () => {
 
       assert.equal(report.status, 'passed');
       assert.equal(driver.observeCalls, 2);
-      assert.equal(calls.length, 2);
-      assert.deepEqual(calls[0], { timeoutMs: undefined, confirming: false }, 'the step settle keeps the driver default');
-      assert.equal(calls[1]?.confirming, true);
-      // At least what is left of 0.6.0's 5 s settle bound, whatever the window.
-      const bound = calls[1]?.timeoutMs ?? 0;
+      assert.equal(bounds.length, 2);
+      assert.equal(bounds[0], undefined, 'the step settle keeps the driver default');
+      // What is left of 0.6.0's 5 s settle bound, beyond the 2 s window.
+      const bound = bounds[1] ?? 0;
       assert.ok(bound > 2000 && bound <= 5000, `confirming settle bound ${bound}`);
+    });
+
+    it('confirms each passing look in turn after a failed confirmation', async () => {
+      // The alert is back on every other look: a step may only pass on a
+      // look that a confirmation then backs.
+      const driver = new SequenceDriver((call) => (call % 2 === 0 ? declined : calm));
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 2000,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'failed');
+      assert.ok(driver.settleCount >= 3, `${driver.settleCount} settle(s): no second confirmation`);
+    });
+
+    it('leaves time to re-evaluate after a failed confirmation, on a page that never goes idle', async () => {
+      // Every settle runs to its bound, as on a page that never reaches
+      // network idle; the alert flickers on the first confirming look only.
+      const driver = new SequenceDriver((call) => (call === 2 ? declined : calm));
+      const bounds: (number | undefined)[] = [];
+      driver.settle = async (timeoutMs?: number): Promise<void> => {
+        bounds.push(timeoutMs);
+        await new Promise((resolve) => setTimeout(resolve, timeoutMs ?? 5000));
+      };
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 5000,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(bounds.length, 3);
+      // Past the 5 s settle bound: half of what is left of the window, 1 s at most.
+      for (const bound of bounds.slice(1)) assert.ok((bound ?? Infinity) <= 1000, `confirming settle bound ${bound}`);
     });
 
     it('judges captures and positive checks on the first passing look only', async () => {
@@ -1010,9 +1062,38 @@ describe('runScenario', () => {
       assert.equal((await parcours(failing, undefined, { requestFailures: 'fail' })).status, 'passed');
       assert.equal(failing.settleCount, 2);
 
+      const logging = clean();
+      assert.equal((await parcours(logging, undefined, { consoleErrors: 'fail' })).status, 'passed');
+      assert.equal(logging.settleCount, 2);
+
       const warning = clean();
       assert.equal((await parcours(warning, undefined, { consoleErrors: 'warn' })).status, 'passed');
       assert.equal(warning.settleCount, 1);
+    });
+
+    it('lets watchdogs read each step\'s own observations only', async () => {
+      const report = await runScenario({
+        driver: new ObservingDriver(TREE, CASSE),
+        assertTimeoutMs: 200,
+        watchdogs: { requestFailures: 'warn' },
+        scenario: scenario([
+          { id: 's1', do: 'ouvrir la liste' },
+          { id: 's2', expect: 'le panier affiche 1' },
+        ]),
+        resolution: resolution({
+          s1: { actions: [{ kind: 'press', key: 'Enter' }] },
+          s2: {
+            actions: [],
+            assertions: {
+              'le panier affiche 1': { check: 'textEquals', target: { role: 'text', name: '1' }, value: '1' },
+            },
+          },
+        }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(report.steps[0]?.warnings?.length, 1);
+      assert.equal(report.steps[1]?.warnings, undefined, 'the failed request was reported twice');
     });
 
     it('ends a step under a fail watchdog as soon as it caught something', async () => {

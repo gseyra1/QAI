@@ -133,7 +133,7 @@ iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-
 | `--heal` | `false` | Repair stale targets and rewrite the resolutions. |
 | `--max-cost <n>` | — | Spend cap, in your model's pricing units. |
 | `--attempts <n>` | `5` | Attempts per step during `resolve`. |
-| `--assert-timeout <ms>` | `5000` | Window in which a still-false assertion is re-evaluated, and in which a negative check (`absent`, `noFailedRequests`, `noConsoleErrors`) must hold again after a second settle. Never loosens what is asserted — it only allows for rendering that finishes after the network is quiet. |
+| `--assert-timeout <ms>` | `5000` | Window in which a still-false assertion is re-evaluated. Never loosens what is asserted — it only allows for rendering that finishes after the network is quiet. A passing negative check (`absent`, `noFailedRequests`, `noConsoleErrors`) is confirmed after a second settle even past the window, or with a window of 0: see [engine.md](docs/engine.md#negative-checks-must-hold-twice). |
 | `--resolution <path>` | `.qai/resolutions/` next to the scenario | Force the resolution path. Single scenario only. |
 | `--config <path>` | `qai.config.json` | Looked up by walking parent directories. |
 | `--artifacts <dir>` | `.qai/artifacts` | Where failure screenshots are written. |

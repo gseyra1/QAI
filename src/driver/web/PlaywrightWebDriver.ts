@@ -13,7 +13,6 @@ import type {
   PreparedState,
   ResolvedTarget,
   ResolveOutcome,
-  SettleOptions,
   UINode,
   UISnapshot,
 } from '../types.ts';
@@ -628,15 +627,15 @@ export class PlaywrightWebDriver implements Driver {
    * Streams (`eventsource`) and the known noise in `IGNORED` are never
    * awaited.
    *
-   * With `confirming`, the browser's `networkidle` is also awaited, within
-   * the same bound: it returns at once on a page that reached it since its
-   * document loaded, and never otherwise (a long-poll, dense polling, a
-   * request left hanging). Such a page may still be delivering the outcome
-   * of the gesture through a channel the gesture did not open; the look that
-   * confirms a negative verdict then comes no earlier than the only look
-   * 0.6.0 took, which waited for the same signal.
+   * Then the browser's `networkidle` is awaited too, within the same bound,
+   * as every settle did in 0.6.0: it returns at once on a page that reached
+   * it since its document loaded, and costs the bound on one that never does
+   * (a long-poll, dense polling, a request left hanging). Such a page may
+   * still be delivering the outcome of the gesture through a channel the
+   * gesture did not open — a status poll, an answer pushed through a
+   * long-poll — so no look follows a settle earlier than 0.6.0's did.
    */
-  async settle(timeoutMs = 5000, options: SettleOptions = {}): Promise<void> {
+  async settle(timeoutMs = 5000): Promise<void> {
     const page = this.#activePage;
     const started = Date.now();
     const deadline = started + Math.max(0, timeoutMs);
@@ -675,7 +674,7 @@ export class PlaywrightWebDriver implements Driver {
       if (this.#freshDocument) await quiet();
     }
     const rest = deadline - Date.now();
-    if (options.confirming === true && rest > 0) {
+    if (rest > 0) {
       try {
         await page.waitForLoadState('networkidle', { timeout: rest });
       } catch {

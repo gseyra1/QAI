@@ -75,12 +75,27 @@ describe('PlaywrightWebDriver.settle', () => {
     assert.ok(elapsed < 6000, `returned after ${elapsed} ms`);
   });
 
-  it('settles between two polls on a page that polls every 400 ms', async () => {
-    const web = await open('busy?every=400');
+  it('settles between two polls once the page reached network idle', async () => {
+    // Polling starts after network idle, as a live view opened later does:
+    // the browser's signal stays reached, polls 400 ms apart leave gaps.
+    const web = await open('busy?every=400&start=1500');
     await web.settle();
+    await new Promise((resolve) => setTimeout(resolve, 2000));
     const elapsed = await timed(() => web.settle());
 
+    assert.ok(server.hits('/api/poll') >= 1, 'the page must be polling');
     assert.ok(elapsed < 3000, `took ${elapsed} ms of a 5000 ms bound`);
+  });
+
+  it('costs its bound on a page that polls from its load, as in 0.6.0', async () => {
+    // Polls 400 ms apart never leave the browser's network idle 500 ms: the
+    // page may be delivering a gesture's outcome through one of them.
+    const web = await open('busy?every=400');
+    await web.settle();
+    const elapsed = await timed(() => web.settle(1500));
+
+    assert.ok(elapsed >= 1400, `returned after ${elapsed} ms, before its bound`);
+    assert.ok(elapsed < 6000, `took ${elapsed} ms`);
   });
 
   it('does not wait for an EventSource stream', async () => {
@@ -111,39 +126,54 @@ describe('PlaywrightWebDriver.settle', () => {
     assert.ok(hasAlert((await web.observe()).root), 'the start-up request must be awaited');
   });
 
-  it('waits for network idle when confirming, on a page that never reaches it', async () => {
+  it('waits for network idle within its bound, on a page that never reaches it', async () => {
     const web = await open('busy?hang=1');
     await web.settle();
-    // The long-poll is now older than the bound: an ordinary settle no
-    // longer waits for it, a confirming one waits for network idle.
-    const ordinary = await timed(() => web.settle(1500));
-    const confirming = await timed(() => web.settle(1500, { confirming: true }));
+    // The long-poll is now older than 5 s: no longer awaited as a request,
+    // it still keeps the browser's network idle away, as in 0.6.0.
+    const elapsed = await timed(() => web.settle(1500));
 
-    assert.ok(ordinary < 1300, `ordinary settle took ${ordinary} ms`);
-    assert.ok(confirming >= 1400, `confirming settle returned after ${confirming} ms, before its bound`);
-    assert.ok(confirming < 6000, `confirming settle took ${confirming} ms`);
+    assert.ok(elapsed >= 1400, `returned after ${elapsed} ms, before its bound`);
+    assert.ok(elapsed < 6000, `took ${elapsed} ms`);
   });
 
-  it('confirms at once on a page that reached network idle', async () => {
+  it('returns soon on a page that reached network idle', async () => {
     const web = await open('pay?delay=0');
     await web.settle();
     await new Promise((resolve) => setTimeout(resolve, 700));
-    const elapsed = await timed(() => web.settle(5000, { confirming: true }));
+    const elapsed = await timed(() => web.settle());
 
     assert.ok(elapsed < 3000, `took ${elapsed} ms of a 5000 ms bound`);
   });
 
-  it('awaits a long-poll at most once per bound, then no longer', async () => {
-    const web = await open('busy?hang=1');
+  it('awaits a request a gesture left hanging at most once per bound, then no longer', async () => {
+    const web = await open('send?delay=60000');
+    await web.settle();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+
+    await web.act({ kind: 'click', target: { primary: { role: 'button', name: 'Send' } } });
     const first = await timed(() => web.settle());
+    assert.ok(first >= 4000, `a request the gesture started was awaited ${first} ms only`);
     assert.ok(first < 9000, `first settle took ${first} ms`);
 
+    // The page reached network idle before the click: only the request held
+    // settle, and it is now older than the bound.
     const second = await timed(() => web.settle());
     assert.ok(second < 3000, `a request older than the bound still held settle for ${second} ms`);
-    assert.equal(server.hits('/api/hang') >= 1, true);
   });
 
-  it('accepts a zero bound and returns', async () => {
+  it('awaits the start-up requests of a document a click loads', async () => {
+    const web = await open(`go?to=${encodeURIComponent('/boot?wait=300')}`);
+    await web.settle();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'button', name: 'Next' } } });
+    await web.settle();
+
+    assert.ok(hasAlert((await web.observe()).root), 'the new document\'s start-up request must be awaited');
+  });
+
+  // A regression here waits forever: the test must fail, not hang.
+  it('accepts a zero bound and returns', { timeout: 30_000 }, async () => {
     const web = await open('busy?every=100');
     const elapsed = await timed(() => web.settle(0));
 

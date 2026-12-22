@@ -64,9 +64,10 @@ Options
   --max-cost <n>        model spend cap
   --attempts <n>        attempts per step during generation (default 5)
   --assert-timeout <ms> re-evaluation window for an assertion still false,
-                        and in which absent, noFailedRequests and
-                        noConsoleErrors must hold again after a second
-                        settle (default 5000)
+                        for rendering that finishes after the network is
+                        quiet (default 5000); a passing absent,
+                        noFailedRequests or noConsoleErrors is confirmed
+                        after a second settle, even past the window
   --resolution <path>   force the resolution path (single scenario only)
   --config <path>       default: qai.config.json, searched upward
   --artifacts <dir>     where to store failure captures (default .qai/artifacts)

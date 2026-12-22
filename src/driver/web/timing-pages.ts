@@ -50,7 +50,8 @@ const PAGES: Record<string, string> = {
 
   /**
    * "Save" fetches `/api/slow` (`delay` ms), then shows "Saved" for `show`
-   * ms only, as a toast does.
+   * ms only, as a toast does; with `show=looked`, until the first look that
+   * follows it.
    */
   toast: `${HEAD}<body>
   <button id="save">Save</button>
@@ -62,7 +63,19 @@ const PAGES: Record<string, string> = {
       const toast = document.createElement('p');
       toast.textContent = 'Saved';
       document.getElementById('out').append(toast);
-      setTimeout(() => toast.remove(), Number(params.get('show') ?? '800'));
+      if (params.get('show') === 'looked') {
+        // Gone right after the first look that reads it: the replay engine's
+        // collector reads computed styles in the page. Whatever the machine's
+        // load, the first look sees it and any later one does not.
+        const read = window.getComputedStyle;
+        window.getComputedStyle = function (...args) {
+          window.getComputedStyle = read;
+          setTimeout(() => toast.remove(), 0);
+          return read.apply(this, args);
+        };
+      } else {
+        setTimeout(() => toast.remove(), Number(params.get('show') ?? '800'));
+      }
     });
   </script></body></html>`,
 
@@ -90,15 +103,19 @@ const PAGES: Record<string, string> = {
    * The outcome of "Send" comes through a channel the click did not open.
    * `/api/send` answers at once and rejects the message `after` ms later:
    * through a long-poll opened at load (`mode=longpoll`), or through a
-   * status polled every `every` ms (`mode=poll`). Either renders an alert.
+   * status polled every `every` ms (`mode=poll`). Either renders an alert,
+   * unless `silent=1`. "Send" also shows "Sent" at once, optimistically; the
+   * rejection turns it into "Not delivered".
    */
   channel: `${HEAD}<body>
   <button id="send">Send</button>
+  <p id="state">Draft</p>
   <main id="out"></main>
   <script>
     const params = new URLSearchParams(location.search);
     const show = (message) => {
-      if (document.querySelector('[role=alert]')) return;
+      document.getElementById('state').textContent = 'Not delivered';
+      if (params.get('silent') === '1' || document.querySelector('[role=alert]')) return;
       const alert = document.createElement('div');
       alert.setAttribute('role', 'alert');
       alert.textContent = message;
@@ -118,6 +135,7 @@ const PAGES: Record<string, string> = {
       })().catch(() => {});
     }
     document.getElementById('send').addEventListener('click', () => {
+      document.getElementById('state').textContent = 'Sent';
       fetch('/api/send?after=' + (params.get('after') ?? '1500'), { method: 'POST' });
     });
   </script></body></html>`,
@@ -146,9 +164,10 @@ const PAGES: Record<string, string> = {
   </script></body></html>`,
 
   /**
-   * A page that never stops talking: it polls every `every` ms, holds an
-   * EventSource when `sse=1`, and a request that never answers when
-   * `hang=1` (a long-poll). "Go" changes a text synchronously.
+   * A page that never stops talking: it polls every `every` ms (from `start`
+   * ms after its load, 0 by default), holds an EventSource when `sse=1`, and
+   * a request that never answers when `hang=1` (a long-poll). "Go" changes a
+   * text synchronously.
    */
   busy: `${HEAD}<body>
   <button id="go">Go</button>
@@ -156,11 +175,21 @@ const PAGES: Record<string, string> = {
   <script>
     const params = new URLSearchParams(location.search);
     const every = Number(params.get('every') ?? '0');
-    if (every > 0) setInterval(() => { fetch('/api/poll').catch(() => {}); }, every);
+    const poll = () => setInterval(() => { fetch('/api/poll').catch(() => {}); }, every);
+    if (every > 0) setTimeout(poll, Number(params.get('start') ?? '0'));
     if (params.get('sse') === '1') new EventSource('/sse');
     if (params.get('hang') === '1') fetch('/api/hang').catch(() => {});
     document.getElementById('go').addEventListener('click', () => {
       document.getElementById('state').textContent = 'Done';
+    });
+  </script></body></html>`,
+
+  /** "Next" loads the page named by `to`: a new document. */
+  go: `${HEAD}<body>
+  <button id="next">Next</button>
+  <script>
+    document.getElementById('next').addEventListener('click', () => {
+      location.href = new URLSearchParams(location.search).get('to') ?? '/';
     });
   </script></body></html>`,
 };

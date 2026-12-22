@@ -166,6 +166,11 @@ export interface RunInput {
    * Le repos réseau ne signe pas la fin du rendu : une scène 3D, une animation
    * d'entrée ou un module chargé à la demande arrivent après. Sans cette
    * fenêtre, une application de ce type ne peut affirmer aucun écran.
+   *
+   * It does not bound the confirmation of a negative check: the confirming
+   * settle gets what is left of 5 s since the step's settle began, or half of
+   * what is left of this window up to 1 s, whichever is longer, and runs even
+   * at 0.
    */
   assertTimeoutMs?: number;
   /**
@@ -231,26 +236,36 @@ const RESOLVE_POLL_MS = 100;
 
 /**
  * How long a negative verdict that holds must keep holding before the step
- * closes: the engine waits this long, settles again (a confirming settle,
- * see `SettleOptions.confirming`), and looks at the negative checks again.
+ * closes: the engine waits this long, settles again (the confirming settle),
+ * and looks at the negative checks again.
  *
  * A negative check (`absent`, `noFailedRequests`, `noConsoleErrors`) is true
  * on a screen where the application has not reacted yet: one passing
  * observation proves nothing. 500 ms is the quiet period `networkidle`
  * requires. The interval itself proves no calm; the confirming settle that
- * follows does, and it waits at least for what 0.6.0's only settle waited
- * for (see `SETTLE_BOUND_MS`).
+ * follows waits again for what the page started.
  */
 const STABILITY_MS = 500;
 
 /**
  * The bound of a settle called without one: the web driver's default, and
- * what 0.6.0 waited at most after every gesture, whatever the assertion
- * window. The confirming settle of a negative check is given at least what
- * is left of it since the step's own settle began, so its look never comes
- * earlier than 0.6.0's did.
+ * what 0.6.0 waited at most after every gesture. The confirming settle is
+ * given what is left of it since the step's own settle began: a request the
+ * gesture or a timer started is awaited as long as the step's settle would
+ * have awaited it.
  */
 const SETTLE_BOUND_MS = 5000;
+
+/**
+ * Beyond `SETTLE_BOUND_MS`, the most the confirming settle takes from the
+ * assertion window: half of what is left of it, and at most this. On a page
+ * that never reaches network idle the confirming settle runs to its bound, so
+ * this, with `STABILITY_MS`, is what a passing step with a negative check
+ * costs there over 0.6.0; the other half of the window stays for
+ * re-evaluating a negative check that fails on the confirming look, as 0.6.0
+ * re-evaluated one that failed on its only look.
+ */
+const CONFIRM_MAX_MS = 1000;
 
 /**
  * Checks whose truth can come from the application not having reacted yet:
@@ -848,9 +863,11 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
      *
      * A step with a negative check does not close on its first passing
      * observation: a negative is also true before the application reacts.
-     * The captures and positive checks are judged there, as they always
-     * were — a short-lived confirmation ("Saved") was shown, and its value
-     * is captured. The negative checks must then hold again after
+     * The captures and positive checks are judged there, once — a
+     * short-lived confirmation ("Saved") was shown, and its value is
+     * captured. That look follows the step's settle, which comes no earlier
+     * than 0.6.0's only look: on the web it awaits `networkidle` within its
+     * bound, as 0.6.0 did. The negative checks must then hold again after
      * `STABILITY_MS`, a confirming settle and a new observation. When that
      * confirmation fails, the step goes back to re-evaluating the negative
      * checks, and the next passing observation is confirmed in turn.
@@ -940,10 +957,13 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
         if (observationFailures(snapshot.root, snapshot.location).length > 0) break;
         if (runWatchdogs(input.watchdogs, observed, secrets, platform).failures.length > 0) break;
         await sleep(Math.min(STABILITY_MS, left()));
-        // At least 1 ms: some wait APIs read 0 as "no limit". At least what
-        // is left of the bound 0.6.0's settle had, whatever the window.
-        const bound = Math.max(1, left(), settleStarted + SETTLE_BOUND_MS - Date.now());
-        await driver.settle(bound, { confirming: true });
+        // At least 1 ms: some wait APIs read 0 as "no limit".
+        const bound = Math.max(
+          1,
+          settleStarted + SETTLE_BOUND_MS - Date.now(),
+          Math.min(left() / 2, CONFIRM_MAX_MS),
+        );
+        await driver.settle(bound);
         snapshot = await driver.observe();
         ({ captureErrors, failures } = evaluate(snapshot.root, snapshot.location, true));
         confirmed = captureErrors.length === 0 && failures.length === 0;
@@ -962,9 +982,11 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
      * closed. The window only reads them early, to end a step that already
      * failed: a console error does not turn false by waiting. A step with an
      * observation check is negative, so its confirming settle came right
-     * before this drain: every request that was in flight during that settle
-     * and finished within its bound is in it. A request a timer fires after
-     * that settle returned belongs to the next step.
+     * before this drain: a request that settle still awaited is in it. The
+     * web driver awaits a request for at most 5 s (or the settle's bound, if
+     * longer) from its own start, so a request that ends later than that, or
+     * that a timer fires after that settle returned, belongs to the next
+     * step.
      */
     drain();
     failures.push(...observationFailures(snapshot.root, snapshot.location));

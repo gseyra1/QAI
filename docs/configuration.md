@@ -97,6 +97,13 @@ Setting them straight to `fail` would break whole suites on the day of the
 upgrade, on pre-existing errors — and the team would learn to switch them off,
 which costs more than never having set them.
 
+**`fail` makes every step slower.** A watchdog at `fail` is a negative check on
+every step, verification-only steps included: each one gets the
+[confirming settle](engine.md#negative-checks-must-hold-twice), so that what a
+gesture caused late is charged to its own step. Measured on the replay test
+pages: 0.7–0.8 s more per step on a page that reached network idle, about
+1.5 s more on a page that never does. `warn` costs nothing.
+
 **`allow` is shared by both watchdogs.** A fragment is looked for in the URL
 for `requestFailures` and in the text for `consoleErrors`, so one list covers
 both — and a fragment written for one will silence the other too if it occurs

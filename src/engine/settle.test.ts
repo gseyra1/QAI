@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { chromium } from 'playwright';
-import type { ResolvedTarget, SettleOptions } from '../driver/types.ts';
+import type { ResolvedTarget } from '../driver/types.ts';
 import { serveTiming, type TimingServer } from '../driver/web/timing-pages.ts';
 import { PlaywrightWebDriver } from '../driver/web/PlaywrightWebDriver.ts';
 import type { Resolution } from '../resolution/types.ts';
@@ -25,13 +25,23 @@ class SpyHealer implements Healer {
 
 const button = (name: string): ResolvedTarget => ({ primary: { role: 'button', name } });
 
-/** Records each settle: whether it was a confirming one. */
+/** Records the bound of each settle. */
 class CountingDriver extends PlaywrightWebDriver {
-  readonly settles: boolean[] = [];
+  readonly settles: (number | undefined)[] = [];
 
-  override async settle(timeoutMs?: number, options?: SettleOptions): Promise<void> {
-    this.settles.push(options?.confirming === true);
-    await super.settle(timeoutMs, options);
+  override async settle(timeoutMs?: number): Promise<void> {
+    this.settles.push(timeoutMs);
+    await super.settle(timeoutMs);
+  }
+}
+
+/**
+ * A driver written against 0.6.0's contract, wrapping the web driver: its
+ * `settle` takes the bound only and forwards nothing else.
+ */
+class LegacyWrapper extends PlaywrightWebDriver {
+  override async settle(timeoutMs?: number): Promise<void> {
+    await super.settle(timeoutMs);
   }
 }
 
@@ -216,7 +226,8 @@ describe('replay waits for what the gesture started', () => {
 
   it('does not poll an ambiguous target', async () => {
     const report = await replay(
-      'late?mount=0&count=2',
+      // Missing at first, so the polling starts; ambiguous once mounted.
+      'late?mount=1000&count=2',
       scenario([
         { id: 's1', do: 'open' },
         { id: 's2', do: 'confirm' },
@@ -253,7 +264,7 @@ describe('replay waits for what the gesture started', () => {
 
   // The outcome comes through a channel the click did not open, on a page
   // that never reaches network idle: 0.6.0 looked once, 5 s after the
-  // gesture, and saw it. The confirming settle must look no earlier.
+  // gesture, and saw it. No look may come earlier.
   for (const page of ['channel?mode=longpoll&after=1500', 'channel?mode=poll&every=300&after=1500']) {
     it(`fails "absent" when the rejection arrives late through a channel (${page})`, async () => {
       const report = await replay(
@@ -272,9 +283,89 @@ describe('replay waits for what the gesture started', () => {
     });
   }
 
+  // Optimistic UI: "Sent" at once, rolled back 1.5 s later through a channel
+  // the click did not open. 0.6.0 looked once, after a settle that waited
+  // for network idle, and saw the rollback: the first look must come no
+  // earlier, for positives as for negatives.
+  for (const page of ['channel?mode=longpoll&after=1500', 'channel?mode=poll&every=300&after=1500']) {
+    it(`fails a positive check on an optimistic state rolled back through a channel (${page})`, async () => {
+      const report = await replay(
+        `${page}&silent=1`,
+        scenario([{ id: 's1', do: 'send', expect: 'it is sent' }]),
+        resolution({
+          s1: {
+            actions: [{ kind: 'click', target: button('Send') }],
+            assertions: { 'it is sent': { check: 'textEquals', target: { role: 'text', name: 'Sent' }, value: 'Sent' } },
+          },
+        }),
+      );
+
+      assert.equal(step(report, 's1')?.status, 'failed');
+      assert.match(step(report, 's1')?.failures[0]?.reason ?? '', /no element matches/);
+    });
+
+    it(`fails a positive check held with "absent" on an optimistic state rolled back (${page})`, async () => {
+      const report = await replay(
+        `${page}&silent=1`,
+        scenario([{ id: 's1', do: 'send', expect: ['it is sent', 'no error is shown'] }]),
+        resolution({
+          s1: {
+            actions: [{ kind: 'click', target: button('Send') }],
+            assertions: {
+              'it is sent': { check: 'textEquals', target: { role: 'text', name: 'Sent' }, value: 'Sent' },
+              'no error is shown': { check: 'absent', target: { role: 'alert' } },
+            },
+          },
+        }),
+      );
+
+      assert.equal(step(report, 's1')?.status, 'failed');
+      assert.match(step(report, 's1')?.failures[0]?.reason ?? '', /no element matches/);
+    });
+  }
+
+  it('fails "absent" in a later verification-only step no earlier than 0.6.0 looked', async () => {
+    // The rejection comes 7 s after the click. 0.6.0 spent its settle bound
+    // in each step on this page, so the second step looked about 10 s after
+    // the click and saw it.
+    const report = await replay(
+      'channel?mode=poll&every=300&after=7000',
+      scenario([
+        { id: 's1', do: 'send' },
+        { id: 's2', expect: 'no error is shown' },
+      ]),
+      resolution({
+        s1: { actions: [{ kind: 'click', target: button('Send') }] },
+        s2: { actions: [], assertions: { 'no error is shown': { check: 'absent', target: { role: 'alert' } } } },
+      }),
+    );
+
+    assert.equal(step(report, 's1')?.status, 'passed');
+    assert.equal(step(report, 's2')?.status, 'failed');
+    assert.match(step(report, 's2')?.failures[0]?.reason ?? '', /still present/);
+  });
+
+  it('keeps that verdict for a driver that wraps the web driver with a bound-only settle', async () => {
+    const report = await replay(
+      'channel?mode=poll&every=300&after=1500',
+      scenario([{ id: 's1', do: 'send', expect: 'no error is shown' }]),
+      resolution({
+        s1: {
+          actions: [{ kind: 'click', target: button('Send') }],
+          assertions: { 'no error is shown': { check: 'absent', target: { role: 'alert' } } },
+        },
+      }),
+      {},
+      new LegacyWrapper(() => chromium.launch()),
+    );
+
+    assert.equal(step(report, 's1')?.status, 'failed');
+    assert.match(step(report, 's1')?.failures[0]?.reason ?? '', /still present/);
+  });
+
   it('passes a short-lived confirmation checked with negatives in the same step', async () => {
     const report = await replay(
-      'toast?delay=50&show=800',
+      'toast?delay=50&show=looked',
       scenario([
         {
           id: 's1',
@@ -344,7 +435,7 @@ describe('replay waits for what the gesture started', () => {
 
     assert.equal(report.status, 'passed');
     // One settle per step (s0's and s1's), no confirming one.
-    assert.deepEqual(driver.settles, [false, false]);
+    assert.equal(driver.settles.length, 2);
     // Quiet window plus two frames, resolve and observe. Loose on purpose.
     assert.ok((step(report, 's1')?.durationMs ?? Infinity) < 1500, `step took ${step(report, 's1')?.durationMs} ms`);
   });
