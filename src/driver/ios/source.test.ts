@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { UINode } from '../types.ts';
 import { fixture } from './fake-appium.ts';
+import { renderTree } from '../../generate/render.ts';
 import { readScreen } from './source.ts';
 
 function flatten(node: UINode): UINode[] {
@@ -199,5 +200,231 @@ describe('XCUITest page source → UINode tree', () => {
     assert.equal(screen.elements.get(named(screen.root, 'button', 'Shown').id)?.onScreen, true);
     // Sans attribut bundleId dans la source, le bundle connu du pilote sert.
     assert.equal(screen.location, 'com.example.known');
+  });
+});
+
+/**
+ * Les règles du pilote web, là où la source XCUITest permet de les appliquer
+ * sans ambiguïté ; ailleurs, le jugement de 0.5.0 — une boîte non vide.
+ *
+ * Une boîte vide montre ses enfants que XCUITest dit à l'écran ; elle ne les
+ * cache que si XCUITest les dit hors de l'écran alors qu'une part non vide de
+ * leur cadre est dans ce que montrent leurs ancêtres — la source ne porte pas
+ * `clipsToBounds`, c'est la seule preuve disponible.
+ */
+describe('XCUITest page source → visibility under an empty frame', () => {
+  const app = (body: string, height = 800): string =>
+    '<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" name="A" label="A" ' +
+    `visible="true" x="0" y="0" width="400" height="${height}">${body}</XCUIElementTypeApplication></AppiumAUT>`;
+  const wrapper = (inner: string): string =>
+    `<XCUIElementTypeOther type="XCUIElementTypeOther" visible="true" x="0" y="100" width="400" height="0">${inner}</XCUIElementTypeOther>`;
+  const button = (name: string, attributes: string): string =>
+    `<XCUIElementTypeButton type="XCUIElementTypeButton" name="${name}" label="${name}" ${attributes}/>`;
+
+  it('shows a rendered child through its empty wrapper, and renders both', () => {
+    const xml = app(wrapper(button('Inside', 'visible="true" x="0" y="100" width="100" height="40"')));
+    const screen = readScreen(xml, { mode: 'complete' });
+    const outer = flatten(screen.root).find((node) => node.role === 'group' && node.children.length === 1 && node.rect.height === 0);
+    assert.equal(outer?.state.visible, true);
+    assert.equal(named(screen.root, 'button', 'Inside').state.visible, true);
+    assert.match(renderTree(readScreen(xml, { mode: 'observe' }).root), /button "Inside"/);
+  });
+
+  it('hides what XCUITest reports off screen while it lies inside the application', () => {
+    const xml = app(wrapper(button('Clipped', 'visible="false" x="0" y="100" width="100" height="40"')));
+    assert.equal(named(readScreen(xml, { mode: 'complete' }).root, 'button', 'Clipped').state.visible, false);
+    const observed = readScreen(xml, { mode: 'observe' }).root;
+    assert.equal(flatten(observed).some((node) => node.name === 'Clipped'), false);
+  });
+
+  it('keeps below-the-fold content rendered, as on the web', () => {
+    const xml = app(wrapper(button('Below', 'visible="false" x="0" y="900" width="100" height="40"')));
+    assert.equal(named(readScreen(xml, { mode: 'complete' }).root, 'button', 'Below').state.visible, true);
+  });
+
+  it('infers no clipping outside an empty frame, nor without the visible attribute', () => {
+    const scrolled = app(
+      '<XCUIElementTypeTable type="XCUIElementTypeTable" visible="true" x="0" y="100" width="400" height="200">' +
+        button('Scrolled out', 'visible="false" x="0" y="400" width="100" height="40"') +
+        '</XCUIElementTypeTable>',
+    );
+    assert.equal(named(readScreen(scrolled, { mode: 'complete' }).root, 'button', 'Scrolled out').state.visible, true);
+
+    const bare = app(wrapper(button('No attribute', 'x="0" y="100" width="100" height="40"')));
+    assert.equal(named(readScreen(bare, { mode: 'complete' }).root, 'button', 'No attribute').state.visible, true);
+  });
+
+  /**
+   * Une boîte vide qui rogne ne laisse rien voir : une liste que XCUITest dit
+   * à l'écran prouve que la boîte vide au-dessus ne la rogne pas. La ligne
+   * qu'elle a fait défiler hors de ses bords reste dans la liste, à un geste.
+   */
+  it('keeps a row an inner list scrolled out rendered, even under an empty frame', () => {
+    const xml = app(
+      wrapper(
+        '<XCUIElementTypeTable type="XCUIElementTypeTable" visible="true" x="0" y="100" width="400" height="200">' +
+          button('Scrolled out', 'visible="false" x="0" y="3" width="100" height="40"') +
+          '</XCUIElementTypeTable>',
+      ),
+    );
+    assert.equal(named(readScreen(xml, { mode: 'complete' }).root, 'button', 'Scrolled out').state.visible, true);
+    assert.match(renderTree(readScreen(xml, { mode: 'observe' }).root), /button "Scrolled out"/);
+  });
+
+  /**
+   * Une boîte vide DANS une ligne sortie de sa liste : hors de ce que la liste
+   * montre, XCUITest dit la ligne hors de l'écran parce qu'elle a défilé, pas
+   * parce qu'une boîte vide la rogne. Dans ce qu'elle montre, le repli reste lu.
+   */
+  it('reads clipping only inside what the enclosing list shows', () => {
+    const cell = (y: number, visible: boolean, name: string): string =>
+      `<XCUIElementTypeCell type="XCUIElementTypeCell" visible="${visible}" x="0" y="${y}" width="400" height="88">` +
+      `<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false" x="0" y="0" width="0" height="0">` +
+      button(name, `visible="false" x="290" y="${y + 30}" width="84" height="34"`) +
+      '</XCUIElementTypeOther></XCUIElementTypeCell>';
+    const xml = app(
+      '<XCUIElementTypeTable type="XCUIElementTypeTable" visible="true" x="0" y="91" width="400" height="709">' +
+        cell(3, false, 'Scrolled out row') +
+        cell(200, true, 'Collapsed in a shown row') +
+        '</XCUIElementTypeTable>',
+    );
+    const root = readScreen(xml, { mode: 'complete' }).root;
+    assert.equal(named(root, 'button', 'Scrolled out row').state.visible, true);
+    assert.equal(named(root, 'button', 'Collapsed in a shown row').state.visible, false);
+  });
+
+  it('hides every descendant of a clipped element, even one whose frame lies off screen', () => {
+    const xml = app(
+      wrapper(
+        '<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false" x="0" y="100" width="400" height="80">' +
+          button('Bottom of a collapsed panel', 'visible="false" x="0" y="900" width="100" height="40"') +
+          '</XCUIElementTypeOther>',
+      ),
+    );
+    const screen = readScreen(xml, { mode: 'complete' });
+    assert.equal(named(screen.root, 'button', 'Bottom of a collapsed panel').state.visible, false);
+  });
+
+  /**
+   * La chaîne passe seulement par des éléments rognés eux aussi : un élément de
+   * cadre vide entre l'élément rogné et le descendant la coupe. Hors du cadre
+   * de l'élément rogné, le descendant garde alors le jugement de 0.5.0 ; dans
+   * ce cadre, sous la boîte vide, le repli reste lu.
+   */
+  it('keeps 0.5.0\'s verdict below a zero-frame element inside a clipped one, outside its frame', () => {
+    const xml = (y: number): string =>
+      app(
+        wrapper(
+          '<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false" x="0" y="100" width="400" height="80">' +
+            '<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false" x="0" y="100" width="400" height="0">' +
+            button('Below a zero frame', `visible="false" x="0" y="${y}" width="100" height="40"`) +
+            '</XCUIElementTypeOther></XCUIElementTypeOther>',
+        ),
+      );
+    assert.equal(named(readScreen(xml(900), { mode: 'complete' }).root, 'button', 'Below a zero frame').state.visible, true);
+    assert.equal(named(readScreen(xml(120), { mode: 'complete' }).root, 'button', 'Below a zero frame').state.visible, false);
+  });
+
+  /**
+   * Une liste intérieure sous le pli : la part de l'application qu'elle montre
+   * est une ligne, d'aire nulle. Une ligne qui chevauche son bord n'est pas
+   * rognée pour autant : rien n'est déduit, le jugement de 0.5.0.
+   */
+  it('infers no clipping from a zero-area overlap with what the ancestors show', () => {
+    const xml = app(
+      '<XCUIElementTypeScrollView type="XCUIElementTypeScrollView" visible="true" x="0" y="0" width="400" height="800">' +
+        wrapper(
+          '<XCUIElementTypeScrollView type="XCUIElementTypeScrollView" visible="false" x="0" y="900" width="400" height="300">' +
+            button('Row A', 'visible="false" x="0" y="880" width="400" height="88"') +
+            '</XCUIElementTypeScrollView>',
+        ) +
+        '</XCUIElementTypeScrollView>',
+    );
+    assert.equal(named(readScreen(xml, { mode: 'complete' }).root, 'button', 'Row A').state.visible, true);
+    assert.match(renderTree(readScreen(xml, { mode: 'observe', interactiveOnly: true }).root), /button "Row A"/);
+  });
+
+  /**
+   * Un texte défilé dans sa vue de texte sort du cadre de celle-ci : déplacé,
+   * pas rogné. Toute boîte pleine borne ce que ses descendants peuvent montrer,
+   * sans liste de types qui fassent défiler.
+   */
+  it('reads an element outside the frame of a non-empty ancestor as moved, not clipped', () => {
+    const xml = app(
+      wrapper(
+        '<XCUIElementTypeTextView type="XCUIElementTypeTextView" visible="false" x="0" y="900" width="400" height="200">' +
+          '<XCUIElementTypeLink type="XCUIElementTypeLink" name="Terms" label="Terms" visible="false" x="0" y="600" width="80" height="20"/>' +
+          '</XCUIElementTypeTextView>',
+      ),
+    );
+    const link = flatten(readScreen(xml, { mode: 'complete' }).root).find((node) => node.name === 'Terms');
+    assert.equal(link?.state.visible, true);
+  });
+
+  it('keeps the 0.5.0 verdict where a frame is missing, and infers nothing below it', () => {
+    const frameless = app(
+      '<XCUIElementTypeOther type="XCUIElementTypeOther" name="Frameless" label="Frameless" visible="true">' +
+        button('Under it', 'visible="true" x="0" y="100" width="100" height="40"') +
+        '</XCUIElementTypeOther>',
+    );
+    const root = readScreen(frameless, { mode: 'complete' }).root;
+    assert.equal(flatten(root).find((node) => node.name === 'Frameless')?.state.visible, false);
+    assert.equal(named(root, 'button', 'Under it').state.visible, true);
+
+    const through = app(
+      wrapper(
+        '<XCUIElementTypeOther type="XCUIElementTypeOther" visible="false">' +
+          button('Through a frameless element', 'visible="false" x="0" y="100" width="100" height="40"') +
+          '</XCUIElementTypeOther>',
+      ),
+    );
+    assert.equal(named(readScreen(through, { mode: 'complete' }).root, 'button', 'Through a frameless element').state.visible, true);
+
+    // Une boîte vide plus bas ne relance pas la déduction : ce que montre
+    // l'élément sans cadre, qui a peut-être fait défiler la ligne, est inconnu.
+    const deeper = app(
+      '<XCUIElementTypeScrollView type="XCUIElementTypeScrollView" visible="true">' +
+        wrapper(
+          button('Row 1', 'visible="true" x="0" y="100" width="400" height="88"') +
+            button('Row 7', 'visible="false" x="0" y="400" width="400" height="88"'),
+        ) +
+        '</XCUIElementTypeScrollView>',
+    );
+    assert.equal(named(readScreen(deeper, { mode: 'complete' }).root, 'button', 'Row 7').state.visible, true);
+    assert.match(renderTree(readScreen(deeper, { mode: 'observe', interactiveOnly: true }).root), /button "Row 7"/);
+  });
+
+  /**
+   * Une boîte vide n'est rendue que par ce que XCUITest dit à l'écran, sur un
+   * cadre complet : un enfant sous le pli, une source sans l'attribut
+   * `visible`, ou un enfant à qui manque `x` (lu 0), ne prouvent pas qu'elle ne
+   * le rogne pas. Le jugement de 0.5.0 : elle reste non rendue.
+   */
+  it('renders an empty frame only through a descendant XCUITest reports on screen', () => {
+    const below = app(wrapper(button('Below', 'visible="false" x="0" y="900" width="100" height="40"')));
+    const bare = app(wrapper(button('Bare', 'x="0" y="100" width="100" height="40"')));
+    const partial = app(wrapper(button('Partial', 'visible="true" y="100" width="100" height="40"')));
+    for (const xml of [below, bare, partial]) {
+      const outer = flatten(readScreen(xml, { mode: 'complete' }).root).find((node) => node.role === 'group' && node.rect.height === 0);
+      assert.equal(outer?.state.visible, false);
+    }
+  });
+
+  /**
+   * Rognée d'après sa géométrie, mais un descendant est à l'écran : il
+   * l'emporte. L'élément reste rendu, le jugement de 0.5.0, et son contenu
+   * reste dans l'arbre montré au modèle.
+   */
+  it('keeps an element rendered when a descendant is on screen, whatever its own geometry says', () => {
+    const xml = app(
+      wrapper(
+        '<XCUIElementTypeOther type="XCUIElementTypeOther" name="Panel" label="Panel" visible="false" x="0" y="100" width="400" height="80">' +
+          button('Still on screen', 'visible="true" x="0" y="100" width="100" height="40"') +
+          '</XCUIElementTypeOther>',
+      ),
+    );
+    const root = readScreen(xml, { mode: 'complete' }).root;
+    assert.equal(flatten(root).find((node) => node.name === 'Panel')?.state.visible, true);
+    assert.match(renderTree(readScreen(xml, { mode: 'observe' }).root), /button "Still on screen"/);
   });
 });

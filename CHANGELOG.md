@@ -5,6 +5,8 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 
 ## [Unreleased]
 
+Replay behavior changes: release this as 0.6.0 at least.
+
 ### Added
 
 - **A check that does not use a capture of an earlier step, which its
@@ -38,20 +40,61 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
   digit and no whole value read at this step (a fragment of a title another
   capture read included) is adopted, and finds nothing once that data changes.
 
-### Fixed
-
-- **With the built-in drivers, captures and assertions are verified on the tree
-  replay reads, too.** They were judged on the pruned tree the model is shown
-  only, so a target with no name, unique while resolving, was ambiguous on replay
-  next to an unnamed icon: green, then red, on identical data. A capture must now
-  find the same element on both trees. An assertion must hold on both and read
-  the same elements: the first match for `textEquals`, `numberEquals` and
-  `stateIs`, every element read otherwise; `absent` and `countAtLeast` only have
-  to hold. Nothing the pruned tree alone refused is accepted, and the tree sent
-  to the model does not change. Third-party drivers are resolved as in 0.5.0.
-
 ### Changed
 
+- **Visibility corrects the size of a box where it is safe.** A box of zero
+  size used to make its element invisible, and the tree shown to the model
+  drops an invisible node with its whole subtree. Content inside a
+  `display:contents` wrapper, or inside a container holding only floats, was
+  therefore never shown to the model although the user sees it; a button that is
+  itself `display:contents` was refused at replay as "not visible". Such a
+  wrapper is now visible when its content is, and so is a `visibility:hidden`
+  element whose descendant sets `visibility:visible` again — only where every
+  element from the root down to that content is plain (an allowlist: no
+  positioning out of the flow, no transform, filter, containment, mask, mask
+  border or SVG, outside the top layer), only through content that certainly
+  paints (a background color under the whole box, a border with no image,
+  text, or a descendant that paints in turn; an image, a background image or a
+  form control counts only by its own background color or border, since it may
+  paint nothing), that no `overflow` box clips away and that lies after the
+  page origin, never through content under an ancestor of computed `opacity` 0
+  in Chromium's flat tree, at rest in the viewport or not, nor through text
+  whose color is transparent. An
+  element whose own `opacity` is 0 stays hidden whatever text it holds.
+  Elsewhere the element keeps 0.5.0's verdict. `resolve` shows the target of
+  an action through `display:contents` only, as Playwright acts on it: a link
+  holding only floats is visible in the tree but stays `not-visible` there, as
+  in 0.5.0, rather than a click that waits 30 seconds. See
+  [what `visible` means](docs/driver.md#what-visible-means).
+- **A resolution records the observation it was written under**, in a new
+  `observation` field (5 for this release). The format stays v4: nothing stored
+  changes meaning, and 0.5.x, which ignores the field, still reads every file.
+  `qai check` and `qai run` warn about a file written by 0.5.x or earlier, or
+  observed under an older version; they read a file observed by a newer QAI,
+  and report it. The example resolutions carry the field; their versions do not
+  change. A heal records observation 5 only when every step then replays green;
+  otherwise the file keeps the observation it had, and the warning with it. The
+  schema shipped with 0.5.x does not allow the new key: validate resolution
+  files with the schema of the newest QAI on the team.
+- `OBSERVATION_VERSION` (now 5) numbers the `observation` field. Compare it
+  with the newly exported `observedUnder(resolution)` (`observation`, else
+  `version`), not with `version`: a file written today has `version: 2`.
+  `FORMAT_FLOOR` is exported too.
+- `serializeResolution` and `saveResolution` keep 0.5.0's signature exactly,
+  one each, with the same `length`: passed as a callback, replaced by a value
+  of their own type (a test double, `JSON.stringify`) or curried by arity,
+  they behave as in 0.5.0. They record the current observation.
+- On iOS, a zero-frame element holding a descendant XCUITest reports on screen
+  is rendered, as on the web. Under such an element, a descendant XCUITest
+  reports off screen although a part of its frame of non-zero area lies inside
+  what all its non-empty ancestors show is read as clipped, unless a non-empty
+  element XCUITest reports on screen lies in between. A row an inner list
+  scrolled out, text a text view scrolled, an element missing a frame attribute
+  and everything below it, a descendant below a zero-frame element inside a
+  clipped one and outside what its non-empty ancestors show, and a source
+  without the `visible` attribute keep 0.5.0's verdict. The source
+  does not say whether a view clips, so this is the only evidence; it is not
+  yet validated on a device.
 - A refusal caused by the full tree alone gets one fixed message, which quotes
   nothing from that tree: replay would read another element, so name it by a
   stable part of its name or within a named container rather than with `nth`.
@@ -61,6 +104,128 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 - The built-in drivers are read once per look, the pruned tree being derived
   from the full one. With them, a verification-only step no longer reads the
   screen before it.
+
+### Fixed
+
+- **A `visible` check on collapsed content no longer passes.** Inside a
+  collapsed accordion (`height:0; overflow:hidden`), under `opacity:0`, under
+  `content-visibility:hidden` or inside a closed `<details>`, the children kept
+  their own box and read as visible: `visible` was green and `absent` red
+  although nothing was on screen. Such an ancestor now hides its descendants,
+  which leave the tree, and `resolve` answers `not-visible` on them, except
+  under a transparent ancestor: Playwright hovers the target of an action
+  before acting, and a script may lift that opacity then (row actions revealed
+  by a class or a `data-hovered` attribute set on `mouseenter` or
+  `pointerenter`, as AG Grid, React Aria and Headless UI do, or by an inline
+  opacity), so `resolve` keeps 0.5.0's verdict there, and a button in a
+  transparent toast at rest is clicked as in 0.5.0. Each rule has its own
+  condition. A clipping box hides only through a plain path: an `absolute`,
+  `fixed` or `sticky` element under it, anything under a transformed,
+  filtered, contained, masked, SVG, `content-visibility:auto` or top-layer
+  element between them, a clipping box that is itself transformed or
+  contained, a `fieldset`, which paints its legend outside its clipping, and a
+  box while it or its parent animates (a delayed entrance by `max-height` or
+  a grid track), keep 0.5.0's verdict. `opacity:0` hides through anything but
+  the top layer (a modal, a popover, a fullscreen element, or one of them
+  during its exit transition, `overlay: auto`) and what is displayed as a
+  ruby annotation (`display: ruby-text`, an `rt` by default), which Chromium
+  paints under an inline transparent ancestor, nor into SVG content, which
+  keeps 0.5.0's verdict, and only from an element at
+  rest in the viewport: its whole box inside, and inside what its
+  ancestors' `overflow` boxes show, its top in the upper three quarters
+  unless `fixed`, no animation or transition of its own under way, and no
+  style rule under `:hover`, `:focus`, `:focus-within`, `:focus-visible` or
+  `:active` that sets its `opacity`, an animation or a custom property. The descendants of any other
+  transparent element keep 0.5.0's verdict, since a scroll, a delay an
+  animation or a transition exposes, or a gesture may still reveal them: a
+  section revealed on scroll (AOS, Framer
+  Motion `whileInView`, `animation-timeline: view()`), below the fold,
+  scrolled past, beside the viewport, too tall for it, just entering it or
+  outside what an inner scroll container shows, an item a staggered entrance
+  has not reached, and a layer revealed on hover or focus (a quick view over a
+  product card, a CSS-only menu, the actions of a table row), which Playwright
+  hovers before clicking. So do those of a transparent root or `body`,
+  whatever its geometry: a page waiting to show itself (an A/B-testing
+  prehiding or anti-flicker snippet such as `body { opacity: 0 !important }`
+  or `.async-hide` on the root, a page fade-in), which a script lifts, at
+  times seconds after the network is idle. So do those of every transparent
+  element of a page with a style sheet it cannot read (from another origin without CORS, a font
+  service's included, or an `@import` still loading), a gesture rule nested in
+  another rule or in `@scope`, or a gesture in a `:not()` list or behind an
+  `:is()` or a `:where()` in one, and those of one in a shadow root or in
+  slotted content. Known limits: a reveal still to come under an element
+  already at rest there (a trigger past three quarters of the viewport, a
+  stagger driven by script frame by frame, a reveal a script plays on hover or
+  focus, such as a `mouseenter` handler, a reveal a timer plays, a class or an
+  inline opacity set by script after a delay) reads as hidden until it comes
+  (`absent` passes, `visible` waits), and
+  the model is not shown what such a script reveals, though `resolve` still
+  finds it; a clipping box whose entrance animates another ancestor than its
+  parent reads as clipping until it opens. Skipped content is what Chromium's
+  `checkVisibility()` reports, through anything. No rule crosses a shadow root,
+  slotted content included, except `checkVisibility()`: an open root, a closed
+  root, and the user-agent roots of `details`, `select`, `optgroup`, `option`,
+  `marquee`, `object` and `embed`, whose parts a style sheet can move or hide.
+  The page cannot see a closed root: whenever a verdict differs from 0.5.0's,
+  the web driver asks Chromium for the list over the DevTools protocol. Without
+  it (another browser, or a page deeper than about 150 levels through shadow
+  roots and iframes, which Chromium fails to list), every element that can
+  carry a shadow root counts as a host, and nearly everything keeps 0.5.0's
+  verdict.
+- The content of a closed `<details>` was shown to the model as visible.
+- **With the built-in drivers, captures and assertions are verified on the tree
+  replay reads, too.** They were judged on the pruned tree the model is shown
+  only, so a target with no name, unique while resolving, was ambiguous on replay
+  next to an unnamed icon: green, then red, on identical data. A capture must now
+  find the same element on both trees. An assertion must hold on both and read
+  the same elements: the first match for `textEquals`, `numberEquals` and
+  `stateIs`, every element read otherwise; `absent` and `countAtLeast` only have
+  to hold. Nothing the pruned tree alone refused is accepted, and this check
+  does not change the tree sent to the model. Third-party drivers are resolved
+  as in 0.5.0.
+
+Every web verdict is checked on Chromium against what it paints: each finding
+of the three review rounds of this change and of every review of its prudent
+form, the measurement bench's traps, and a page of exotic CSS
+(positioning, transforms, SVG, top layer, `content-visibility:auto`, shadow
+DOM, iframes) in `fixtures/visibility/`. A verdict is either 0.5.0's or the
+painted truth, never one that is both new and wrong; where a rule's path is not
+plain, it is 0.5.0's.
+
+The visibility change was compared with 0.5.0's on every screen the example
+scenarios observe — the three shop scenarios against the healthy demo and each
+of its four regressions, the library scenario — and on the driver test page:
+76 screens, each read as a full and a pruned tree, 36 distinct trees. It was
+compared on the six iOS sources in each mode too. Every tree, full and pruned, is identical to 0.5.0's: these pages use none
+of the affected layouts, so no replay verdict changes. The new tests of each
+changed case fail on 0.5.0's observation.
+
+Cost, measured on Chromium against 0.5.0 on pages of 9,000 to 10,000 elements
+(median of 15 interleaved reads, full and pruned tree alike). The collector
+alone, in the page: +16 to +20 % on a page of cards, on one made of components
+with open shadow roots and slots, and when half of the cards sit under
+`opacity:0`; about +65 % when half of the cards sit in collapsed boxes, since
+every element under a clipping box is checked against the allowlist; about
++70 % when every card sits in a `display:contents` wrapper, since each wrapper
+looks for a descendant that paints. When a verdict differs from 0.5.0's, the
+driver also asks Chromium for the closed shadow roots, a walk of the whole DOM
+paid on each such look (80 to 150 ms on these pages), and marks each closed
+host once per document. A whole `observe()`, where sending the tree dominates
+(0.4 to 0.6 s with 0.5.0): +2 to +3 % on the cards and the components, +32 %
+with the `display:contents` wrappers, +25 to +28 % on 1,000 cards beside one
+such wrapper, whether none, 100 or all of them sit in closed shadow roots,
++23 to +28 % when half of the cards sit under `opacity:0`, mostly below the
+fold (only content at rest in the viewport is hidden, so the tree sent barely
+shrinks, and the list is asked for on each look), and 12 to 15 % less where
+half of the cards sit in collapsed boxes, since the tree sent is smaller. When
+a transparent element with element children is at rest in the viewport, every
+rule of the page's style sheets is read once per look for gesture rules: about
+10 ms per 5,000 rules in the collector, 10 to 15 ms in a whole `observe()`; a
+transparent element with no element child (the hidden input of a styled
+checkbox) never triggers it. On ordinary pages of 400
+to 1,700 elements with one `display:contents` wrapper, the list alone makes
+each `observe()` 10 to 50 ms slower, a third to a half more than with 0.5.0: it
+is asked for again on every such look, even when the page has not changed.
 
 ## [0.5.0] - 2026-11-04
 

@@ -41,6 +41,277 @@ a second "Valider" button, a test that "passes" by silently clicking the wrong
 one is worse than no test at all. The driver refuses to choose and reports the
 match count.
 
+## What `visible` means
+
+`state.visible` is what the user can see once the page is scrolled to it:
+**rendered**, even below the fold. `visible` and `absent` checks read it, the
+tree shown to the model leaves out every invisible node with its whole
+subtree, and `resolve()` answers `not-visible` on it — judging the target of
+an action as Playwright acts on it (below).
+
+QAI 0.5.0 judged each element on its own box: visible when the box is not
+empty, and its own style is neither `display:none`, `visibility:hidden` nor
+`opacity:0`. An empty box alone decides nothing, though:
+
+| Page | Empty box | Its content |
+|---|---|---|
+| `display:contents` wrapper | yes, no box at all | visible: the wrapper is visible through it |
+| container holding only floats | zero height, `overflow:visible` | visible, and so is the container |
+| `height:0; overflow-x:clip; overflow-y:visible` | zero height, does not clip vertically | visible |
+| collapsed accordion, `height:0; overflow:hidden` | zero height, clips | hidden: the children keep their own box, the ancestor decides |
+
+Since observation 5, three rules correct 0.5.0's judgment, each only where the
+path between the element and what decides it is **plain** for that rule.
+Everywhere else the element keeps 0.5.0's verdict, true or false. Emulating how
+the browser paints every CSS property does not converge; an allowlist does.
+
+- **Hidden by an empty box that clips**: a block, flow-root, list-item,
+  inline-block, flex or grid box whose padding box (borders excluded) is empty
+  on an axis where `overflow` is `hidden`, `clip`, `auto` or `scroll`, with no
+  `overflow-clip-margin`, hides its descendants — when every element from the
+  descendant up to that box, both included, is plain. Nothing on such a path
+  can carry content out of the box, so the box clips all of it. The root never
+  clips, and neither does `body` while the root leaves its own overflow
+  `visible`: it is propagated to the viewport. A `fieldset`, which paints its
+  legend outside its own clipping, is not such a box. Nor is a box while it or
+  its parent has an animation or a transition of its own running, pending or
+  paused (`getAnimations()`): a delayed entrance by `max-height`, or by the
+  parent grid's `grid-template-rows`, may still open it.
+- **Hidden by opacity, or skipped**: an HTML element with `opacity:0` is
+  hidden, whatever it holds. So are its descendants when it is at rest where
+  the user already looks: its whole border box inside the viewport and inside
+  the padding box of every ancestor whose `overflow` is not `visible` (an inner
+  scroll container), its top edge in the upper three quarters of the
+  viewport's height unless it is `fixed` (a scroll does not move it), no
+  animation or transition of its own running, pending or paused
+  (`getAnimations()`), and no gesture rule that may lift it: no style rule
+  under `:hover`, `:focus`, `:focus-within`, `:focus-visible` or `:active`
+  that sets `opacity`, an animation, or a custom property, and whose selector,
+  that pseudo-class read as always true, matches the element (or, for a custom
+  property, which is inherited, the element or an ancestor). Playwright
+  hovers its target before clicking it, so a layer revealed on hover (a quick
+  view over a product card, `opacity-0 group-hover:opacity-100`, a CSS-only
+  menu, the actions of a table row) shows what it holds. Anywhere else a
+  scroll, a delay an animation or a transition exposes, or a gesture may
+  still reveal it — a section revealed on scroll (AOS, Framer Motion
+  `whileInView`, an IntersectionObserver, `animation-timeline: view()`),
+  whether below the fold, scrolled past, beside the viewport, too tall to fit
+  in it, just entering it or outside what an inner scroll container shows, an
+  item a staggered entrance has not reached, a layer a hover or a focus
+  reveals —, and its descendants keep 0.5.0's verdict: the user sees them once
+  there. The root and `body` are never at rest, whatever their geometry: a
+  transparent root or `body` is a page waiting to show itself (an A/B-testing
+  prehiding or anti-flicker snippet, such as `body { opacity: 0 !important }`
+  or the `.async-hide` class on the root, a page fade-in), and what it holds
+  keeps 0.5.0's verdict. Every style sheet of the document is
+  read for this, `@media`, `@supports`, `@layer` and `@import` included, and
+  the sheets the document adopts. When one cannot be read (from another
+  origin without CORS, a font service's included, or an `@import` still
+  loading), a gesture rule is nested in another rule or in `@scope`, its
+  selector depending on its parent, or a gesture sits in a `:not()` other than
+  a lone `:not(:hover)` (a list, `:not(:hover, :focus-within)`, or an `:is()`
+  or a `:where()` inside it), no transparent element of the page is at
+  rest. Nor is one in a shadow root, or in what a host slots, whose sheets the
+  page cannot read. Under an element at rest, the descendants are hidden
+  unless the descendant, or an element in between, is in the top layer (a
+  modal `<dialog>`, an open popover, the fullscreen element, or one of them
+  still painted there during its exit transition, which Chromium reports as
+  `overlay: auto`) or is displayed as a ruby annotation (`display: ruby-text`,
+  as an `rt` is by default): the top layer escapes its ancestors' opacity, and
+  Chromium paints an annotation under a transparent inline ancestor; an `rt`
+  displayed otherwise is not. Positioning or transforms do not escape it; SVG
+  content keeps 0.5.0's verdict, since what Chromium paints of it there varies
+  with the platform.
+  `opacity` does not apply to a `display:contents` element, which has no box.
+  Content Chromium skips is hidden too, as `checkVisibility()` reports it,
+  through any element: under `content-visibility:hidden` where it applies (not
+  on a `display:contents` element, an inline box, a table row or an SVG group),
+  or in a closed `<details>` unless a style sheet shows its
+  `::details-content`.
+- **Shown by a descendant**: an element 0.5.0 judged hidden for its empty box
+  or its `visibility:hidden` (a `display:contents` wrapper, a container holding
+  only floats, a parent whose child sets `visibility:visible` again, bare text
+  in a box-less element) is visible when a descendant paints by these rules,
+  every element from the root down to that descendant is plain and none of them
+  is transparent (an HTML element with a box and `opacity:0`, at rest or not:
+  bare text under it is never painted, even where a scroll may still reveal
+  it), and the descendant's box (or the text's line) lies, in part at least,
+  inside the padding box of every ancestor whose `overflow` is not `visible`
+  and after the origin of the page, where a scroll can bring it. A box 0.5.0
+  judged visible counts only if its `visibility` is `visible`, no ancestor in
+  Chromium's flat tree has a computed `opacity` of 0 (`checkVisibility()`,
+  which also counts a `display:contents` ancestor), and it certainly paints: a
+  background color that is not transparent, under its whole box
+  (`background-clip: border-box`), a visible border with no border image, bare
+  text of its own, or a descendant that paints in turn. An image, a background
+  or border image, a `video`, a `canvas`, an `iframe` or a form control count
+  only by their own background color or border, as a text field drawn with its
+  default border does: an image may fail to load or be transparent, and a field
+  with neither paints only its value. A shadow or an outline alone does not
+  count. Bare text counts only if its `color` and `-webkit-text-fill-color` are
+  not transparent. Never through a descendant that kept 0.5.0's verdict, nor
+  through content a box clips away, shifted out of it or scrolled out of view.
+
+An element is **plain** when it is an HTML element (not SVG) with `position`
+`static` or `relative` (`static` only, on a `display:contents` element; the top
+layer is always positioned), no `transform`, `translate`, `rotate`, `scale`,
+`perspective` or `transform-style: preserve-3d`, no `filter` or
+`backdrop-filter`, `contain: none`, `container-type: normal`,
+`will-change: auto`, `offset-path: none`, `content-visibility: visible`, no
+`clip-path`, `mask-image` or `-webkit-mask-box-image` (mask border),
+`overlay: none`, `zoom: 1`, and clips no empty axis unless it is a clipping box
+as above. When unsure, it is not plain.
+
+A shadow root is a boundary. The children of a host — slotted, or the top of
+its shadow root — are painted through a tree the walk does not see: nothing
+their ancestors decide applies to them, and nothing is shown through them. Only
+`checkVisibility()`, native, crosses it. A host is an element with an open
+shadow root, an element with a closed one, or an element Chromium renders
+through a user-agent shadow root that places its children, whose parts a style
+sheet can move or hide (`::details-content`, `::picker(select)`): `details`,
+`select`, `optgroup`, `option`, `marquee`, `object`, `embed`.
+
+A closed shadow root, declarative or not, on any element, cannot be seen from
+the page. Chromium lists them: whenever a verdict differs from 0.5.0's, the
+driver asks it for every closed root of the page over the DevTools protocol
+(`DOM.describeNode`), marks in the page each host it has not marked there yet,
+and reads the page again if a new host turns up. Knowing one more host can only
+bring verdicts back to 0.5.0's, so a read in which every verdict is 0.5.0's
+needs no list. Without the list — a browser other
+than Chromium, or a protocol error —, every element that can carry a shadow
+root counts as a host: a custom element, `article`, `aside`, `blockquote`,
+`body`, `div`, `footer`, `h1` to `h6`, `header`, `main`, `nav`, `p`, `section`
+and `span`. Since `body` is one, nearly every element then keeps 0.5.0's
+verdict.
+
+**Where a rule's path is not plain, QAI keeps 0.5.0's verdict for that rule.**
+None of these reads differently from 0.5.0:
+
+- for the clipping rule, an `absolute`, `fixed` or `sticky` element under a
+  clipping box, whether the box clips it or not (visible, as in 0.5.0), and
+  anything under a transformed, filtered, contained, masked, `clip-path`,
+  `content-visibility:auto`, SVG or top-layer element between it and the
+  clipping box;
+- what a clipping box that is not plain holds: a transformed box (a rotation
+  swaps its axes), `contain: paint`, `content-visibility:auto` (on screen or
+  far from it), an `overflow-clip-margin`, a `fieldset` (its legend and its
+  content alike), a box that it or its parent animates;
+- for opacity, a modal, a popover or the fullscreen element under a
+  transparent ancestor, and what they hold; a ruby annotation and what it
+  holds, under any transparent ancestor (Chromium hides it under a block one);
+  whatever a transparent element that is not at rest in the viewport holds
+  (below the fold, above it after a scroll, beside it, taller than it, its top
+  in the lowest quarter of the viewport unless `fixed`, wholly or partly
+  outside what an inner scroll container shows, with an animation or a
+  transition of its own under way, or a gesture rule that may lift it: a
+  layer revealed on hover, a menu, row actions, suggestions shown on focus), a
+  transparent toast inside a `fixed` toaster near the bottom of the viewport
+  included; whatever a transparent root or `body` holds, whatever its
+  geometry (an A/B-testing prehiding or anti-flicker snippet, a page
+  fade-in); what every transparent element of a page holds when one of its
+  style sheets cannot be read or is still loading, a gesture rule is nested or
+  in `@scope`, or a gesture sits in a `:not()` list or behind an `:is()` or a
+  `:where()` in one; and what a transparent element holds in a shadow root or
+  in what a host slots;
+- for the shown-by-a-descendant rule, a wrapper whose path, from the root to
+  the descendant that would show it, is not plain, or whose content a box clips
+  away: a container of floats under a transform, a `display:contents` element
+  under a positioned one, a button painted by an SVG icon, a wrapper inside a
+  popover or a modal, the box-less wrapper of a modal, a wrapper whose content
+  is shifted or scrolled out of an `overflow` box or lies before the page
+  origin, a wrapper whose content sits under a transparent ancestor, at rest in
+  the viewport or not (bare text in a box-less element, or overflowing a
+  zero-height block, included), or under a transparent `display:contents` one,
+  a wrapper whose content paints nothing QAI reads (an empty box,
+  transparent text, a shadow, a pseudo-element) or may paint nothing (an image,
+  loaded or not, a background or border image, a form control with neither
+  background color nor border, a color clipped to the padding box or the
+  text);
+- what lies behind a shadow boundary, open or closed: a clipping box or
+  `opacity:0` inside or above a shadow root hides nothing across it, a modal,
+  a popover, a `fixed` or an `absolute` element inside one stays visible, and a
+  host with no box is not shown through what it slots.
+
+On such a path a visible element can sit under an invisible one, as in 0.5.0:
+the full tree's render leaves it out with its ancestor, while the pruned tree
+the model receives keeps it whenever the invisible wrappers above it are
+anonymous and hold only it.
+
+`resolve()` describes one element without walking the page, so it judges its
+ancestors first: an element is judged the same way in the full tree and alone.
+Elements with `aria-hidden` stay out of the tree, but a wrapper with no box
+still counts them when deciding whether it is shown. The tags the tree never
+renders (`script`, `style`, `link`…) never count.
+
+**The target of an action.** `resolve()` serves only the targets of actions
+(click, hover, fill, select, upload, scroll), and judges them as Playwright
+acts on them. Two rules then keep 0.5.0's verdict:
+
+- the opacity rule does not reach a target from a transparent ancestor.
+  Playwright hovers its target before acting, and a script may lift the
+  ancestor's opacity then: row actions revealed by a class or a data attribute
+  set on `mouseenter` or `pointerenter` (AG Grid's `ag-row-hover`, React Aria's
+  `data-hovered`, Headless UI's `data-hover`) or by an inline `opacity`
+  (Framer Motion's `whileHover`), none of which a style rule shows. A banner a
+  timer is about to fade in is acted on as in 0.5.0 too, and so is a button in
+  a transparent toast at rest that nothing reveals: Playwright clicks it.
+  The target's own `opacity:0`, an empty clipping box and skipped content
+  still make it `not-visible`;
+- a target 0.5.0 judged hidden for its empty box or its `visibility:hidden` is
+  shown by a descendant only through `display:contents`: Playwright acts on a
+  box, or through `display:contents`, and waits 30 seconds on anything else (a
+  link that holds only floats, a `visibility:hidden` element whose child is
+  visible again). `resolve()` answers `not-visible` there, as in 0.5.0, so the
+  repair stage can run, although the tree shows the element.
+
+`observe()`, which the checks and the model read, is not affected.
+
+Not covered, as in 0.5.0: content clipped by `clip`, `clip-path`, a `mask` or a
+box of 1×1 pixel (the usual "visually hidden" class), content covered by
+another element, content scrolled out of an inner scroll container. These read
+as visible, and so does the content of a transparent element that lies, even
+in part, outside what an inner scroll container shows.
+
+Two costs of the closed-root list, known limits. The list is asked for again on
+every look where a verdict differs from 0.5.0's, even if the page has not
+changed, and one `display:contents` wrapper, collapsed accordion or container
+of floats is enough: measured on ordinary pages of 400 to 1,700 elements with
+one such wrapper, each `observe()` takes 10 to 50 ms longer, a third to a half
+more than with 0.5.0. And Chromium fails to list the closed roots of a page
+whose tree, counted through shadow roots and same-process iframes, is deeper
+than about 150 levels (`DOM.describeNode` hits its nesting limit): every look
+on such a page then falls back to counting every element that can carry a
+shadow root as a host, so nearly every verdict is 0.5.0's again, the collapsed
+accordion and the transparent toast at rest included, and pays the failed list
+each time. A third cost: when a transparent element that has element children
+is at rest in the viewport (its geometry and its animations alone decide
+this), every rule of every style sheet of the page is read on each look, for
+gesture rules: about 10 ms for 5,000 rules in the collector, 10 to 15 ms for a
+whole `observe()`. A transparent element with no element child (the hidden
+native input of a styled checkbox, a bare text) never makes it read them.
+
+Wrong under the opacity rule, a known limit: the descendants of a transparent
+element at rest in the viewport as above read as hidden even when a reveal is
+still to come — one that waits until its element is past three quarters of the
+viewport (a GSAP ScrollTrigger `start: "top center"`), a staggered entrance
+driven by script frame by frame (GSAP's `stagger`, which writes an inline
+`opacity` and exposes no animation), a reveal a script plays on a pointer or
+focus event (a `mouseenter` handler that sets a class or an inline `opacity`),
+which no style rule shows, or a reveal a timer plays (a class or an inline
+`opacity` set by script after a delay: a delayed banner, a promo bar, a
+newsletter prompt), which exposes no animation until it starts. Scrolling a
+little further, waiting or hovering shows them; until then `visible` fails and
+`absent` passes on them, and the tree shown to the model leaves them out, so
+generation cannot pick a control only such a script reveals. `resolve()` still
+finds them as the target of an action, as above, so a click 0.5.0 replayed
+through a script-driven hover replays the same.
+
+Wrong under the clipping rule, a known limit: only the clipping box's own
+animations and its parent's are read. A delayed entrance that animates
+another ancestor (a grandparent's grid track), or an element in a shadow root
+above it, leaves the box clipping: its content reads as hidden until it
+opens, as it is at that instant.
+
 ## Uploading a file
 
 ```json
@@ -251,9 +522,29 @@ normalized tree with the role table above, and:
   is ambiguous. `fallback.selector` is web-only and ignored;
 - **heading** — a `StaticText` (or `Other`) carrying the `Header` trait;
 - **state** — `visible` means **rendered**, as on the web: present with a
-  non-empty frame, even below the fold. XCUITest's own `visible` attribute
-  means on screen; it only decides whether `scrollTo` must scroll. `enabled`,
-  switch value `1`/`0` as `checked`, the `Selected` trait as `selected`;
+  non-empty frame, even below the fold, as in 0.5.0, corrected only where the
+  source leaves no doubt. XCUITest's own `visible` attribute means on screen; it
+  decides whether `scrollTo` must scroll, and two things more. A zero-frame
+  element holding a descendant XCUITest reports on screen is rendered (a
+  zero-frame SwiftUI container shows its children); a descendant that is only
+  rendered, below the fold, proves nothing, since the empty frame might clip
+  it. The source carries no `clipsToBounds`, so under an ancestor with an empty
+  frame, an element XCUITest reports off screen although a part of its frame of
+  non-zero area lies inside what all its non-empty ancestors show is read as
+  clipped — a collapsed container — and is not rendered, with its descendants
+  XCUITest also reports off screen, as long as every element in between is
+  read as clipped too: below a zero-frame element inside the clipped one, a
+  descendant outside what its non-empty ancestors show keeps 0.5.0's verdict.
+  Only with complete frames (an element missing one keeps 0.5.0's verdict, and
+  nothing is inferred below it, at any depth), with no non-empty frame XCUITest
+  reports on screen in between (that frame proves the empty one does not clip),
+  and never from an overlap of zero area: outside what a non-empty ancestor shows, the element was scrolled or
+  moved away, not clipped. A row an inner list scrolled out of its bounds stays
+  rendered, and so does text a text view scrolled. A descendant XCUITest
+  reports on screen keeps its ancestors rendered. Without the `visible` attribute in the source, the
+  0.5.0 judgment applies. Hidden and transparent views need no rule, UIKit
+  already leaves them out of the accessibility tree. `enabled`, switch value
+  `1`/`0` as `checked`, the `Selected` trait as `selected`;
 - **value** — never the value of a `SecureTextField`, as `type=password` on
   the web. A text field whose value equals its placeholder is empty;
 - **location** — `<bundle id>/<on-screen navigation bar title>`, or the bundle
@@ -347,7 +638,10 @@ On real screens covering a navigation bar, a table longer than the screen, a
 
 - [ ] elements carry `traits`, `placeholderValue` and `visible`;
 - [ ] cells below the fold have a non-zero `width` and `height` — QAI reads a
-  zero frame as not rendered;
+  zero frame with no descendant on screen as not rendered;
+- [ ] in a collapsed container (zero height, `clipsToBounds`), the children
+  report `visible="false"` — QAI relies on it to hide them; if they report
+  `true`, collapsed content reads as visible;
 - [ ] the dump looks like `fixtures/ios/*.xml`, which the driver is tested
   against. Any difference is a finding.
 
@@ -390,5 +684,7 @@ the XPath latency with its node count.
 Implement `Driver` from `src/driver/types.ts`, then pass the same test suite
 as the web driver: `src/driver/web/PlaywrightWebDriver.test.ts` covers
 normalization, geometry, exclusion of hidden nodes, states, resolution,
-ambiguity, fallback, observable action, refused capability. It is the de facto
-conformance test of the contract.
+ambiguity, fallback, observable action, refused capability, and
+`src/driver/web/visibility.test.ts` what [`visible` means](#what-visible-means),
+checked against what Chromium paints on the pages of `fixtures/visibility/`.
+They are the de facto conformance test of the contract.

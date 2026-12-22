@@ -3,7 +3,8 @@ import { describe, it } from 'node:test';
 import type { AppliedHeal } from '../engine/run.ts';
 import { applyHeals } from './apply.ts';
 import { loadResolution, parseResolution } from './load.ts';
-import { serializeResolution } from './save.ts';
+import { OBSERVATION_VERSION } from './types.ts';
+import { saveResolution, serializeResolution, serializeResolutionUnder } from './save.ts';
 
 const EXAMPLE = 'examples/.qai/resolutions/checkout-guest.web.json';
 
@@ -74,6 +75,41 @@ describe('sérialisation d\'une résolution', () => {
     );
 
     assert.ok(changed <= 6, `${changed} lignes de diff, attendu au plus 6`);
+  });
+
+  /**
+   * La signature de 0.5.0 se passe en rappel : l'index que `map` fournit en
+   * second argument ne doit jamais s'écrire comme observation — 0 donnait un
+   * fichier illisible, 1 à 4 un faux avertissement d'observation périmée. Le
+   * rappel compile comme en 0.5.0 (voir cli.pack.test.ts, sur les types
+   * publiés) et n'écrit que l'observation courante.
+   */
+  it('se passe en rappel à map sans écrire l\'index comme observation', async () => {
+    const resolution = await loadResolution(EXAMPLE);
+    const direct = serializeResolution(resolution);
+    const mapped = [resolution, resolution, resolution].map(serializeResolution);
+    // `Map#forEach` passe la clé en second, un itéré à la lodash aussi.
+    const keyed: string[] = [];
+    new Map([['a', resolution]]).forEach((value, key, map) => keyed.push((serializeResolution as (...args: unknown[]) => string)(value, key, map)));
+    for (const written of [...mapped, ...keyed]) {
+      assert.equal(written, direct);
+      assert.equal(parseResolution(written).observation, OBSERVATION_VERSION);
+    }
+  });
+
+  /**
+   * Une curryfication à la lodash ou à la Ramda lit `length` : un paramètre de
+   * plus, et `curry(serializeResolution)(r)` rend une fonction au lieu du texte.
+   */
+  it('garde la signature de 0.5.0 : un seul paramètre, deux pour l\'écriture sur disque', () => {
+    assert.equal(serializeResolution.length, 1);
+    assert.equal(saveResolution.length, 2);
+  });
+
+  it('écrit en interne l\'observation demandée, et aucune sur null', async () => {
+    const resolution = await loadResolution(EXAMPLE);
+    assert.equal(parseResolution(serializeResolutionUnder(resolution, 3)).observation, 3);
+    assert.doesNotMatch(serializeResolutionUnder(resolution, null), /"observation"/);
   });
 
   it('signale une dégradation du ciblage dans la note', async () => {

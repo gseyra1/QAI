@@ -1,4 +1,5 @@
-import type { Browser, Locator as PWLocator, Page } from 'playwright';
+import { randomUUID } from 'node:crypto';
+import type { Browser, CDPSession, Locator as PWLocator, Page } from 'playwright';
 import type {
   Action,
   Capabilities,
@@ -53,10 +54,12 @@ export class DriverError extends Error {
 interface CollectOptions {
   interactiveOnly: boolean;
   maxDepth?: number;
+  action?: boolean;
 }
 
 interface PageGlobals {
-  __qaiCollect?: (root: Element, options: CollectOptions) => UINode;
+  __qaiCollect?: typeof collectTree;
+  __qaiClosedHosts?: WeakSet<Element>;
 }
 
 /**
@@ -64,7 +67,82 @@ interface PageGlobals {
  * s'exécute dans la page, où aucun module du projet n'existe et où aucune
  * fonction du contexte Node ne peut être transmise.
  */
-const COLLECTOR_SOURCE = `(() => { globalThis.__qaiCollect = ${collectTree.toString()}; })()`;
+const COLLECTOR_SOURCE = `(() => { globalThis.__qaiCollect = ${collectTree.toString()}; globalThis.__qaiClosedHosts ??= new WeakSet(); })()`;
+
+/**
+ * Range les éléments parmi les hôtes de racine fermée de la page, y laisse la
+ * marque de ceux qu'on sait rangés ; rend le nombre de nouveaux.
+ */
+const MARK_CLOSED_HOSTS =
+  'function (mark, ...hosts) { const known = (globalThis.__qaiClosedHosts ??= new WeakSet()); const added = hosts.filter((host) => !known.has(host)); added.forEach((host) => known.add(host)); globalThis.__qaiClosedMark = mark; return added.length; }';
+
+/** Ce que `DOM.describeNode` dit d'un nœud, réduit à ce qu'on en lit. */
+interface DomNode {
+  backendNodeId: number;
+  children?: DomNode[];
+  shadowRoots?: DomNode[];
+  shadowRootType?: string;
+}
+
+/** Les hôtes déjà rangés, par leur identifiant Chromium, et la marque laissée avec eux dans la page. */
+export interface MarkedHosts {
+  mark?: string;
+  hosts: Set<number>;
+}
+
+/**
+ * Une racine shadow fermée ne se voit pas de la page, déclarative ou non :
+ * Chromium seul la liste. Chaque hôte est rangé dans `__qaiClosedHosts`, que
+ * le collecteur reçoit : ce qu'il slotte passe une frontière, et garde le
+ * jugement de 0.5.0. Vrai si un hôte s'y ajoute. Un hôte déjà rangé (`marked`)
+ * n'est pas relu tant que la page porte la marque laissée avec lui : la liste
+ * coûte un parcours du DOM, pas un aller-retour par hôte.
+ */
+export async function markClosedHosts(session: CDPSession, marked: MarkedHosts = { hosts: new Set() }): Promise<boolean> {
+  const objectGroup = 'qai-closed-hosts';
+  const idOf = (remote: { objectId?: string }): string => {
+    if (remote.objectId === undefined) throw new Error('Chromium returned no object');
+    return remote.objectId;
+  };
+  try {
+    const { result } = await session.send('Runtime.evaluate', { expression: 'document', objectGroup });
+    const { node } = await session.send('DOM.describeNode', { objectId: idOf(result), depth: -1, pierce: true });
+    // Un identifiant ne vaut que dans son processus : un autre document peut
+    // réemployer ceux du précédent. Seule la marque dit que la page a reçu ces hôtes.
+    const seen = await session.send('Runtime.evaluate', { expression: 'globalThis.__qaiClosedMark', returnByValue: true });
+    if (marked.mark === undefined || seen.result.value !== marked.mark) {
+      marked.mark = randomUUID();
+      marked.hosts.clear();
+    }
+    const hosts: number[] = [];
+    const visit = (each: DomNode): void => {
+      if (each.shadowRoots?.some((shadow) => shadow.shadowRootType === 'closed') === true && !marked.hosts.has(each.backendNodeId)) {
+        hosts.push(each.backendNodeId);
+      }
+      each.children?.forEach(visit);
+      each.shadowRoots?.forEach(visit);
+    };
+    visit(node);
+    if (hosts.length === 0) return false;
+    const objects = await Promise.all(hosts.map((backendNodeId) => session.send('DOM.resolveNode', { backendNodeId, objectGroup })));
+    const added = await session.send('Runtime.callFunctionOn', {
+      objectId: idOf(result),
+      functionDeclaration: MARK_CLOSED_HOSTS,
+      arguments: [{ value: marked.mark }, ...objects.map(({ object }) => ({ objectId: idOf(object) }))],
+      returnByValue: true,
+    });
+    for (const host of hosts) marked.hosts.add(host);
+    return added.result.value !== 0;
+  } finally {
+    await session.send('Runtime.releaseObjectGroup', { objectGroup });
+  }
+}
+
+/** Ce que rend une lecture : l'arbre, et si un verdict y diffère de celui de 0.5.0. */
+interface Read {
+  value: UINode;
+  changed: boolean;
+}
 
 /** Voir `launch` : sans barre finale, une base à préfixe perd son préfixe. */
 function withTrailingSlash(entry: string): string {
@@ -100,6 +178,9 @@ export class PlaywrightWebDriver implements Driver {
   readonly #dialogs: { response: 'accept' | 'dismiss'; promptText?: string }[] = [];
   #network: NetworkEntry[] = [];
   #console: ConsoleEntry[] = [];
+  /** La session qui liste les racines fermées ; `null` hors de Chromium. */
+  #cdp: Promise<CDPSession | null> | null = null;
+  #marked: MarkedHosts = { hosts: new Set() };
 
   constructor(launcher: () => Promise<Browser>) {
     this.#launch = launcher;
@@ -271,11 +352,18 @@ export class PlaywrightWebDriver implements Driver {
     const page = this.#activePage;
     await this.#ensureCollector();
 
-    const root = await page.evaluate((opts: CollectOptions) => {
-      const collect = (globalThis as PageGlobals).__qaiCollect;
-      if (collect === undefined) throw new Error('QAI collector missing from the page');
-      return collect(globalThis.document.body, opts);
-    }, { interactiveOnly: options.interactiveOnly ?? false });
+    const opts: CollectOptions = { interactiveOnly: options.interactiveOnly ?? false };
+    const root = await this.#read((known) =>
+      page.evaluate(({ opts, known }): Read => {
+        const globals = globalThis as PageGlobals;
+        const collect = globals.__qaiCollect;
+        if (collect === undefined) throw new Error('QAI collector missing from the page');
+        const report = { changed: false };
+        const closed = known ? { closed: globals.__qaiClosedHosts ?? new WeakSet<Element>() } : {};
+        const value = collect(globalThis.document.body, { ...opts, ...closed, report });
+        return { value, changed: report.changed };
+      }, { opts, known }),
+    );
 
     const viewport = page.viewportSize() ?? { width: 0, height: 0 };
     const snapshot: UISnapshot = {
@@ -337,12 +425,50 @@ export class PlaywrightWebDriver implements Driver {
     return { found: true, node, usedFallback };
   }
 
+  /**
+   * La cible d'un geste, jugée comme Playwright agit (`action`) : il la survole
+   * d'abord, et un script peut alors lever l'opacité d'un ancêtre — les
+   * actions d'une ligne révélées par une classe posée au survol, un bandeau
+   * qu'une minuterie fait apparaître. Sous un ancêtre transparent, le jugement
+   * de 0.5.0 ; `observe`, que lisent les assertions, ne change pas.
+   */
   async #describe(locator: PWLocator): Promise<UINode> {
-    return locator.evaluate((el: Element, opts: CollectOptions) => {
-      const collect = (globalThis as PageGlobals).__qaiCollect;
-      if (collect === undefined) throw new Error('QAI collector missing from the page');
-      return collect(el, opts);
-    }, { interactiveOnly: false, maxDepth: 0 });
+    const opts: CollectOptions = { interactiveOnly: false, maxDepth: 0, action: true };
+    return this.#read((known) =>
+      locator.evaluate((el: Element, { opts, known }): Read => {
+        const globals = globalThis as PageGlobals;
+        const collect = globals.__qaiCollect;
+        if (collect === undefined) throw new Error('QAI collector missing from the page');
+        const report = { changed: false };
+        const closed = known ? { closed: globals.__qaiClosedHosts ?? new WeakSet<Element>() } : {};
+        const value = collect(el, { ...opts, ...closed, report });
+        return { value, changed: report.changed };
+      }, { opts, known }),
+    );
+  }
+
+  /**
+   * Une lecture qui connaît les racines fermées de la page.
+   *
+   * Les lister coûte un parcours de tout le DOM par Chromium : on ne le fait
+   * que si un verdict diffère de celui de 0.5.0. Connaître un hôte de plus ne
+   * peut que ramener des verdicts à celui de 0.5.0 — un chemin qui le traverse
+   * n'est plus simple —, donc une lecture sans écart reste exacte. Sans
+   * Chromium, ou si la liste échoue, le collecteur tient pour hôte tout élément
+   * qui peut en porter une.
+   */
+  async #read(read: (known: boolean) => Promise<Read>): Promise<UINode> {
+    const page = this.#activePage;
+    this.#cdp ??= page
+      .context()
+      .newCDPSession(page)
+      .catch(() => null);
+    const session = await this.#cdp;
+    const first = await read(session !== null);
+    if (!first.changed || session === null) return first.value;
+    const added = await markClosedHosts(session, this.#marked).catch(() => null);
+    if (added === false) return first.value;
+    return (await read(added === true)).value;
   }
 
   /**
@@ -448,5 +574,7 @@ export class PlaywrightWebDriver implements Driver {
     await this.#browser?.close();
     this.#page = null;
     this.#browser = null;
+    this.#cdp = null;
+    this.#marked = { hosts: new Set() };
   }
 }

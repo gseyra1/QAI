@@ -90,10 +90,19 @@ on replay, on identical data.
 
 With the built-in drivers (web and iOS), each look reads the full tree once and
 derives the pruned tree from it by the drivers' own rules (`src/driver/prune.ts`).
-Tests check that the derived tree, and the text the model receives, are exactly
-what `observe({ interactiveOnly: true })` returns, on every demo page and every
-iOS source fixture. An element carries the same id in both trees, and every
-capture and assertion is verified on both:
+It takes each element's `visible` flag from the full tree and never reads the
+screen again, so both trees follow the same
+[visibility](driver.md#what-visible-means). Tests check that the derived tree,
+and the text the model receives, are exactly what
+`observe({ interactiveOnly: true })` returns, on every demo page, every iOS
+source fixture, the pages of `fixtures/visibility/` and a page and a source that
+exercise each visibility rule on a plain path and on one that is not, the
+bounds of the opacity rule's rest in the viewport, and one page per condition
+under which a rule keeps 0.5.0's verdict (a clipping box that animates, or
+whose parent does, a transparent root or `body`, each way a gesture rule cannot
+be read, a pending `@import` included) — not every combination of every rule. An
+element carries the same id in both trees, and every capture and assertion is
+verified on both:
 
 - A capture is judged on the model's tree first, as before, then must find the
   same element on the full tree.
@@ -422,14 +431,30 @@ the trust argument.
 Nothing is written if any step fails: a partial resolution would produce greens
 that prove nothing.
 
-The file carries a format `version` (up to 4). It goes up when the observation
-changes (v2), when a new field appears (v4: `after` and `before` on a capture)
-or when the meaning of a stored field changes (v3: relative
-`urlEquals` values resolved against the base, empty `actions` for
-verification-only steps). A file is written with the lowest version its content
-needs, so a heal does not make it unreadable for a teammate on an older QAI. A
-QAI older than the file refuses it. `qai check` and `qai run` warn about v1
-files only: a v2 file is a valid v3 and v4 file.
+The file carries a format `version` (up to 4). It went up when the observation
+changed (v2; the observation now has its own field, below), and goes up when
+the meaning of a stored field changes (v3: relative `urlEquals` values resolved
+against the base, empty `actions` for verification-only steps) or when a field
+appears that an older QAI must not ignore (v4: `after` and `before` on a
+capture). An optional field an older QAI can safely ignore, such as
+`observation`, does not raise it. A file is written with the lowest version its
+content needs, so a heal does not make it unreadable for a teammate on an older
+QAI. A QAI older than the file refuses it.
+
+The file also records the `observation` it was written under: what the screen
+tree shows, and under which names. It is not a format version — nothing stored
+changes meaning — so a QAI that ignores the field still reads the file: 0.5.x
+reads files written today. Observation 5 changed
+[visibility](driver.md#what-visible-means). `qai check` and `qai run` warn about
+a file observed under an older version, or written before the field existed
+(0.5.x and earlier): a `visible` check on something the user cannot see turns
+red, which is the fix; regenerate with `qai resolve` if one turns red where the
+screen is right. A file that replays green can be kept as is: the next resolve,
+or a heal after which every step replays green, records observation 5; a heal
+in a run that stays red keeps the observation the file had, and so the
+warning. A file observed by a newer QAI is read, and reported. Library code
+compares `OBSERVATION_VERSION` with `observedUnder(resolution)`, never with
+`version`.
 
 `qai resolve --strict` writes nothing when a warning remains, and exits 1.
 Without it, warnings are printed and the file is written. It turns every warning
@@ -437,6 +462,98 @@ of this page into a stop, including a label that really holds a number, so it
 suits a pipeline that resolves unattended better than a first draft. A note (a
 rewrite, a capture located by position only) never stops it. It is a flag only:
 `strict` in `qai.config.json` speaks of repairs at replay.
+
+### Visibility under observation 5
+
+What the model is shown and what `visible`, `absent` and `resolve()` read
+follow [what `visible` means](driver.md#what-visible-means). QAI 0.5.0 judged
+each element on its own box. Observation 5 corrects that judgment by three
+rules, each applied only where the path between the element and what decides
+it is plain for that rule — an allowlist of CSS that cannot move content out of
+an ancestor, clip it or hide it in a way QAI does not read:
+
+- an empty box that clips on its empty axis (a collapsed accordion) hides its
+  descendants, through a plain path only, and not while it or its parent has
+  an animation or a transition under way (a delayed entrance by `max-height`
+  or a grid track);
+- an element with `opacity:0` is hidden whatever it holds, and so are its
+  descendants when it is at rest wholly inside the viewport and inside what
+  its ancestors' `overflow` boxes show — its top in the upper three quarters
+  unless `fixed`, no animation or transition of its own under way, no
+  `:hover`, `:focus`, `:focus-within`, `:focus-visible` or `:active` rule
+  that may lift its opacity, and never the root or `body` —, through anything
+  but the top layer (a modal, a
+  popover, a fullscreen element, or one of them during its exit transition)
+  and a ruby annotation, and never into SVG content, which keeps 0.5.0's
+  verdict; content Chromium skips (`content-visibility:hidden`, a
+  closed `<details>`) is hidden, through anything, as `checkVisibility()`
+  reports it. `resolve()`, which serves only the targets of actions, does not
+  apply a transparent ancestor's opacity: Playwright hovers the target before
+  acting, and a script may reveal it then (row actions shown by a class or a
+  `data-hovered` attribute set on hover, an inline opacity);
+- a wrapper 0.5.0 hid for its empty box or its `visibility:hidden` (a
+  `display:contents` element, a container of floats) is shown by a descendant
+  that certainly paints by these rules — a background color under its whole
+  box, a border with no image, its text, or a descendant that paints in turn —,
+  through a plain path only, and only if no `overflow` box clips that
+  descendant away, it lies after the page origin, no ancestor in Chromium's flat
+  tree has `opacity:0` — at rest in the viewport or not —, and its text is not
+  transparent. For `resolve()`, only through `display:contents`: Playwright
+  does not act on an empty box, so a link holding only floats stays
+  `not-visible`, as in 0.5.0.
+
+Where a rule's path is not plain, QAI keeps 0.5.0's verdict for that rule, true
+or false: for the clipping rule, an `absolute`, `fixed` or `sticky` element
+under a clipping box, anything under a transformed, filtered, contained,
+masked, SVG, `content-visibility:auto` or top-layer element between them, a
+clipping box that is itself transformed or contained, a `fieldset`, whose
+legend Chromium paints outside its clipping; for opacity, the top layer, a
+ruby annotation, SVG content, and what a transparent element holds while a scroll, a delay
+an animation or a transition exposes, or a gesture may still reveal it (a
+section revealed on scroll, outside what an inner scroll container shows
+included, a staggered entrance, a layer revealed on hover or a menu, which
+Playwright hovers before clicking), what a transparent root or `body` holds (a
+page waiting to show itself: an A/B-testing prehiding or anti-flicker snippet,
+a page fade-in), what every
+transparent element holds on a page with a style sheet it cannot read (from
+another origin without CORS, or an `@import` still loading), a gesture rule
+nested in another rule, or a gesture in a `:not()` list or behind an `:is()`
+or a `:where()` in one, and what one holds in a shadow root or in slotted
+content; for a
+wrapper, a path that is not plain from the root down to its content, or content
+that paints nothing QAI reads or may paint nothing (an image, a background
+image, a form control with neither background color nor border). No rule but
+`checkVisibility()` crosses a shadow root: an open one, a closed one, which the
+page cannot see and Chromium lists for the driver, or a user-agent root that
+places its children (`details`, `select`…). Without that list (a browser other
+than Chromium), every element that can carry a shadow root counts as a host, so
+nearly everything keeps 0.5.0's verdict. Each of these is
+listed in [what `visible` means](driver.md#what-visible-means). Tests check, on
+Chromium, that every verdict is either 0.5.0's or what the browser paints —
+never one that is both new and wrong — and that every element whose rule has a
+non-plain path keeps 0.5.0's verdict.
+
+Known limits, listed there too. On the web, a reveal still to come under an
+element already at rest in the viewport — one that waits until it is past three
+quarters of the viewport, a staggered entrance driven by script frame by
+frame, a reveal a script plays on hover or focus (a `mouseenter` handler),
+which no style rule shows, or a reveal a timer plays (a class or an inline
+opacity set by script after a delay), which exposes no animation until it
+starts — reads as hidden until it comes: `visible` fails,
+`absent` passes, and the model is not shown what such a script reveals;
+`resolve()` still finds it as an action target, so a click 0.5.0 replayed
+through such a hover replays the same. A clipping box whose entrance animates
+another ancestor than its parent reads as clipping until it opens. On iOS,
+below a zero-frame element inside a clipped one,
+a descendant outside what its non-empty ancestors show keeps 0.5.0's verdict.
+The closed-root list is asked for again on every look where a verdict differs
+from 0.5.0's, even on an unchanged page: 10 to 50 ms per `observe()` on an
+ordinary page, a third to a half more than with 0.5.0. A transparent element
+with element children at rest in the viewport makes each look read every
+style sheet rule for gesture rules: 10 to 15 ms per 5,000 rules. On a page
+whose tree, through shadow roots and iframes, is deeper than about 150
+levels, Chromium cannot list them: every look falls back to 0.5.0's verdicts nearly everywhere,
+and pays the failed list.
 
 ## The limits, plainly
 

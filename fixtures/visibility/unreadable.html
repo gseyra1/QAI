@@ -1,0 +1,18 @@
+<!doctype html>
+<!--
+  A gesture rule the page cannot read with certainty: nested in another rule,
+  its selector depending on its parent. Any element may then be revealed, so
+  no transparent element of the page is at rest, and everything keeps 0.5.0's
+  verdict. As in findings.html, each element carrying a data-testid is a
+  probe; data-legacy says its verdict must be 0.5.0's.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Unreadable gestures</title>
+<style>
+  body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }
+  .veil { opacity: 0; }
+  .wrap { &:hover .veil { opacity: 1; } }
+</style></head>
+<body>
+  <div class="wrap"><div class="veil"><button data-testid="u-button" data-legacy>Veiled action</button><p data-testid="u-text" data-legacy style="margin:0">Veiled text</p></div></div>
+  <div style="opacity:0"><p data-testid="u-faded" data-legacy style="margin:0">Faded elsewhere</p><p style="margin:0">Faded elsewhere too</p></div>
+</body></html>
