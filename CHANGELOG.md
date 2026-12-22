@@ -15,15 +15,27 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
   explicit `version`, `latest` included, still wins, and `package` still
   overrides it; the warning about an ignored `version` fires only when it was
   set. If the action cannot read its own version, it fails before npm runs.
-  Tags up to `v0.5.0` predate this and still install `latest`.
+  When the version a ref declares is not on npm yet (`main`, between a version
+  bump and its release), the action says so instead of npm's bare `ETARGET`,
+  and the documented examples name a release tag rather than `@main`. Older
+  refs keep their behaviour: tags up to `v0.5.0` install `latest`, and a ref
+  that declares 0.5.0 installs that release with its dependency ranges. The
+  guarantee starts with this release.
 - **Runtime dependencies are pinned exactly**: `playwright` 1.66.0 and `yaml`
   2.9.1, instead of `^1.64.1` and `^2.9.0`, and every package below them pins
   its own. A version of QAI installs one dependency tree, the one its tests ran
   on; a test fails if an update would let any of it float. A project that uses
-  another Playwright keeps its own, and npm nests QAI's under `tilmiqai`.
+  another Playwright keeps its own, and npm nests QAI's under `tilmiqai`:
+  `npx playwright install chromium` then fetches the project's browser build,
+  not the one QAI launches. Install QAI's with `qai install-browser`, which the
+  README now uses.
 
 ### Added
 
+- **`qai install-browser`** installs the Chromium of the Playwright QAI runs,
+  resolved from QAI's own package as its import is, whatever Playwright the
+  project puts at the top of `node_modules`. Further arguments go to
+  `playwright install`, such as `--with-deps`.
 - **A check that does not use a capture of an earlier step, which its
   expectation names, is reported**: `{{x}}` in neither its value, nor its
   target's name, nor any `within` name. The warning names what the check compares

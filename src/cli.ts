@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import { readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -35,6 +37,7 @@ const USAGE = `qai — QA agent
   qai run     <scenarios…> --base-url <url> [--heal --provider <module>]
   qai check   <scenarios…>
   qai resolve <scenarios…> --base-url <url> --provider <module>
+  qai install-browser [--with-deps]   Chromium for the Playwright QAI runs
 
   iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-url
 
@@ -154,9 +157,33 @@ async function packageVersion(): Promise<string> {
   return version;
 }
 
+/**
+ * Installe le Chromium du Playwright que QAI lance.
+ *
+ * QAI épingle sa version de Playwright : un projet qui en utilise une autre
+ * garde la sienne en tête de node_modules, et npm niche celle de QAI sous
+ * tilmiqai. `npx playwright install chromium` installe alors le navigateur
+ * du projet, pas celui que QAI ouvre (« Executable doesn't exist »).
+ * Résolu depuis ce module, comme l'est son import, Playwright est le bon.
+ * Le reste de la ligne va à `playwright install` (--with-deps, --dry-run).
+ */
+async function installBrowser(args: string[]): Promise<number> {
+  const manifest = createRequire(import.meta.url).resolve('playwright/package.json');
+  const child = spawn(process.execPath, [join(dirname(manifest), 'cli.js'), 'install', 'chromium', ...args], {
+    stdio: 'inherit',
+  });
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => resolve(code ?? 1));
+  });
+}
+
 const FORMATS: ReadonlySet<string> = new Set(['text', 'json', 'markdown', 'junit']);
 
 export async function main(argv: string[]): Promise<number> {
+  // Avant parseArgs : les options qui suivent sont celles de Playwright.
+  if (argv[0] === 'install-browser') return installBrowser(argv.slice(1));
+
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,

@@ -127,13 +127,22 @@ describe('GitHub Action install', () => {
     steps = action.runs.steps;
     // Le faux npm consigne ses arguments et pose le paquet là où un vrai
     // `npm i` le mettrait : rien avec INSTALLS=no, le paquet sans son binaire
-    // construit avec INSTALLS=unbuilt — ce que donne une URL git.
+    // construit avec INSTALLS=unbuilt — ce que donne une URL git —, un échec
+    // avec INSTALLS=fail. `npm view` répond PUBLISHED, ou échoue avec
+    // VIEW_FAILS, comme sans réseau.
     await writeFile(
       join(bin, 'npm'),
       [
         '#!/bin/bash',
+        'if [ "$1" = view ]; then',
+        '  printf "%s\\n" "$@" > "$NPM_ARGS.view"',
+        '  [ -n "$VIEW_FAILS" ] && exit 1',
+        '  printf "%s\\n" "$PUBLISHED"',
+        '  exit 0',
+        'fi',
         'printf "%s\\n" "$@" > "$NPM_ARGS"',
         '[ "$INSTALLS" = no ] && exit 0',
+        '[ "$INSTALLS" = fail ] && { echo "npm error code ETARGET" >&2; exit 1; }',
         'mkdir -p node_modules/tilmiqai/dist node_modules/.bin',
         `echo '{"name":"tilmiqai","version":"9.9.9"}' > node_modules/tilmiqai/package.json`,
         '[ "$INSTALLS" = unbuilt ] || echo > node_modules/tilmiqai/dist/cli.js',
@@ -245,6 +254,39 @@ describe('GitHub Action install', () => {
     const range = await actionDir({ name: 'tilmiqai', version: '^0.5.0' });
     await assert.rejects(install({ GITHUB_ACTION_PATH: range }), refused(range));
     await assert.rejects(install({ GITHUB_ACTION_PATH: '' }), refused(''));
+  });
+
+  /**
+   * main peut déclarer une version que npm n'a pas encore : entre la fusion
+   * d'un changement de version et sa publication. L'ETARGET brut de npm ne
+   * le dit pas ; l'action le dit, et seulement quand c'est vrai.
+   */
+  it('says when the version the action declares is not published yet', async (t) => {
+    if (process.platform === 'win32') return t.skip('the action runs bash on Linux runners');
+    const ahead = await actionDir({ name: 'tilmiqai', version: '0.6.0' });
+    const UNPUBLISHED = '::error::tilmiqai@0.6.0, the version this ref of the action declares, is not published yet';
+    const fails = (claims: boolean) => (error: { code?: number; stdout?: string }) => {
+      assert.equal(error.code, 1);
+      assert.equal((error.stdout ?? '').includes(UNPUBLISHED), claims, error.stdout);
+      return true;
+    };
+    const values = { GITHUB_ACTION_PATH: ahead, INSTALLS: 'fail' };
+    await assert.rejects(install({ ...values, PUBLISHED: '["0.5.0","0.6.0-rc.1","10.6.0"]' }), fails(true));
+    assert.deepEqual((await readFile(join(workspace, 'npm-args.view'), 'utf8')).split('\n').slice(0, -1), [
+      'view',
+      'tilmiqai',
+      'versions',
+      '--json',
+    ]);
+    // Publiée, ou registre injoignable : l'échec est autre, l'action n'invente rien.
+    await assert.rejects(install({ ...values, PUBLISHED: '["0.5.0","0.6.0"]' }), fails(false));
+    await assert.rejects(install({ ...values, VIEW_FAILS: '1' }), fails(false));
+    // Une version demandée est celle de l'utilisateur : npm parle seul.
+    await assert.rejects(install({ ...values, VERSION: '0.6.0', PUBLISHED: '[]' }), fails(false));
+    await assert.rejects(access(join(workspace, 'npm-args.view')), 'npm view never ran for an explicit version');
+    // Une installation réussie ne coûte aucun appel de plus.
+    await install({ GITHUB_ACTION_PATH: ahead });
+    await assert.rejects(access(join(workspace, 'npm-args.view')), 'npm view never ran after a successful install');
   });
 
   it('installs the package spec instead, a local tarball included, and names what ran', async (t) => {
@@ -397,6 +439,33 @@ describe('Runtime dependency tree', () => {
       }
     }
     assert.ok(seen.has('node_modules/playwright') && seen.has('node_modules/yaml'), `walked ${[...seen].join(', ')}`);
+  });
+});
+
+/**
+ * Les exemples de la documentation sont copiés tels quels. « @main »
+ * déclare, entre un changement de version et sa publication, une version que
+ * npm n'a pas encore : l'installation échouait chez quiconque l'avait copié.
+ * Ils nomment le tag de la version du paquet, posé à sa publication.
+ */
+describe('Documented action ref', () => {
+  it('names the release tag of the package version in every example', async () => {
+    const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')) as {
+      version: string;
+      repository: { url: string };
+    };
+    const repo = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(pkg.repository.url)?.[1];
+    assert.ok(repo !== undefined, pkg.repository.url);
+    const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const uses = new RegExp(`uses:\\s*${escaped}@(\\S+)`, 'g');
+    const docs = (await readdir(join(ROOT, 'docs'))).filter((file) => file.endsWith('.md')).map((file) => `docs/${file}`);
+    const refs: string[] = [];
+    for (const file of ['README.md', ...docs]) {
+      const text = await readFile(join(ROOT, file), 'utf8');
+      for (const [, ref] of text.matchAll(uses)) refs.push(`${file}: ${ref}`);
+    }
+    assert.ok(refs.length > 0, 'the documentation shows the action');
+    for (const ref of refs) assert.ok(ref.endsWith(`: v${pkg.version}`), `${ref}, not v${pkg.version}`);
   });
 });
 

@@ -24,10 +24,12 @@ own dependency chain is part of your attack surface. What we do about it:
   command, never a hook.
 - **GitHub Actions are pinned to commit SHAs**, not mutable tags. A tag can be
   repointed at hostile code without anything changing here.
-- **The QAI action installs what its ref names.** `gseyra1/QAI@<tag>` installs
-  that release of `tilmiqai`, not npm's latest, and the package pins its
-  runtime dependencies, and theirs, to exact versions. A new release reaches
-  your pipeline when you change the ref, not before.
+- **The QAI action installs what its ref names**, from the first release after
+  0.5.0. `gseyra1/QAI@<tag>` installs that release of `tilmiqai`, not npm's
+  latest, and the package pins its runtime dependencies, and theirs, to exact
+  versions. A new release reaches your pipeline when you change the ref, not
+  before. Older refs do not: tags up to `v0.5.0` install npm's latest, and a
+  ref that declares 0.5.0 installs that release, whose dependencies are ranges.
 - **CI runs with read-only permissions** and a blocking `npm audit`.
 - **Registry signatures are verified** on every CI install.
 - **No vendor SDK is bundled.** The published package has two runtime

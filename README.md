@@ -33,16 +33,18 @@ here French. The tool speaks English.)
 ## Installation
 
 ```bash
-npm install --save-dev tilmiqai && npx playwright install chromium
+npm install --save-dev tilmiqai && npx qai install-browser
 ```
 
 ```bash
-yarn add -D tilmiqai && yarn playwright install chromium
+yarn add -D tilmiqai && yarn qai install-browser
 ```
 
 ```bash
-pnpm add -D tilmiqai && pnpm exec playwright install chromium
+pnpm add -D tilmiqai && pnpm exec qai install-browser
 ```
+
+`qai install-browser` downloads the Chromium of the Playwright version QAI pins, even when your project uses another one, for which `npx playwright install` would fetch a different build. Add `--with-deps` to install its system libraries too.
 
 Requires **Node.js ≥ 22** (≥ 22.18 to load a `.ts` provider or states module).
 
@@ -106,6 +108,7 @@ Three execution tiers:
 qai run     <scenarios…> --base-url <url> [--heal --provider <module>]
 qai check   <scenarios…>
 qai resolve <scenarios…> --base-url <url> --provider <module>
+qai install-browser [--with-deps]   Chromium for the Playwright QAI runs
 
 iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-url
 ```
@@ -146,14 +149,14 @@ iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-
 ## GitHub Action
 
 ```yaml
-- uses: gseyra1/QAI@main
+- uses: gseyra1/QAI@v0.5.0
   with:
     base-url: ${{ steps.deploy.outputs.preview-url }}
 ```
 
 Replays the suite, uploads failure screenshots as an artifact, posts the report as a PR comment — updating the existing one instead of stacking a new comment per run — and propagates the exit code.
 
-The ref pins the QAI version: the action installs the `tilmiqai` release named in its own `package.json`, with exact dependencies. Use a release tag (`gseyra1/QAI@v<version>`) or a commit SHA for runs that do not change under you; set `version:` only to override it.
+Without `version:`, the action installs the `tilmiqai` release named in the `package.json` of its ref: a release tag, as above, or a commit SHA gives runs that do not change under you, while `@main` can name a version not published yet. This holds from the first release after 0.5.0, the first to pin its dependencies exactly; tags up to `v0.5.0` install npm's `latest`. See [Pinning the version](docs/ci.md#pinning-the-version).
 
 Add `heal: 'true'` with `provider: ./qa/provider.mts` to repair stale targets, `strict: 'true'` to block the merge on a repair. Full reference: [docs/ci.md](docs/ci.md).
 

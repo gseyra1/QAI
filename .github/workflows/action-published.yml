@@ -14,7 +14,10 @@ jobs:
   # exigerait un QAI pas encore publié. Hors contrôle requis : il rougit aussi
   # tant que la version déclarée n'est pas publiée, ou quand les exemples de
   # la branche la dépassent — c'est alors le signal de publier avant de
-  # fusionner ce qui les rend nécessaires.
+  # fusionner ce qui les rend nécessaires. Un changement de version se publie
+  # donc, avec son tag v<version>, avant sa fusion ou dès qu'elle a lieu :
+  # entre les deux, main déclare une version que npm n'a pas, et l'action
+  # échoue chez quiconque l'utilise par « @main ».
   published:
     runs-on: ubuntu-latest
     permissions:
