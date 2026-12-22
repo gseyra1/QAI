@@ -5,6 +5,56 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 
 ## [Unreleased]
 
+Some replay verdicts differ from 0.6.0: the web replay now waits for what a
+gesture started before judging, so checks that passed before the application
+reacted now fail, and a target mounted shortly after a gesture is now found
+(see Fixed). Steps with `absent`, `noFailedRequests` or `noConsoleErrors` take
+longer when they pass.
+
+### Changed
+
+- **The web driver's `settle()` waits for the requests the page started**,
+  then for 150 ms of quiet (500 ms after a page load, as `networkidle`
+  demanded), instead of Playwright's `networkidle`. EventSource
+  streams are never awaited, and a request is awaited at most the bound (5 s
+  at least) from its own start, so a long-poll opened at page load costs one
+  bound at most instead of one per step. A page that polls less often than
+  the quiet window settles between two polls; one that polls faster costs the
+  bound, as before. Every settle now lasts at least the quiet window, during
+  replay and during `qai resolve`. The `Driver` contract is unchanged; its
+  documentation now says what the engine expects of `settle(timeoutMs)`.
+- **A negative check must hold twice.** A step with `absent`,
+  `noFailedRequests` or `noConsoleErrors` closes only when every check still
+  holds after 500 ms, a second settle and a second look, within the
+  `--assert-timeout` window. A step without such a check closes on its first
+  passing look, as before.
+- **A missing or hidden target is looked for again for up to 2 s** (every
+  100 ms, after the settle) before the nearest labels are suggested, the
+  healer is called or the step fails. Never for an ambiguous target. Only a
+  step whose target is missing gets slower. Library users can change the bound
+  with `resolveTimeoutMs` in `runScenario`.
+
+### Fixed
+
+- **False green: `absent` passed before the application reacted.** After a
+  click that starts a fetch, `settle()` returned at once when the page had
+  already been idle since it loaded, so an error rendered by the answer came
+  after the assertions: "no error is shown" stayed green on a page that then
+  showed one.
+- **False green: a request failing after the old settle point escaped
+  `noFailedRequests`.** It landed in the next step's observations, or in none.
+  The observations are now read after the step's last settle, and a request
+  the gesture started that finished within the bound belongs to its step.
+- **False green: `noFailedRequests` or `noConsoleErrors` in a
+  verification-only step read an empty buffer**, the previous step having
+  taken its gesture's observations. Such a step now reads everything since
+  the last step that acted.
+- **False red: an element mounted shortly after the previous gesture** (by a
+  timer, at the end of a transition) failed the step or cost a heal call.
+- **`settle(0)` on the web driver no longer waits forever** on a page that
+  never reaches network idle: 0 was passed to Playwright, which reads it as
+  "no limit".
+
 ## [0.6.0] - 2026-12-22
 
 Some replay verdicts differ from 0.5.0: visibility is judged on what the user

@@ -12,7 +12,7 @@ boundary is what makes "one scenario, two platforms" hold.
 | `observe()` | render the current screen as a normalized tree, plus a capture on demand |
 | `resolve()` | translate a cached target into a concrete element, or say precisely why it fails |
 | `act()` | execute an action |
-| `settle()` | wait for quiescence before observing or declaring a failure |
+| `settle()` | wait for what the last gesture started, then quiet, before observing or declaring a failure |
 
 **Assertion evaluation is deliberately absent.** It lives in the engine,
 applied to a `UISnapshot`. If each driver implemented its own assertions, web
@@ -23,6 +23,45 @@ portability would silently break.
 it is the anti-flakiness filter placed **before** the repair stage. Without it,
 every not-yet-rendered element would trigger a model call and pollute the
 repair history with timing noise.
+
+### What `settle(timeoutMs)` must guarantee
+
+Once it returns, what the last gesture started has had its effect. It returns
+within `timeoutMs` (5000 by default) plus one last look, and **never throws on
+the bound**: the engine goes on and lets its checks decide. The engine calls it
+after each step's gestures, before retrying a missing target, and with the
+time left in the assertion window to confirm a negative check — so a short
+bound is a real bound, never "no limit". The signature is unchanged since
+0.1: a driver written against an earlier version still compiles.
+
+**On the web**, settled means no request started by the page is in flight
+(`request` → `requestfinished` / `requestfailed`), then a quiet window of
+150 ms with nothing in flight, started or finished, counted from the call at
+the earliest — the request event of a fetch the click fired may still be on its
+way. After a new document (a page load, not a same-document route change) the
+window is 500 ms, the quiet period `networkidle` demanded: a freshly loaded
+application starts its requests from scripts, with gaps a shorter window could
+fall into. A document still loading is awaited (`load`), then two animation
+frames.
+
+- **Not `networkidle`.** Up to 0.6.0, `settle` waited for Playwright's
+  `networkidle`, which resolves at once when the page already reached it since
+  its last navigation: after a click that starts a fetch, it returned before the
+  answer, and an error the answer rendered after the assertions ran left
+  `absent` green.
+- **Streams are never awaited.** An `eventsource` request never finishes;
+  WebSockets are not requests. Known noise (`data:`, `blob:`, `favicon.ico`)
+  is ignored as in the observations.
+- **A request is awaited at most the bound (5 s at least) from its own
+  start.** A long-poll opened at page load, or any request older than the
+  bound, is not something the last gesture started: it costs at most one
+  bound, once, instead of the full bound on every step.
+- **Polling.** A page that polls less often than the quiet window settles
+  between two polls. One that polls faster never gives 150 ms of quiet and
+  costs the bound, as `networkidle` did. No rule tells such a poll from the
+  request a gesture fired to the same address, so none is guessed.
+
+**On iOS**, see [below](#actions): two identical consecutive trees.
 
 ## What `resolve()` must distinguish
 
@@ -684,7 +723,9 @@ the XPath latency with its node count.
 Implement `Driver` from `src/driver/types.ts`, then pass the same test suite
 as the web driver: `src/driver/web/PlaywrightWebDriver.test.ts` covers
 normalization, geometry, exclusion of hidden nodes, states, resolution,
-ambiguity, fallback, observable action, refused capability, and
+ambiguity, fallback, observable action, refused capability,
+`src/driver/web/PlaywrightWebDriver.settle.test.ts` what `settle` waits for
+and that it always ends, and
 `src/driver/web/visibility.test.ts` what [`visible` means](#what-visible-means),
 checked against what Chromium paints on the pages of `fixtures/visibility/`.
 They are the de facto conformance test of the contract.

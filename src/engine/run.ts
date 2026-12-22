@@ -10,7 +10,7 @@ import type {
   UINode,
   UISnapshot,
 } from '../driver/types.ts';
-import type { Resolution } from '../resolution/types.ts';
+import type { Check, Resolution } from '../resolution/types.ts';
 import { isObservationCheck, targetOf, valueOf, withTarget, withValue } from '../resolution/types.ts';
 import { checkBaseFor } from '../resolution/url.ts';
 import type { Scenario } from '../scenario/types.ts';
@@ -169,6 +169,13 @@ export interface RunInput {
    */
   assertTimeoutMs?: number;
   /**
+   * How long a cached target that is missing or hidden is looked for again,
+   * after the settle that follows the first miss, before suggesting, healing
+   * or failing (2000 ms by default; see `RESOLVE_TIMEOUT_MS`). Only the
+   * failure path pays it. Never applied to an ambiguous target.
+   */
+  resolveTimeoutMs?: number;
+  /**
    * Range une capture d'écran et rend son identifiant.
    *
    * Le moteur n'écrit pas sur disque : il rend les octets, l'appelant décide
@@ -206,6 +213,46 @@ export function supports(driver: Driver, action: Action): boolean {
   // n'a été supprimé.
   if (action.kind === 'expectDialog') return driver.capabilities.dialogs === true;
   return true;
+}
+
+/**
+ * Default for `RunInput.resolveTimeoutMs`.
+ *
+ * The settle before it already waits for the requests the previous gesture
+ * started: what is left is what no request announces — a timer, a transition,
+ * an animation, a long render. Two seconds cover the usual durations of those
+ * with room to spare, while a target that is really gone (a regression, a
+ * stale cache) delays its failure or its heal by two seconds only.
+ */
+export const RESOLVE_TIMEOUT_MS = 2000;
+
+/** Interval between two lookups of a missing target. */
+const RESOLVE_POLL_MS = 100;
+
+/**
+ * How long a negative verdict that holds must keep holding before the step
+ * closes: the engine waits this long, settles again, and observes again.
+ *
+ * A negative check (`absent`, `noFailedRequests`, `noConsoleErrors`) is true
+ * on a screen where the application has not reacted yet: one passing
+ * observation proves nothing. 500 ms is the quiet period `networkidle`
+ * required in 0.6.0, the first time it was reached: the confirmed
+ * observation comes after at least as much calm as 0.6.0 ever waited for.
+ */
+export const STABILITY_MS = 500;
+
+/**
+ * Checks whose truth can come from the application not having reacted yet:
+ * nothing shown, nothing failed, nothing logged. A positive check (an element,
+ * a text, a URL) cannot pass on a screen the gesture did not change unless it
+ * was already true before — which generation already questions.
+ */
+export function isNegativeCheck(check: Check): boolean {
+  return check.check === 'absent' || isObservationCheck(check);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Agir sur un élément désactivé n'a pas de sens ; le survol et le défilement, si. */
@@ -252,6 +299,7 @@ interface ActionsContext {
   bag: Readonly<Record<string, string>>;
   /** Le registre de secrets de l'exécution, partagé par toutes les étapes. */
   secrets: SecretRegistry;
+  resolveTimeoutMs: number;
 }
 
 async function performActions(actions: Action[], context: ActionsContext): Promise<ActionsOutcome> {
@@ -275,6 +323,19 @@ async function performActions(actions: Action[], context: ActionsContext): Promi
         // un appel de modèle. Une cible ambiguë, elle, ne se stabilisera pas.
         await driver.settle();
         outcome = await driver.resolve(target);
+        // Then look again for a while: an element mounted by a timer or at the
+        // end of a transition announces itself by no request. Stops at once
+        // on an ambiguous target, and on a hidden one the gesture accepts.
+        const until = Date.now() + context.resolveTimeoutMs;
+        while (
+          !outcome.found &&
+          outcome.reason !== 'ambiguous' &&
+          !(outcome.reason === 'not-visible' && ALLOWS_INVISIBLE.has(action.kind)) &&
+          Date.now() < until
+        ) {
+          await sleep(Math.min(RESOLVE_POLL_MS, Math.max(0, until - Date.now())));
+          outcome = await driver.resolve(target);
+        }
       }
 
       // Cible trouvée mais masquée, et le geste l'accepte : on continue. Le
@@ -592,8 +653,17 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     intent: '',
     bag,
     secrets,
+    resolveTimeoutMs: Math.max(0, input.resolveTimeoutMs ?? RESOLVE_TIMEOUT_MS),
   };
   let aborted = false;
+  /**
+   * What the application did since the last gesture. A verification-only step
+   * has no gesture of its own: its observation checks read what the previous
+   * gesture caused, which that step's drain already took from the buffer.
+   * Reading only its own buffer, "no request failed" would pass for having
+   * looked at nothing.
+   */
+  let sinceGesture: Observations = NO_OBSERVATIONS;
 
   for (const step of scenario.steps) {
     const intent = intentFor(step, platform);
@@ -755,13 +825,95 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
      * réécrite ni assouplie, on lui laisse seulement le temps d'être vraie.
      * Sans ça, tout écran dont le rendu se termine après le repos réseau — une
      * scène 3D, un module chargé à la demande — serait indémontrable.
+     *
+     * A step with a negative check does not close on its first passing
+     * observation: a negative is also true before the application reacts.
+     * It closes once everything held again after `STABILITY_MS`, a new
+     * settle and a new observation — all within the window. When that
+     * confirmation fails, the step goes back to re-evaluating, and the next
+     * passing observation is confirmed in turn.
      */
+    const assertTimeoutMs = input.assertTimeoutMs ?? 5000;
+    const negative = expectationsOf(step).some((assertion) => {
+      const check = cached.assertions?.[assertion];
+      return check !== undefined && isNegativeCheck(check);
+    });
+    /**
+     * What the step observed, drained into one list: the buffer may be read
+     * before the window closes (below), and nothing read early may be lost.
+     * `null` when the driver does not observe.
+     */
+    let observed: Observations | null = driver.drainObservations === undefined ? null : { network: [], console: [] };
+    const drain = (): void => {
+      const more = driver.drainObservations?.();
+      if (more === undefined || observed === null) return;
+      observed = { network: [...observed.network, ...more.network], console: [...observed.console, ...more.console] };
+    };
+    /**
+     * What observation checks read: the step's own observations, plus, for a
+     * verification-only step, everything since the last gesture.
+     */
+    const sinceLastGesture = (): Observations => {
+      if (observed === null) return NO_OBSERVATIONS;
+      if (cached.actions.length > 0) return observed;
+      return {
+        network: [...sinceGesture.network, ...observed.network],
+        console: [...sinceGesture.console, ...observed.console],
+      };
+    };
+    const observationFailures = (root: UINode, location: string): AssertionFailure[] => {
+      const found: AssertionFailure[] = [];
+      for (const assertion of expectationsOf(step)) {
+        const check = cached.assertions?.[assertion];
+        if (check === undefined || !isObservationCheck(check)) continue;
+        // Sans observation, « aucune requête en échec » serait vrai faute
+        // d'avoir regardé : un vert qui ne prouve rien. L'assertion échoue en
+        // le disant.
+        if (observed === null) {
+          found.push({
+            assertion,
+            reason: `not observable on ${platform}: this driver does not report network or console activity`,
+          });
+          continue;
+        }
+        const result = evaluateCheck(check, {
+          root,
+          location,
+          bag,
+          observations: sinceLastGesture(),
+          secrets,
+          ...(baseUrl !== undefined ? { baseUrl } : {}),
+        });
+        if (!result.ok) found.push({ assertion, reason: result.reason });
+      }
+      return found;
+    };
+
     let snapshot = await driver.observe();
     let { captureErrors, failures } = evaluate(snapshot.root, snapshot.location);
-    const deadline = Date.now() + (input.assertTimeoutMs ?? 5000);
+    const deadline = Date.now() + assertTimeoutMs;
+    const left = (): number => Math.max(0, deadline - Date.now());
+    let confirmed = !negative;
 
-    while ((captureErrors.length > 0 || failures.length > 0) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+    for (;;) {
+      const holds = captureErrors.length === 0 && failures.length === 0;
+      if (holds && confirmed) break;
+      if (holds) {
+        // A failed request or a console error stays failed: entries only
+        // accumulate within the step. Waiting cannot turn such a step green,
+        // so it ends now instead of spending the stability interval.
+        drain();
+        if (observationFailures(snapshot.root, snapshot.location).length > 0) break;
+        await sleep(Math.min(STABILITY_MS, left()));
+        // At least 1 ms: some wait APIs read 0 as "no limit".
+        await driver.settle(Math.max(1, left()));
+        snapshot = await driver.observe();
+        ({ captureErrors, failures } = evaluate(snapshot.root, snapshot.location));
+        confirmed = captureErrors.length === 0 && failures.length === 0;
+        continue;
+      }
+      if (Date.now() >= deadline) break;
+      await sleep(250);
       // Ré-observer rend aussi l'URL courante : une redirection qui arrive
       // après le repos réseau est ainsi vue par les vérifications d'URL.
       snapshot = await driver.observe();
@@ -769,37 +921,17 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     }
 
     /**
-     * Les observations sont relevées une seule fois, la fenêtre close.
+     * Les observations sont relevées la fenêtre close, et jugées une fois.
      *
-     * Ce qui s'est passé pendant l'étape ne changera plus : les remettre dans
-     * la boucle ne ferait qu'attendre pour rien, et vider le tampon à chaque
-     * tour perdrait ce qu'on veut justement rapporter.
+     * Une erreur console ne devient pas fausse en attendant : elles restent
+     * hors de la réévaluation. A step with an observation check is negative:
+     * its last settle came right before this drain, so every request its
+     * gesture started and that finished within the bound is in it.
      */
-    const observed = driver.drainObservations?.() ?? null;
-    const observations = observed ?? NO_OBSERVATIONS;
-
-    for (const assertion of expectationsOf(step)) {
-      const check = cached.assertions?.[assertion];
-      if (check === undefined || !isObservationCheck(check)) continue;
-      // Sans observation, « aucune requête en échec » serait vrai faute d'avoir
-      // regardé : un vert qui ne prouve rien. L'assertion échoue en le disant.
-      if (observed === null) {
-        failures.push({
-          assertion,
-          reason: `not observable on ${platform}: this driver does not report network or console activity`,
-        });
-        continue;
-      }
-      const result = evaluateCheck(check, {
-        root: snapshot.root,
-        location: snapshot.location,
-        bag,
-        observations,
-        secrets,
-        ...(baseUrl !== undefined ? { baseUrl } : {}),
-      });
-      if (!result.ok) failures.push({ assertion, reason: result.reason });
-    }
+    drain();
+    failures.push(...observationFailures(snapshot.root, snapshot.location));
+    const observations = sinceLastGesture();
+    if (observed !== null) sinceGesture = observations;
 
     const watch = runWatchdogs(input.watchdogs, observed, secrets, platform);
     const warnings = [...outcome.warnings, ...watch.warnings];

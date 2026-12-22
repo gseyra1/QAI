@@ -308,6 +308,15 @@ export interface Driver {
    * C'est le garde-fou anti-instabilité placé devant l'étage de réparation :
    * sans lui, chaque élément pas encore rendu déclencherait un appel de modèle
    * et polluerait l'historique de réparations.
+   *
+   * What the engine expects: once it returns, what the last gesture started
+   * has had its effect — on the web, the requests it fired have finished and
+   * the page stayed quiet for a moment. It must return within `timeoutMs`
+   * (plus the cost of one last look) and must not throw when the bound is
+   * reached: the engine goes on and lets its checks decide. The engine calls
+   * it after each step's gestures, before a retry on a missing target, and
+   * again with a shorter bound to confirm a negative check — so a short
+   * `timeoutMs` is a real bound, never "no limit".
    */
   settle(timeoutMs?: number): Promise<void>;
 
