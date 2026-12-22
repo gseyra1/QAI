@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { constants } from 'node:os';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -172,10 +173,22 @@ async function installBrowser(args: string[]): Promise<number> {
   const child = spawn(process.execPath, [join(dirname(manifest), 'cli.js'), 'install', 'chromium', ...args], {
     stdio: 'inherit',
   });
-  return new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('exit', (code) => resolve(code ?? 1));
-  });
+  // npx ne signale que qai : sans relais, l'installation survivrait à
+  // l'annulation de l'étape.
+  const relay = (signal: NodeJS.Signals): void => {
+    child.kill(signal);
+  };
+  const relayed = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  for (const signal of relayed) process.on(signal, relay);
+  try {
+    return await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      // Tué par un signal : 128 + son numéro, comme le rapporte un shell.
+      child.once('exit', (code, signal) => resolve(code ?? (signal === null ? 1 : 128 + constants.signals[signal])));
+    });
+  } finally {
+    for (const signal of relayed) process.off(signal, relay);
+  }
 }
 
 const FORMATS: ReadonlySet<string> = new Set(['text', 'json', 'markdown', 'junit']);

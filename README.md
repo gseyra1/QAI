@@ -32,6 +32,8 @@ here French. The tool speaks English.)
 
 ## Installation
 
+`qai install-browser` ships with the first release after 0.5.0; with 0.5.0, run `npx playwright install chromium` instead.
+
 ```bash
 npm install --save-dev tilmiqai && npx qai install-browser
 ```

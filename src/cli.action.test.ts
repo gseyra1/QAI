@@ -457,7 +457,8 @@ describe('Documented action ref', () => {
     const repo = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(pkg.repository.url)?.[1];
     assert.ok(repo !== undefined, pkg.repository.url);
     const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const uses = new RegExp(`uses:\\s*${escaped}@(\\S+)`, 'g');
+    // Entre guillemets ou en minuscules, GitHub résout la même action.
+    const uses = new RegExp(`uses:\\s*['"]?${escaped}@([^'"\\s]+)`, 'gi');
     const docs = (await readdir(join(ROOT, 'docs'))).filter((file) => file.endsWith('.md')).map((file) => `docs/${file}`);
     const refs: string[] = [];
     for (const file of ['README.md', ...docs]) {
