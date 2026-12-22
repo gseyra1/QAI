@@ -5,7 +5,10 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 
 ## [Unreleased]
 
-Replay behavior changes: release this as 0.6.0 at least.
+## [0.6.0] - 2026-12-22
+
+Some replay verdicts differ from 0.5.0: visibility is judged on what the user
+sees (see Changed). Resolutions written by 0.5.x replay as they are.
 
 ### Security
 
@@ -605,6 +608,7 @@ Not published to npm; shipped with 0.4.1.
 - A misspelled or non-object `watchdogs` block stops the command.
 - Runtime messages in English.
 
+[0.6.0]: https://github.com/gseyra1/QAI/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/gseyra1/QAI/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/gseyra1/QAI/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/gseyra1/QAI/compare/v0.4.0...v0.4.1
