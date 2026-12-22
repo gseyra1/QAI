@@ -564,21 +564,92 @@ export function collectTree(
     );
   }
 
+  /** Une boîte tout entière dans la région. */
+  function wholly(box: DOMRect, region: Region): boolean {
+    return box.left >= region.left && box.top >= region.top && box.right <= region.right && box.bottom <= region.bottom;
+  }
+
+  /** Un geste du pointeur ou du clavier, qu'un clic de Playwright joue en passant. */
+  const GESTURE = /:(?:hover|focus-within|focus-visible|focus|active)(?![\w-])/g;
+
+  /** Les règles qu'un geste applique, et qui peuvent lever une opacité ; `null` si une ne se lit pas. */
+  let gestures: { selector: string; inherited: boolean }[] | null | undefined;
+
+  /**
+   * Chaque règle d'un geste qui pose `opacity`, une animation ou une propriété
+   * personnalisée (héritée, elle agit aussi depuis un ancêtre), le geste
+   * remplacé par `:is(*)` : ce qu'un survol ou un focus peut encore révéler.
+   * Une feuille illisible (d'une autre origine), une règle imbriquée ou dans
+   * `@scope`, dont le sélecteur dépend d'un parent, ou un sélecteur refusé :
+   * tout peut l'être.
+   */
+  function gestureRules(): { selector: string; inherited: boolean }[] | null {
+    if (gestures !== undefined) return gestures;
+    const found: { selector: string; inherited: boolean }[] = [];
+    // 0 : au premier niveau ; 1 : sous un sélecteur parent ; 2 : sous un geste parent, ou un `@scope`.
+    const visit = (rules: CSSRuleList, depth: number): boolean =>
+      Array.from(rules).every((rule) => {
+        const imported = (rule as CSSImportRule).styleSheet;
+        if (imported !== undefined) return imported !== null && read(imported, depth);
+        const { selectorText, style, cssRules } = rule as CSSStyleRule;
+        const own = typeof selectorText === 'string' && selectorText.replace(GESTURE, ':is(*)') !== selectorText;
+        if ((own || depth === 2) && style !== undefined) {
+          const names = Array.from(style);
+          const inherited = names.some((name) => name.startsWith('--'));
+          if (inherited || names.includes('opacity') || names.includes('animation-name')) {
+            if (depth !== 0 || !own) return false;
+            // `:not(:hover)` : l'élément est estompé hors du geste, donc révélé par lui.
+            const selector = selectorText.replace(GESTURE, ':is(*)').replace(/:not\(\s*:is\(\*\)\s*\)/g, ':is(*)');
+            try {
+              doc.documentElement.matches(selector);
+            } catch {
+              return false;
+            }
+            found.push({ selector, inherited });
+          }
+        }
+        if (cssRules === undefined) return true;
+        // Le prélude d'un `@scope` peut porter le geste : tout ce qu'il contient en relève.
+        return visit(cssRules, own || depth === 2 || 'start' in rule ? 2 : typeof selectorText === 'string' ? 1 : depth);
+      });
+    const read = (sheet: CSSStyleSheet, depth: number): boolean => {
+      try {
+        return visit(sheet.cssRules, depth);
+      } catch {
+        return false;
+      }
+    };
+    const sheets = [...Array.from(doc.styleSheets), ...(doc.adoptedStyleSheets ?? [])];
+    gestures = sheets.every((sheet) => read(sheet, 0)) ? found : null;
+    return gestures;
+  }
+
   /**
    * Une opacité nulle au repos, là où l'utilisateur regarde déjà : la boîte
-   * entière dans la fenêtre, son haut dans les trois premiers quarts de la
-   * hauteur sauf en `fixed`, qu'aucun défilement ne déplace (une révélation
-   * au défilement attend souvent que la boîte soit bien entrée), et aucune
-   * animation ni transition en cours, en attente ou en pause. Ailleurs, un
-   * défilement ou un délai peut encore la lever (une révélation au défilement,
-   * une entrée échelonnée) : ses descendants gardent le jugement de 0.5.0.
+   * entière dans la fenêtre et dans ce que montrent ses ancêtres (un panneau
+   * qui défile), son haut dans les trois premiers quarts de la hauteur sauf en
+   * `fixed`, qu'aucun défilement ne déplace (une révélation au défilement
+   * attend souvent que la boîte soit bien entrée), aucune animation ni
+   * transition en cours, en attente ou en pause, et aucune règle d'un geste
+   * qui puisse la lever (un survol, un focus). Ailleurs, un défilement, un
+   * délai ou un geste peut encore la lever (une révélation au défilement, une
+   * entrée échelonnée, un calque révélé au survol) : ses descendants gardent le
+   * jugement de 0.5.0. Dans une racine shadow, ou dans ce que slotte un hôte,
+   * les feuilles qui l'estompent ne se lisent pas de la page : jamais au repos.
    */
-  function atRest(el: Element, style: CSSStyleDeclaration | null, rect: DOMRect): boolean {
+  function atRest(judged: Judged): boolean {
+    const { el, style, rect, up } = judged;
     const view = el.ownerDocument.defaultView;
     if (view === null || typeof el.getAnimations !== 'function') return false;
+    for (let at: Judged | null = judged; at !== null; at = at.up) if (at.fenced) return false;
     const inside = rect.left >= 0 && rect.top >= 0 && rect.right <= view.innerWidth && rect.bottom <= view.innerHeight;
+    const shown = up === null || wholly(rect, viewOf(up));
     const entered = style?.position === 'fixed' || rect.top <= (view.innerHeight * 3) / 4;
-    return inside && entered && el.getAnimations().every((animation) => animation.playState === 'finished');
+    if (!inside || !shown || !entered || !el.getAnimations().every((animation) => animation.playState === 'finished')) {
+      return false;
+    }
+    const rules = gestureRules();
+    return rules !== null && !rules.some(({ selector, inherited }) => (inherited ? el.closest(selector) !== null : el.matches(selector)));
   }
 
   function judge(el: Element, up: Judged | null): Judged {
@@ -597,8 +668,9 @@ export function collectTree(
     const judged: Judged = { el, up, fenced, style, rect, legacy, hidden: false, transparent, clip: false, fade: false };
     const parent = fenced ? null : up;
     const clipped = parent !== null && parent.clip && kind(judged) !== OPAQUE;
-    // Une annotation ruby est peinte sous l'opacité nulle d'un ancêtre en ligne.
-    const faded = parent !== null && parent.fade && !inTopLayer(el, style) && display !== 'ruby-text' && el.tagName !== 'RT';
+    // Une annotation ruby est peinte sous l'opacité nulle d'un ancêtre en ligne ;
+    // un `rt` qui n'est plus affiché en annotation ne l'est pas.
+    const faded = parent !== null && parent.fade && !inTopLayer(el, style) && display !== 'ruby-text';
     judged.hidden =
       clipped || faded || transparent || (legacy && typeof el.checkVisibility === 'function' && !el.checkVisibility());
     // Une boîte vide qui rogne ? Le test rapide d'abord, la liste blanche ensuite.
@@ -608,7 +680,7 @@ export function collectTree(
       style.overflow !== 'visible' &&
       (el.clientWidth === 0 || el.clientHeight === 0);
     judged.clip = clipped || (mayClip && kind(judged) === CLIPPER);
-    judged.fade = faded || (transparent && atRest(el, style, rect));
+    judged.fade = faded || (transparent && atRest(judged));
     return judged;
   }
 

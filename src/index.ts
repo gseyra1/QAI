@@ -75,7 +75,6 @@ export { runSuite } from './engine/suite.ts';
 // Chargement : un scénario et sa résolution se lisent aussi hors du CLI.
 export { loadScenario, parseScenario, ScenarioError } from './scenario/load.ts';
 export { loadResolution, parseResolution, ResolutionError } from './resolution/load.ts';
-export type { SerializeOptions } from './resolution/save.ts';
 export { saveResolution, serializeResolution } from './resolution/save.ts';
 export { applyHeals } from './resolution/apply.ts';
 export { FORMAT_FLOOR, OBSERVATION_VERSION, RESOLUTION_VERSION, observedUnder } from './resolution/types.ts';

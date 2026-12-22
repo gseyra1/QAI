@@ -743,6 +743,8 @@ const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt
       iosAt('Other', 'label=""', at(500, 0, true), iosAt('Other', 'label=""', at(500, 100, false), iosAt('Other', 'label=""', at(500, 0, false), iosAt('Button', 'label="Below a zero frame in a clipped view"', at(1500, 44, false))))),
       // Deux cadres vides l'un dans l'autre, rendus par un petit-enfant à l'écran.
       iosAt('Other', 'label="Outer empty frame"', at(520, 0, true), iosAt('Other', 'label="Inner empty frame"', at(520, 0, true), iosAt('StaticText', 'label="Grandchild on screen"', at(520, 20, true)) + iosAt('Button', 'label="Grandchild button"', at(540, 40, true)))),
+      // Un cadre incomplet non plus, même à l'écran : `x` manque.
+      iosAt('Other', 'label="Not shown by a partial frame"', at(570, 0, true), iosAt('StaticText', 'label="Partial frame on screen"', 'visible="true" y="570" width="100" height="20"')),
       // Un cadre vide que XCUITest dit à l'écran ne prouve rien : il ne rend pas son parent vide.
       iosAt('Button', 'label="Not shown by a zero frame"', at(560, 0, true), iosAt('Other', 'label=""', at(560, 0, true)) + iosAt('StaticText', 'label="Clipped beside a zero frame"', at(560, 20, false))),
       // Rendus par un descendant que l'élagage efface : une image sans libellé.
@@ -765,6 +767,7 @@ const IOS_JUDGED: Record<string, boolean> = {
   Contradicted: true, 'On screen inside': true, 'Go through an image': true, 'Caption through an image': true,
   'Below a zero frame in a clipped view': true, 'Outer empty frame': true, 'Inner empty frame': true,
   'Not shown by a zero frame': false, 'Clipped beside a zero frame': false,
+  'Not shown by a partial frame': false, 'Partial frame on screen': true,
 };
 
 describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {

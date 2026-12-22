@@ -4,7 +4,7 @@ import type { AppliedHeal } from '../engine/run.ts';
 import { applyHeals } from './apply.ts';
 import { loadResolution, parseResolution } from './load.ts';
 import { OBSERVATION_VERSION } from './types.ts';
-import { serializeResolution } from './save.ts';
+import { saveResolution, serializeResolution, serializeResolutionUnder } from './save.ts';
 
 const EXAMPLE = 'examples/.qai/resolutions/checkout-guest.web.json';
 
@@ -97,12 +97,19 @@ describe('sérialisation d\'une résolution', () => {
     }
   });
 
-  it('écrit l\'observation demandée, aucune sur null, et refuse une observation invalide', async () => {
+  /**
+   * Une curryfication à la lodash ou à la Ramda lit `length` : un paramètre de
+   * plus, et `curry(serializeResolution)(r)` rend une fonction au lieu du texte.
+   */
+  it('garde la signature de 0.5.0 : un seul paramètre, deux pour l\'écriture sur disque', () => {
+    assert.equal(serializeResolution.length, 1);
+    assert.equal(saveResolution.length, 2);
+  });
+
+  it('écrit en interne l\'observation demandée, et aucune sur null', async () => {
     const resolution = await loadResolution(EXAMPLE);
-    assert.equal(parseResolution(serializeResolution(resolution, { observation: 3 })).observation, 3);
-    assert.doesNotMatch(serializeResolution(resolution, { observation: null }), /"observation"/);
-    assert.throws(() => serializeResolution(resolution, { observation: 0 }), TypeError);
-    assert.throws(() => serializeResolution(resolution, { observation: 4.5 }), TypeError);
+    assert.equal(parseResolution(serializeResolutionUnder(resolution, 3)).observation, 3);
+    assert.doesNotMatch(serializeResolutionUnder(resolution, null), /"observation"/);
   });
 
   it('signale une dégradation du ciblage dans la note', async () => {

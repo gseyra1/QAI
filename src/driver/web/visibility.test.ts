@@ -1183,9 +1183,198 @@ describe('visibilité prudente : une opacité nulle qu\'un défilement ou un dé
 });
 
 /**
- * Des règles qui ne décident qu'à un endroit précis : une annotation ruby et
- * l'opacité d'un groupe SVG sous un élément transparent au repos dans la
- * fenêtre, une boîte de largeur nulle qui rogne, un contenu décalé avant
+ * Une opacité nulle qu'un geste peut lever : un calque révélé au survol de sa
+ * carte (le « quick view » d'une boutique, `opacity-0 group-hover:opacity-100`),
+ * un menu déroulant, les actions d'une ligne, des suggestions au focus, une
+ * propriété personnalisée posée au survol d'un ancêtre, `:not(:hover)`, une
+ * animation, une règle sous `@media` ou importée, ce que slotte un composant
+ * dont la feuille, illisible de la page, l'estompe. Playwright survole la cible
+ * avant de cliquer : ses descendants gardent le jugement de 0.5.0. Un élément
+ * qu'un clic seul révèle (une classe posée par un script) reste caché.
+ */
+const GESTURES = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Gestures</title>
+<style>
+  @import url("data:text/css,.imported:hover .imported-veil{opacity:1}");
+  body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }
+  .card { position: relative; width: 320px; height: 60px; border: 1px solid #ccc; }
+  .card h2 { margin: 0; font-size: 18px; }
+  .overlay { position: absolute; inset: 0; opacity: 0; transition: opacity .2s; background: #fff; }
+  .card:hover .overlay { opacity: 1; }
+  .item { position: relative; display: inline-block; }
+  .mega { position: absolute; top: 20px; left: 0; opacity: 0; z-index: 10; background: #fff; }
+  .item:hover .mega { opacity: 1; }
+  .acts { opacity: 0; }
+  tr:hover .acts { opacity: 1; }
+  .search .suggestions { opacity: 0; }
+  .search:focus-within .suggestions { opacity: 1; }
+  .tile .veil { opacity: var(--veil, 0); }
+  .tile:hover { --veil: 1; }
+  .peek:not(:hover) { opacity: 0; }
+  :not(:hover) > .hush { opacity: 0; }
+  @keyframes show { to { opacity: 1; } }
+  .pulse .glow { opacity: 0; }
+  .pulse:hover .glow { animation: show .2s forwards; }
+  @media (hover: hover) { .wide:hover .wide-veil { opacity: 1; } }
+  .wide-veil, .imported-veil { opacity: 0; }
+  .toast { opacity: 0; }
+  .toast.shown { opacity: 1; }
+</style></head>
+<body>
+  <div class="card"><h2>Walnut desk</h2><div class="overlay"><button data-testid="g-quick" data-legacy onclick="location.hash = 'quick'">Quick view</button></div></div>
+  <ul style="margin:0;padding:0;list-style:none"><li class="item"><a href="#products">Products</a><div class="mega"><a data-testid="g-mega" data-legacy href="#laptops">Laptops</a></div></li></ul>
+  <table><tr><td>Invoice 42</td><td><div class="acts"><button data-testid="g-row" data-legacy>Edit</button><button>Delete</button></div></td></tr></table>
+  <div class="search"><input aria-label="Search"><div class="suggestions"><a data-testid="g-focus" data-legacy href="#desk">Desk lamps</a></div></div>
+  <div class="tile"><div class="veil"><a data-testid="g-custom" data-legacy href="#veil">Veiled offer</a></div></div>
+  <div class="peek"><a data-testid="g-not" data-legacy href="#peek">Peek offer</a></div>
+  <div><div class="hush"><a data-testid="g-not-parent" data-legacy href="#hush">Hushed offer</a></div></div>
+  <div class="pulse"><div class="glow"><a data-testid="g-animation" data-legacy href="#glow">Glowing offer</a></div></div>
+  <div class="wide"><div class="wide-veil"><a data-testid="g-media" data-legacy href="#wide">Wide offer</a></div></div>
+  <div class="imported"><div class="imported-veil"><a data-testid="g-import" data-legacy href="#imported">Imported offer</a></div></div>
+  <x-slot><div style="opacity:0"><a data-testid="g-slotted" data-legacy href="#slotted">Slotted offer</a></div></x-slot>
+  <x-slot><section><div style="opacity:var(--lift, 0)"><a data-testid="g-deep" data-legacy href="#deep">Deep offer</a></div></section></x-slot>
+  <x-glow></x-glow>
+  <div class="toast"><p data-testid="g-toast" data-expect="0" style="margin:0">Report saved</p></div>
+  <div style="opacity:0"><p data-testid="g-faded" data-expect="0" style="margin:0">Draft saved</p></div>
+  <script>
+    customElements.define('x-slot', class extends HTMLElement {
+      constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host(:hover) ::slotted(div) { opacity: 1 !important } :host(:hover) { --lift: 1 }</style><slot></slot>'; }
+    });
+    customElements.define('x-glow', class extends HTMLElement {
+      constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host(:hover) .ov { opacity: 1 }</style><div><div class="ov" style="opacity:0"><button>Shadow action</button></div></div>'; }
+    });
+  </script>
+</body></html>`;
+
+describe('visibilité prudente : une opacité nulle qu\'un geste peut lever', () => {
+  const page = observedPage(GESTURES);
+
+  it('jamais un verdict nouveau et faux : le jugement de 0.5.0 sous un geste, caché sans lui', async () => {
+    assertPrudent(await probe(GESTURES));
+  });
+
+  it('le bouton d\'un calque révélé au survol est rendu au modèle et résolu, et le clic aboutit', async () => {
+    assert.match(page.rendered(), /button "Quick view"/);
+    assert.match(page.rendered(), /link "Laptops"/);
+    const target = { primary: { role: 'button' as const, name: 'Quick view' } };
+    assert.equal((await page.driver().resolve(target)).found, true);
+    await page.driver().act({ kind: 'click', target });
+    assert.match((await page.driver().observe()).location, /#quick$/);
+  });
+
+  it('dans une racine shadow, le jugement de 0.5.0 ; ce qu\'un clic seul révèle reste absent', async () => {
+    assert.equal((await page.driver().resolve({ primary: { role: 'button', name: 'Shadow action' } })).found, true);
+    assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Report saved' }));
+  });
+});
+
+/**
+ * Un panneau qui défile : une boîte transparente dans la fenêtre, mais hors de
+ * ce que le panneau montre, peut être révélée quand on le fait défiler. Seule
+ * celle qui y tient tout entière est au repos.
+ */
+const SCROLLER = (observer: boolean): string => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Scroller</title>
+<style>
+  body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }
+  .panel { height: 200px; overflow-y: auto; width: 320px; border: 1px solid #ccc; }
+  .review { height: 60px; margin: 0; opacity: 0; }
+  .review p { margin: 0; }
+  .review.in { opacity: 1; }
+</style></head>
+<body>
+  <h1 style="margin:0 0 8px">Reviews</h1>
+  <div class="panel">
+    <div class="review"><p data-testid="s-one" data-expect="0">Review one</p></div>
+    <div class="review"><p data-testid="s-two" data-expect="0">Review two</p></div>
+    <div class="review"><p data-testid="s-three" data-expect="0">Review three</p></div>
+    <div class="review"><p data-testid="s-four" data-legacy>Review four</p></div>
+    <div class="review"><p data-testid="s-five" data-legacy>Review five</p></div>
+  </div>
+  ${observer ? `<script>
+    const observer = new IntersectionObserver(
+      (entries) => entries.forEach((entry) => entry.intersectionRatio >= 0.5 && entry.target.classList.add('in')),
+      { root: document.querySelector('.panel'), threshold: 0.5 },
+    );
+    document.querySelectorAll('.review').forEach((each) => observer.observe(each));
+  </script>` : ''}
+</body></html>`;
+
+describe('visibilité prudente : une opacité nulle hors de ce que montre un panneau qui défile', () => {
+  const page = observedPage(SCROLLER(true));
+
+  it('jamais un verdict nouveau et faux : caché dans le panneau, le jugement de 0.5.0 au-delà', async () => {
+    assertPrudent(await probe(SCROLLER(false)));
+  });
+
+  it('la revue sous le bord du panneau est résolue, et visible une fois le panneau défilé', async () => {
+    const target = { primary: { role: 'text' as const, name: 'Review five' } };
+    assert.equal((await page.driver().resolve(target)).found, true);
+    await page.driver().act({ kind: 'scrollTo', target });
+    // L'observateur révèle la revue à l'image suivante.
+    let shown = false;
+    for (let tries = 0; tries < 40 && !shown; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      shown = check((await page.driver().observe()).root, 'visible', { role: 'text', name: 'Review five' });
+    }
+    assert.ok(shown);
+  });
+});
+
+/**
+ * Une règle d'un geste que la page ne peut pas lire avec certitude : une
+ * feuille d'une autre origine, une règle imbriquée dont le sélecteur dépend de
+ * son parent, sous un parent qui porte le geste ou dans un `@scope`, un
+ * sélecteur que le moteur refuse une fois le geste remplacé (Chromium les
+ * accepte tous : un moteur qui refuse est simulé). N'importe quel élément peut
+ * alors être révélé : rien n'est au repos, tout garde le jugement de 0.5.0.
+ */
+describe('visibilité prudente : une règle de geste illisible', () => {
+  let styles: Server;
+  let origin: string;
+  before(async () => {
+    styles = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/css' });
+      res.end('.remote:hover .veil { opacity: 1; }');
+    });
+    await new Promise<void>((resolve) => styles.listen(0, '127.0.0.1', resolve));
+    origin = `http://localhost:${(styles.address() as AddressInfo).port}`;
+  });
+  after(async () => {
+    await new Promise<void>((resolve) => styles.close(() => resolve()));
+  });
+
+  const unreadable = (head: string): string => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Unreadable</title>${head}
+<style>body { margin: 0; color: #c00; } .veil { opacity: 0; }</style></head>
+<body><div class="wrap"><div class="veil"><p data-testid="u-veil" data-legacy>Veiled</p></div></div></body></html>`;
+
+  it('jamais au repos : le jugement de 0.5.0', async () => {
+    const heads = [
+      `<link rel="stylesheet" href="${origin}/remote.css">`,
+      '<style>.wrap { &:hover .veil { opacity: 1; } }</style>',
+      '<style>.wrap:hover { .veil { opacity: 1; } }</style>',
+      '<style>@scope (.wrap:hover) { .veil { opacity: 1; } }</style>',
+      `<script>
+        const matches = Element.prototype.matches;
+        Element.prototype.matches = function (selector) {
+          if (selector.includes(':is(*)')) throw new SyntaxError('refused');
+          return matches.call(this, selector);
+        };
+      </script><style>.elsewhere:hover .other { opacity: 1; }</style>`,
+    ];
+    for (const head of heads) {
+      const rows = await probe(unreadable(head));
+      assert.deepEqual(rows.map((row) => [row.tree, row.alone]), [[true, true]], head);
+      assertPrudent(rows);
+    }
+  });
+});
+
+/**
+ * Des règles qui ne décident qu'à un endroit précis : une annotation ruby
+ * (ce qu'affiche `display:ruby-text`, `rt` ou non) et l'opacité d'un groupe
+ * SVG sous un élément transparent au repos dans la fenêtre, une boîte de largeur nulle qui rogne, un contenu décalé avant
  * l'origine de la page, une encre transparente écrite avec la barre oblique.
  */
 const RULES = `<!doctype html>
@@ -1193,6 +1382,8 @@ const RULES = `<!doctype html>
 <style>body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }</style></head>
 <body>
   <p style="margin:0 0 8px">Reading: <span style="opacity:0"><ruby>Base<rt data-testid="rest-ruby" data-expect="1">resting reading</rt></ruby></span></p>
+  <p style="margin:0 0 8px">Reading: <span style="opacity:0"><ruby>Base<rt data-testid="rest-rt-inline" data-expect="0" style="display:inline">inline reading</rt></ruby></span></p>
+  <p style="margin:0 0 8px">Reading: <span style="opacity:0"><span style="display:ruby">Base<span data-testid="rest-ruby-text" data-expect="1" style="display:ruby-text">span reading</span></span></span></p>
   <svg width="200" height="30"><g opacity="0"><text data-testid="rest-svg" data-legacy x="0" y="20" fill="#c00">Faded SVG group</text></g></svg>
   <nav style="width:0;overflow:hidden"><div style="width:240px"><a data-testid="clip-x" data-expect="0" href="#settings">Settings</a></div></nav>
   <div data-testid="above-origin" data-expect="0" role="group" aria-label="Above the origin" style="display:contents"><p data-testid="above-origin-text" data-legacy style="position:relative;top:-2000px;margin:0;background:#c00">Shifted above the page</p></div>

@@ -65,44 +65,14 @@ function print(value: unknown, depth: number): string {
   return compact;
 }
 
-export interface SerializeOptions {
-  /**
-   * L'observation sous laquelle le contenu a été résolu ou rejoué, par défaut
-   * celle de ce moteur ; `null` n'en écrit aucune — un fichier d'avant le
-   * champ reste alors lu comme observé sous sa `version`.
-   */
-  observation?: number | null;
-}
-
 /**
- * Les options passent par un objet, pas par une position : la signature de
- * 0.5.0 se passe en rappel — `resolutions.map(serializeResolution)`,
- * `files.forEach(serializeResolution)`, un itéré qui reçoit une clé —, et ce
- * second argument ne doit jamais devenir une observation. Tout ce qui n'est pas
- * un objet est donc ignoré : ces rappels s'exécutent comme en 0.5.0.
+ * Le texte d'un fichier écrit sous une observation donnée ; `null` n'en écrit
+ * aucune — un fichier d'avant le champ reste alors lu comme observé sous sa
+ * `version`. Interne : une réparation après laquelle une étape reste rouge
+ * garde l'observation du fichier, et les fonctions exportées gardent la
+ * signature de 0.5.0.
  */
-function observationOf(options: unknown): number | null {
-  if (typeof options !== 'object' || options === null) return OBSERVATION_VERSION;
-  const { observation } = options as SerializeOptions;
-  if (observation === undefined) return OBSERVATION_VERSION;
-  if (observation !== null && !(Number.isInteger(observation) && observation >= 1)) {
-    throw new TypeError(`invalid observation ${String(observation)} (expected an integer ≥ 1, or null)`);
-  }
-  return observation;
-}
-
-/**
- * La signature de 0.5.0 reste une surcharge, et la dernière : passée en
- * rappel, quel que soit le type de ce qui lui arrive en second, elle compile
- * comme en 0.5.0 (l'affectation essaie chaque surcharge), et ce que lit
- * TypeScript de la dernière seule — l'inférence d'une enveloppe générique,
- * `bind`, `Parameters<>` — est la forme de 0.5.0. Les options, elles, restent
- * vérifiées.
- */
-export function serializeResolution(resolution: Resolution, options?: SerializeOptions): string;
-export function serializeResolution(resolution: Resolution): string;
-export function serializeResolution(resolution: Resolution, options?: unknown): string {
-  const observation = observationOf(options);
+export function serializeResolutionUnder(resolution: Resolution, observation: number | null): string {
   const document: Record<string, unknown> = {
     $comment: HEADER,
     // Jamais la version du fichier d'origine : on n'écrit une résolution
@@ -128,10 +98,20 @@ export function serializeResolution(resolution: Resolution, options?: unknown): 
   return `${print(document, 0)}\n`;
 }
 
-/** Même raison : la signature de 0.5.0 en dernier, pour un rappel qui reçoit un index ou une clé en troisième. */
-export function saveResolution(path: string, resolution: Resolution, options?: SerializeOptions): Promise<void>;
-export function saveResolution(path: string, resolution: Resolution): Promise<void>;
-export async function saveResolution(path: string, resolution: Resolution, options?: unknown): Promise<void> {
+/**
+ * La signature de 0.5.0, exactement — une seule, de même longueur : passée en
+ * rappel, affectée à son propre type ou curryfiée, elle se comporte comme en
+ * 0.5.0. Elle écrit l'observation de ce moteur.
+ */
+export function serializeResolution(resolution: Resolution): string {
+  return serializeResolutionUnder(resolution, OBSERVATION_VERSION);
+}
+
+export async function saveResolutionUnder(path: string, resolution: Resolution, observation: number | null): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, serializeResolution(resolution, options as SerializeOptions | undefined), 'utf8');
+  await writeFile(path, serializeResolutionUnder(resolution, observation), 'utf8');
+}
+
+export async function saveResolution(path: string, resolution: Resolution): Promise<void> {
+  await saveResolutionUnder(path, resolution, OBSERVATION_VERSION);
 }

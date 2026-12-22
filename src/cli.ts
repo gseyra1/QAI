@@ -24,7 +24,7 @@ import { formatSuite, intentLabel } from './report/text.ts';
 import { applyHeals } from './resolution/apply.ts';
 import { loadResolution } from './resolution/load.ts';
 import { OBSERVATION_VERSION, observedUnder } from './resolution/types.ts';
-import { saveResolution } from './resolution/save.ts';
+import { saveResolution, saveResolutionUnder } from './resolution/save.ts';
 import { loadScenario } from './scenario/load.ts';
 import type { Scenario } from './scenario/types.ts';
 import { matchesTags, parseTags, runsOn } from './scenario/types.ts';
@@ -701,7 +701,7 @@ export async function main(argv: string[]): Promise<number> {
     // l'avertissement qui explique peut-être son rouge.
     const observation =
       entry.report?.status === 'healed' ? OBSERVATION_VERSION : (item.resolution.observation ?? null);
-    await saveResolution(entry.resolutionPath, applyHeals(item.resolution, heals), { observation });
+    await saveResolutionUnder(entry.resolutionPath, applyHeals(item.resolution, heals), observation);
   }
 
   if (report.status === 'failed') return 1;

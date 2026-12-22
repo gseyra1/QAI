@@ -395,14 +395,16 @@ describe('XCUITest page source → visibility under an empty frame', () => {
   });
 
   /**
-   * Une boîte vide n'est rendue que par ce que XCUITest dit à l'écran : un
-   * enfant sous le pli, ou une source sans l'attribut `visible`, ne prouvent pas
-   * qu'elle ne le rogne pas. Le jugement de 0.5.0 : elle reste non rendue.
+   * Une boîte vide n'est rendue que par ce que XCUITest dit à l'écran, sur un
+   * cadre complet : un enfant sous le pli, une source sans l'attribut
+   * `visible`, ou un enfant à qui manque `x` (lu 0), ne prouvent pas qu'elle ne
+   * le rogne pas. Le jugement de 0.5.0 : elle reste non rendue.
    */
   it('renders an empty frame only through a descendant XCUITest reports on screen', () => {
     const below = app(wrapper(button('Below', 'visible="false" x="0" y="900" width="100" height="40"')));
     const bare = app(wrapper(button('Bare', 'x="0" y="100" width="100" height="40"')));
-    for (const xml of [below, bare]) {
+    const partial = app(wrapper(button('Partial', 'visible="true" y="100" width="100" height="40"')));
+    for (const xml of [below, bare, partial]) {
       const outer = flatten(readScreen(xml, { mode: 'complete' }).root).find((node) => node.role === 'group' && node.rect.height === 0);
       assert.equal(outer?.state.visible, false);
     }

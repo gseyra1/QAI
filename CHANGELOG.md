@@ -77,14 +77,10 @@ Replay behavior changes: release this as 0.6.0 at least.
   with the newly exported `observedUnder(resolution)` (`observation`, else
   `version`), not with `version`: a file written today has `version: 2`.
   `FORMAT_FLOOR` is exported too.
-- `serializeResolution` and `saveResolution` take an optional options object,
-  `{ observation }`: the current observation by default, `null` for none.
-  Both keep 0.5.0's signature as their last overload: passed as a callback
-  (to `map`, `Map#forEach`, an iteratee that receives a key or an index), they
-  compile in TypeScript and run as in 0.5.0, and ignore whatever is not an
-  object there, so an index or a key is never written as an observation. What
-  TypeScript reads from the last overload alone — a generic wrapper's
-  inference, `bind`, `Parameters<>`, a `vi.fn(impl)` spy — is 0.5.0's shape.
+- `serializeResolution` and `saveResolution` keep 0.5.0's signature exactly,
+  one each, with the same `length`: passed as a callback, replaced by a value
+  of their own type (a test double, `JSON.stringify`) or curried by arity,
+  they behave as in 0.5.0. They record the current observation.
 - On iOS, a zero-frame element holding a descendant XCUITest reports on screen
   is rendered, as on the web. Under such an element, a descendant XCUITest
   reports off screen although a part of its frame of non-zero area lies inside
@@ -121,18 +117,32 @@ Replay behavior changes: release this as 0.6.0 at least.
   or contained, and a `fieldset`, which paints its legend outside its clipping,
   keep 0.5.0's verdict. `opacity:0` hides through anything but the top layer
   (a modal, a popover, a fullscreen element, or one of them during its exit
-  transition, `overlay: auto`) and a ruby annotation, which Chromium paints
-  under an inline transparent ancestor, and only from an element at rest in the
-  viewport: its whole box inside, its top in the upper three quarters unless
-  `fixed`, no animation or transition of its own under way. The descendants of
-  any other transparent element keep 0.5.0's verdict, since a scroll or a delay
-  may still reveal them: a section revealed on scroll (AOS, Framer Motion
-  `whileInView`, `animation-timeline: view()`), below the fold, scrolled past,
-  beside the viewport, too tall for it or just entering it, and an item a
-  staggered entrance has not reached. Known limit: a reveal still to come under
-  an element already at rest there (a trigger past three quarters of the
-  viewport, a stagger driven by script frame by frame) reads as hidden until it
-  comes. Skipped content is what Chromium's
+  transition, `overlay: auto`) and what is displayed as a ruby annotation
+  (`display: ruby-text`, an `rt` by default), which Chromium paints under an
+  inline transparent ancestor, and only from an element at rest in the
+  viewport: its whole box inside, and inside what its ancestors' `overflow`
+  boxes show, its top in the upper three quarters unless `fixed`, no animation
+  or transition of its own under way, and no style rule under `:hover`,
+  `:focus`, `:focus-within`, `:focus-visible` or `:active` that sets its
+  `opacity`, an animation or a custom property. The descendants of any other
+  transparent element keep 0.5.0's verdict, since a scroll, a delay or a
+  gesture may still reveal them: a section revealed on scroll (AOS, Framer
+  Motion `whileInView`, `animation-timeline: view()`), below the fold,
+  scrolled past, beside the viewport, too tall for it, just entering it or
+  outside what an inner scroll container shows, an item a staggered entrance
+  has not reached, and a layer revealed on hover or focus (a quick view over a
+  product card, a CSS-only menu, the actions of a table row), which Playwright
+  hovers before clicking. So do those of every transparent element of a page
+  with a style sheet it cannot read (from another origin without CORS, a font
+  service's included) or a gesture rule nested in another rule or in `@scope`,
+  and those of one in a shadow root or in slotted content. Known limit: a
+  reveal still to come under an element already at rest there (a trigger past
+  three quarters of the viewport, a stagger driven by script frame by frame, a
+  reveal a script plays on hover or focus, such as a `mouseenter` handler)
+  reads as hidden until it comes, and `resolve` refuses its content: a click
+  0.5.0 replayed through such a script-driven hover is refused, and when the
+  transparent layer covers what would be hovered, no hover step reaches it
+  either. Skipped content is what Chromium's
   `checkVisibility()` reports, through anything. No rule crosses a shadow root,
   slotted content included, except `checkVisibility()`: an open root, a closed
   root, and the user-agent roots of `details`, `select`, `optgroup`, `option`,
@@ -184,12 +194,16 @@ paid on each such look (80 to 150 ms on these pages), and marks each closed
 host once per document. A whole `observe()`, where sending the tree dominates
 (0.4 to 0.6 s with 0.5.0): +2 to +3 % on the cards and the components, +32 %
 with the `display:contents` wrappers, +25 to +28 % on 1,000 cards beside one
-such wrapper, whether none, 100 or all of them sit in closed shadow roots, and
-14 to 23 % less where half of the cards are hidden, since the tree sent is
-smaller. On ordinary pages of 400 to 1,700 elements with one
-`display:contents` wrapper, the list alone makes each `observe()` 10 to 50 ms
-slower, a third to a half more than with 0.5.0: it is asked for again on every
-such look, even when the page has not changed.
+such wrapper, whether none, 100 or all of them sit in closed shadow roots,
++23 to +28 % when half of the cards sit under `opacity:0`, mostly below the
+fold (only content at rest in the viewport is hidden, so the tree sent barely
+shrinks, and the list is asked for on each look), and 12 to 15 % less where
+half of the cards sit in collapsed boxes, since the tree sent is smaller. When
+a transparent element is at rest, the page's style sheets are read once per
+look for gesture rules: about 10 ms for 5,000 rules. On ordinary pages of 400
+to 1,700 elements with one `display:contents` wrapper, the list alone makes
+each `observe()` 10 to 50 ms slower, a third to a half more than with 0.5.0: it
+is asked for again on every such look, even when the page has not changed.
 
 ## [0.5.0] - 2026-11-04
 

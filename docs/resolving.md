@@ -473,12 +473,15 @@ an ancestor, clip it or hide it in a way QAI does not read:
 - an empty box that clips on its empty axis (a collapsed accordion) hides its
   descendants, through a plain path only;
 - an element with `opacity:0` is hidden whatever it holds, and so are its
-  descendants when it is at rest wholly inside the viewport — its top in the
-  upper three quarters unless `fixed`, no animation or transition of its own
-  under way —, through anything but the top layer (a modal, a popover, a
-  fullscreen element, or one of them during its exit transition) and a ruby
-  annotation; content Chromium skips (`content-visibility:hidden`, a closed
-  `<details>`) is hidden, through anything, as `checkVisibility()` reports it;
+  descendants when it is at rest wholly inside the viewport and inside what
+  its ancestors' `overflow` boxes show — its top in the upper three quarters
+  unless `fixed`, no animation or transition of its own under way, no
+  `:hover`, `:focus`, `:focus-within`, `:focus-visible` or `:active` rule
+  that may lift its opacity —, through anything but the top layer (a modal, a
+  popover, a fullscreen element, or one of them during its exit transition)
+  and a ruby annotation; content Chromium skips (`content-visibility:hidden`, a
+  closed `<details>`) is hidden, through anything, as `checkVisibility()`
+  reports it;
 - a wrapper 0.5.0 hid for its empty box or its `visibility:hidden` (a
   `display:contents` element, a container of floats) is shown by a descendant
   that certainly paints by these rules — a background color under its whole
@@ -494,8 +497,13 @@ under a clipping box, anything under a transformed, filtered, contained,
 masked, SVG, `content-visibility:auto` or top-layer element between them, a
 clipping box that is itself transformed or contained, a `fieldset`, whose
 legend Chromium paints outside its clipping; for opacity, the top layer, a
-ruby annotation, and what a transparent element holds while a scroll or a delay
-may still reveal it (a section revealed on scroll, a staggered entrance); for a
+ruby annotation, and what a transparent element holds while a scroll, a delay
+or a gesture may still reveal it (a section revealed on scroll, outside what an
+inner scroll container shows included, a staggered entrance, a layer revealed
+on hover or a menu, which Playwright hovers before clicking), what every
+transparent element holds on a page with a style sheet it cannot read (from
+another origin without CORS) or a gesture rule nested in another rule, and
+what one holds in a shadow root or in slotted content; for a
 wrapper, a path that is not plain from the root down to its content, or content
 that paints nothing QAI reads or may paint nothing (an image, a background
 image, a form control with neither background color nor border). No rule but
@@ -511,9 +519,11 @@ non-plain path keeps 0.5.0's verdict.
 
 Known limits, listed there too. On the web, a reveal still to come under an
 element already at rest in the viewport — one that waits until it is past three
-quarters of the viewport, or a staggered entrance driven by script frame by
-frame — reads as hidden until it comes: `visible` fails and `absent` passes on
-its content meanwhile. On iOS, below a zero-frame element inside a clipped one,
+quarters of the viewport, a staggered entrance driven by script frame by
+frame, or a reveal a script plays on hover or focus (a `mouseenter` handler),
+which no style rule shows — reads as hidden until it comes: `visible` fails,
+`absent` passes and `resolve()` refuses its content meanwhile, so a click 0.5.0
+replayed through such a hover is refused. On iOS, below a zero-frame element inside a clipped one,
 a descendant outside what its non-empty ancestors show keeps 0.5.0's verdict.
 The closed-root list is asked for again on every look where a verdict differs
 from 0.5.0's, even on an unchanged page: 10 to 50 ms per `observe()` on an

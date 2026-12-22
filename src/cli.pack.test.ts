@@ -112,6 +112,9 @@ describe('the packaged binary', () => {
     for (const name of expected) {
       assert.equal(typeof api[name], 'function', `${name} is not exported as a value`);
     }
+    // Une curryfication lit `length` : celle de 0.5.0.
+    assert.equal((api['serializeResolution'] as (...args: unknown[]) => unknown).length, 1);
+    assert.equal((api['saveResolution'] as (...args: unknown[]) => unknown).length, 2);
     // Comparé à la source, pas à un littéral : ce que ce test doit prouver,
     // c'est que le bundle expose bien la constante — pas sa valeur du jour,
     // qui obligerait à retoucher ce fichier à chaque changement de format.
@@ -124,10 +127,11 @@ describe('the packaged binary', () => {
   /**
    * Les types publiés, pas seulement le bundle : un consommateur TypeScript
    * écrit pour 0.5.0 doit compiler tel quel. `serializeResolution` et
-   * `saveResolution` passés en rappel en sont l'exemple : l'index de `map`, la
-   * clé de `Map#forEach` ou d'un itéré devient leur dernier argument, et une
-   * signature qui ne l'accepte pas casse la compilation sans que rien, côté
-   * JavaScript, ne le montre.
+   * `saveResolution` en sont l'exemple, dans les deux sens : passés en rappel
+   * (l'index de `map`, la clé de `Map#forEach` ou d'un itéré devient leur
+   * dernier argument), et remplacés par une valeur de leur propre type — un
+   * double de test, `JSON.stringify`, une enveloppe à paramètre facultatif,
+   * qu'une surcharge de plus refuse. Rien, côté JavaScript, ne le montre.
    */
   it('compiles a TypeScript consumer written for 0.5.0 against the published types', async () => {
     const consumer = await mkdtemp(join(tmpdir(), 'qai-types-'));
@@ -141,6 +145,7 @@ describe('the packaged binary', () => {
       await writeFile(
         join(consumer, 'consumer.ts'),
         [
+          "import { writeFile } from 'node:fs/promises';",
           "import { OBSERVATION_VERSION, observedUnder, saveResolution, serializeResolution, type Resolution } from 'tilmiqai';",
           'declare const resolutions: Resolution[];',
           'declare const files: Map<string, Resolution>;',
@@ -149,13 +154,11 @@ describe('the packaged binary', () => {
           'export const written: string[] = resolutions.map(serializeResolution);',
           'files.forEach(serializeResolution);',
           'export const texts: Record<string, string> = mapValues(Object.fromEntries(files), serializeResolution);',
-          'export const bare: string[] = resolutions.map((resolution) => serializeResolution(resolution, { observation: null }));',
           'export const stale: boolean = resolutions.some((resolution) => observedUnder(resolution) < OBSERVATION_VERSION);',
           'export const done: Promise<void> = forEachFile(saveResolution);',
           'export const tagged: (path: string, resolution: Resolution, tag: string) => Promise<void> = saveResolution;',
           'export const loose: (path: string, resolution: Resolution, ...rest: unknown[]) => Promise<void> = saveResolution;',
-          "export const unobserved: Promise<void> = saveResolution('a.json', resolutions[0]!, { observation: null });",
-          '// Une enveloppe générique, `bind`, une fonction espion : elles lisent la dernière surcharge.',
+          '// Une enveloppe générique, `bind`, une fonction espion : elles lisent la signature.',
           'function timed<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R { return (...args) => fn(...args); }',
           'interface Mock<T extends (...args: any[]) => any> { (...args: Parameters<T>): ReturnType<T>; mock: { calls: Parameters<T>[] } }',
           'declare function fn<T extends (...args: any[]) => any>(impl: T): Mock<T>;',
@@ -164,11 +167,19 @@ describe('the packaged binary', () => {
           'export const mocked: string[] = resolutions.map(fn(serializeResolution));',
           'export const calls: [Resolution][] = fn(serializeResolution).mock.calls;',
           'export const saves: [string, Resolution][] = fn(saveResolution).mock.calls;',
-          '// Les options restent vérifiées.',
-          "// @ts-expect-error -- une observation est un nombre",
-          "serializeResolution(resolutions[0]!, { observation: 'x' });",
-          "// @ts-expect-error -- une observation est un nombre",
-          "void saveResolution('a.json', resolutions[0]!, { observation: 'x' });",
+          '// Une valeur de leur propre type : un double, JSON.stringify, un paramètre facultatif de plus.',
+          'export interface ResolutionIO { serialize: typeof serializeResolution; save: typeof saveResolution }',
+          'export const fakeIO: ResolutionIO = { serialize: JSON.stringify, save: async (path, r) => writeFile(path, JSON.stringify(r)) };',
+          'export const prettyIO: ResolutionIO = {',
+          '  serialize: (r, indent = 2) => JSON.stringify(r, null, indent),',
+          "  save: async (path, r, encoding: BufferEncoding = 'utf8') => writeFile(path, serializeResolution(r), encoding),",
+          '};',
+          'export const typed: typeof serializeResolution = (r: Resolution, indent?: number) => JSON.stringify(r, null, indent);',
+          '// Une seule signature, celle de 0.5.0 : aucune option.',
+          '// @ts-expect-error -- un seul argument',
+          'serializeResolution(resolutions[0]!, {});',
+          '// @ts-expect-error -- deux arguments',
+          "void saveResolution('a.json', resolutions[0]!, {});",
           '',
         ].join('\n'),
       );

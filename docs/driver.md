@@ -75,22 +75,39 @@ the browser paints every CSS property does not converge; an allowlist does.
   legend outside its own clipping, is not such a box.
 - **Hidden by opacity, or skipped**: an HTML element with `opacity:0` is
   hidden, whatever it holds. So are its descendants when it is at rest where
-  the user already looks: its whole border box inside the viewport, its top
-  edge in the upper three quarters of the viewport's height unless it is
-  `fixed` (a scroll does not move it), and no animation or transition of its
-  own running, pending or paused (`getAnimations()`). Anywhere else a scroll or
-  a delay may still reveal it — a section revealed on scroll (AOS, Framer
-  Motion `whileInView`, an IntersectionObserver, `animation-timeline: view()`),
-  whether below the fold, scrolled past, beside the viewport, too tall to fit
-  in it or just entering it, or an item a staggered entrance has not reached —,
-  and its descendants keep 0.5.0's verdict: the user sees them once there.
-  Under an element at rest, the descendants are hidden unless the descendant,
-  or an element in between, is in the top layer (a modal `<dialog>`, an open
-  popover, the fullscreen element, or one of them still painted there during
-  its exit transition, which Chromium reports as `overlay: auto`) or is a ruby
-  annotation (`rt`): the top layer escapes its ancestors' opacity, and Chromium
-  paints an annotation under a transparent inline ancestor. Positioning,
-  transforms or SVG do not escape it.
+  the user already looks: its whole border box inside the viewport and inside
+  the padding box of every ancestor whose `overflow` is not `visible` (an inner
+  scroll container), its top edge in the upper three quarters of the
+  viewport's height unless it is `fixed` (a scroll does not move it), no
+  animation or transition of its own running, pending or paused
+  (`getAnimations()`), and no gesture rule that may lift it: no style rule
+  under `:hover`, `:focus`, `:focus-within`, `:focus-visible` or `:active`
+  that sets `opacity`, an animation, or a custom property, and whose selector,
+  that pseudo-class read as always true, matches the element (or, for a custom
+  property, which is inherited, the element or an ancestor). Playwright
+  hovers its target before clicking it, so a layer revealed on hover (a quick
+  view over a product card, `opacity-0 group-hover:opacity-100`, a CSS-only
+  menu, the actions of a table row) shows what it holds. Anywhere else a
+  scroll, a delay or a gesture may still reveal it — a section revealed on
+  scroll (AOS, Framer Motion `whileInView`, an IntersectionObserver,
+  `animation-timeline: view()`), whether below the fold, scrolled past, beside
+  the viewport, too tall to fit in it, just entering it or outside what an
+  inner scroll container shows, an item a staggered entrance has not reached,
+  a layer a hover or a focus reveals —, and its descendants keep 0.5.0's
+  verdict: the user sees them once there. Every style sheet of the document is
+  read for this, `@media`, `@supports`, `@layer` and `@import` included. When
+  one cannot be read (from another origin without CORS, a font service's
+  included), or a gesture rule is nested in another rule or in `@scope`, its
+  selector depending on its parent, no transparent element of the page is at
+  rest. Nor is one in a shadow root, or in what a host slots, whose sheets the
+  page cannot read. Under an element at rest, the descendants are hidden
+  unless the descendant, or an element in between, is in the top layer (a
+  modal `<dialog>`, an open popover, the fullscreen element, or one of them
+  still painted there during its exit transition, which Chromium reports as
+  `overlay: auto`) or is displayed as a ruby annotation (`display: ruby-text`,
+  as an `rt` is by default): the top layer escapes its ancestors' opacity, and
+  Chromium paints an annotation under a transparent inline ancestor; an `rt`
+  displayed otherwise is not. Positioning, transforms or SVG do not escape it.
   `opacity` does not apply to a `display:contents` element, which has no box.
   Content Chromium skips is hidden too, as `checkVisibility()` reports it,
   through any element: under `content-visibility:hidden` where it applies (not
@@ -170,9 +187,14 @@ None of these reads differently from 0.5.0:
   holds, under any transparent ancestor (Chromium hides it under a block one);
   whatever a transparent element that is not at rest in the viewport holds
   (below the fold, above it after a scroll, beside it, taller than it, its top
-  in the lowest quarter of the viewport unless `fixed`, or with an animation
-  or a transition of its own under way), a transparent toast inside a `fixed`
-  toaster near the bottom of the viewport included;
+  in the lowest quarter of the viewport unless `fixed`, wholly or partly
+  outside what an inner scroll container shows, with an animation or a
+  transition of its own under way, or a gesture rule that may lift it: a
+  layer revealed on hover, a menu, row actions, suggestions shown on focus), a
+  transparent toast inside a `fixed` toaster near the bottom of the viewport
+  included; what every transparent element of a page holds when one of its
+  style sheets cannot be read, or a gesture rule is nested or in `@scope`; and
+  what a transparent element holds in a shadow root or in what a host slots;
 - for the shown-by-a-descendant rule, a wrapper whose path, from the root to
   the descendant that would show it, is not plain, or whose content a box clips
   away: a container of floats under a transform, a `display:contents` element
@@ -206,7 +228,8 @@ renders (`script`, `style`, `link`…) never count.
 Not covered, as in 0.5.0: content clipped by `clip`, `clip-path`, a `mask` or a
 box of 1×1 pixel (the usual "visually hidden" class), content covered by
 another element, content scrolled out of an inner scroll container. These read
-as visible.
+as visible, and so does the content of a transparent element that lies, even
+in part, outside what an inner scroll container shows.
 
 Two costs of the closed-root list, known limits. The list is asked for again on
 every look where a verdict differs from 0.5.0's, even if the page has not
@@ -224,10 +247,15 @@ each time.
 Wrong under the opacity rule, a known limit: the descendants of a transparent
 element at rest in the viewport as above read as hidden even when a reveal is
 still to come — one that waits until its element is past three quarters of the
-viewport (a GSAP ScrollTrigger `start: "top center"`), or a staggered entrance
+viewport (a GSAP ScrollTrigger `start: "top center"`), a staggered entrance
 driven by script frame by frame (GSAP's `stagger`, which writes an inline
-`opacity` and exposes no animation). Scrolling a little further, or waiting,
-shows them; until then `visible` fails and `absent` passes on them.
+`opacity` and exposes no animation), or a reveal a script plays on a pointer
+or focus event (a `mouseenter` handler that sets a class or an inline
+`opacity`), which no style rule shows. Scrolling a little further, waiting or
+hovering shows them; until then `visible` fails, `absent` passes and
+`resolve()` answers `not-visible` on them. A click that 0.5.0 replayed through
+such a script-driven hover is refused; when the transparent layer covers what
+would be hovered, no hover step can reach it either.
 
 ## Uploading a file
 
