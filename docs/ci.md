@@ -10,6 +10,12 @@ QAI breaks the build when a regression slips through — but a silent broken bui
 
 That's it. Journeys are read from `qai.config.json`, failure captures are published as an artifact, the comment is posted or updated, and the job fails if the application regressed.
 
+## Pinning the version
+
+The ref decides which QAI runs. The action installs the `tilmiqai` version written in its own `package.json`, and the package pins its runtime dependencies, and theirs, to exact versions: one ref, one tree. Use a release tag, `gseyra1/QAI@v<version>`, or a commit SHA, and your job runs the same QAI until you change that line. `@main` follows the repository and the version it declares.
+
+Set `version` only to override what the ref pins, `latest` included. Tags up to `v0.5.0` predate this and install npm's `latest`.
+
 ## The comment
 
 ```markdown
@@ -70,7 +76,7 @@ Repaired resolutions are rewritten in the runner's working copy. What you do wit
 | `strict` | `false` | a repair fails the job |
 | `comment` | `true` | post the report |
 | `github-token` | `github.token` | token for posting the comment |
-| `version` | `latest` | QAI version installed from npm |
+| `version` | the action's own | QAI version installed from npm, `latest` included, instead of the one the ref pins |
 | `package` | — | npm install spec used instead of `tilmiqai@<version>` |
 
 `states` and `provider` modules are loaded as ESM (`.mts`/`.mjs`, or `"type": "module"`). The action runs Node 22; a `.ts`/`.mts` module needs 22.18 or later.
@@ -96,9 +102,9 @@ pull request's code through the action this way:
 
 The spec must install a built `tilmiqai` package, or the job fails at install.
 A git URL does not qualify: `dist/` is not committed and QAI has no `prepare`
-script to build it. `version` is ignored, with a warning when it is not
-`latest`. Chromium is installed for the Playwright QAI resolves, not for
-another version your project may pin.
+script to build it. `version` is ignored, with a warning when it is set.
+Chromium is installed for the Playwright QAI resolves, not for another version
+your project may pin.
 
 `version` and `package` decide which code runs in the job, with its
 environment and token: never set them from pull-request-controlled data (a

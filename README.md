@@ -153,6 +153,8 @@ iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-
 
 Replays the suite, uploads failure screenshots as an artifact, posts the report as a PR comment — updating the existing one instead of stacking a new comment per run — and propagates the exit code.
 
+The ref pins the QAI version: the action installs the `tilmiqai` release named in its own `package.json`, with exact dependencies. Use a release tag (`gseyra1/QAI@v<version>`) or a commit SHA for runs that do not change under you; set `version:` only to override it.
+
 Add `heal: 'true'` with `provider: ./qa/provider.mts` to repair stale targets, `strict: 'true'` to block the merge on a repair. Full reference: [docs/ci.md](docs/ci.md).
 
 ## Bring your own model

@@ -38,11 +38,11 @@ inputs:
     required: false
     default: ${{ github.token }}
   version:
-    description: QAI version to install from npm (ignored when package is set)
+    description: QAI version to install from npm, such as 0.5.0 or latest. Defaults to the version of the action itself, so the ref you use (a release tag or a commit) decides the QAI that runs. Ignored when package is set
     required: false
-    default: latest
+    default: ''
   package:
-    description: What to install instead of tilmiqai@<version> — any npm install spec, such as a local .tgz built by npm pack
+    description: What to install instead of tilmiqai@<version> — any npm install spec, such as a local .tgz built by npm pack. Overrides version
     required: false
     default: ''
 
@@ -62,15 +62,44 @@ runs:
     # evaluate whatever a hostile caller slips in. Everything goes through the
     # environment, which bash expands without ever re-interpreting it. "--"
     # keeps a package value starting with a dash a spec, never an npm flag.
+    #
+    # Without a version, the action installs its own: the one in the
+    # package.json next to this file, which GITHUB_ACTION_PATH points to. A
+    # ref then decides the QAI that runs — gseyra1/QAI@<tag> or @<commit>
+    # installs that release, never whatever npm calls latest that day — and
+    # the package pins its runtime dependencies exactly, so the tree below it
+    # does not float either.
     - name: Install
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
         PACKAGE: ${{ inputs.package }}
       run: |
-        spec="${PACKAGE:-tilmiqai@$VERSION}"
-        if [ -n "$PACKAGE" ] && [ "$VERSION" != latest ]; then
-          echo "::warning::version ($VERSION) is ignored: package is set"
+        if [ -n "$PACKAGE" ]; then
+          spec="$PACKAGE"
+          if [ -n "$VERSION" ]; then
+            echo "::warning::version ($VERSION) is ignored: package is set"
+          fi
+        else
+          if [ -z "$VERSION" ]; then
+            VERSION=$(node -e '
+              const { join } = require("path");
+              try {
+                if (!process.env.GITHUB_ACTION_PATH) throw new Error("GITHUB_ACTION_PATH is not set");
+                const { name, version } = JSON.parse(require("fs").readFileSync(join(process.env.GITHUB_ACTION_PATH, "package.json"), "utf8"));
+                if (name !== "tilmiqai" || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
+                  throw new Error(`${name}@${version} is not a tilmiqai release`);
+                }
+                process.stdout.write(version);
+              } catch (error) {
+                console.error(error.message);
+                process.exit(1);
+              }') || {
+              echo "::error::cannot read the action's own version from $GITHUB_ACTION_PATH/package.json: set the version input"
+              exit 1
+            }
+          fi
+          spec="tilmiqai@$VERSION"
         fi
         npm i --no-save --no-audit --no-fund --ignore-scripts -- "$spec"
         # A spec naming another package, or an unbuilt tilmiqai (a git URL:

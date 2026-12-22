@@ -5,6 +5,23 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 
 ## [Unreleased]
 
+### Security
+
+- **The GitHub Action installs the QAI of its ref, not npm's latest.** `version`
+  defaulted to `latest`: `gseyra1/QAI@v0.5.0` ran whatever npm published on the
+  day of the run, and a release reached every pipeline at once. Without
+  `version`, the action now installs the version in the `package.json` next to
+  its `action.yml`, so a release tag or a commit decides the QAI that runs. An
+  explicit `version`, `latest` included, still wins, and `package` still
+  overrides it; the warning about an ignored `version` fires only when it was
+  set. If the action cannot read its own version, it fails before npm runs.
+  Tags up to `v0.5.0` predate this and still install `latest`.
+- **Runtime dependencies are pinned exactly**: `playwright` 1.66.0 and `yaml`
+  2.9.1, instead of `^1.64.1` and `^2.9.0`, and every package below them pins
+  its own. A version of QAI installs one dependency tree, the one its tests ran
+  on; a test fails if an update would let any of it float. A project that uses
+  another Playwright keeps its own, and npm nests QAI's under `tilmiqai`.
+
 ### Added
 
 - **A check that does not use a capture of an earlier step, which its
