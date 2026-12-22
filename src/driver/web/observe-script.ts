@@ -21,6 +21,14 @@ export function collectTree(
     closed?: { has(el: Element): boolean };
     /** Passé à vrai dès qu'un verdict de l'arbre diffère de celui de 0.5.0. */
     report?: { changed: boolean };
+    /**
+     * La cible d'un geste (`resolve`), jugée comme Playwright agit : il la
+     * survole d'abord, ce qui peut lever l'opacité d'un ancêtre par un script,
+     * et n'agit que sur une boîte ou à travers `display:contents`. Le jugement
+     * de 0.5.0 sous un ancêtre transparent, et rien n'est montré par un
+     * descendant ailleurs.
+     */
+    action?: boolean;
   },
 ): UINode {
   const INTERACTIVE: ReadonlySet<Role> = new Set<Role>([
@@ -333,7 +341,8 @@ export function collectTree(
    * - Caché par une boîte vide qui rogne sur son axe nul (`CLIPPER`), si tout
    *   le chemin jusqu'à elle est simple : rien n'y est positionné hors du flux,
    *   transformé, filtré, contenu, masqué, en SVG ou dans la top layer, donc
-   *   rien ne peut s'en échapper, et le rognage est total.
+   *   rien ne peut s'en échapper, et le rognage est total. Pas tant qu'elle
+   *   ou son parent s'anime : sa taille peut encore changer.
    * - Caché par sa propre opacité nulle, ou celle d'un ancêtre au repos dans
    *   la fenêtre (`atRest`), sauf si un élément de la top layer s'intercale ;
    *   caché quand Chromium dit le contenu sauté (`checkVisibility()` :
@@ -343,6 +352,10 @@ export function collectTree(
    *   les règles nouvelles, quand tout son chemin, de la racine à ce
    *   descendant, est simple : un `display:contents`, un conteneur de
    *   flottants, un `visibility:hidden` dont un enfant remet `visible`.
+   *
+   * La cible d'un geste (`options.action`) est jugée comme Playwright agit :
+   * sans l'opacité d'un ancêtre, et montrée par un descendant seulement à
+   * travers `display:contents`.
    *
    * Le chemin suit l'arbre aplati. L'enfant d'un hôte shadow (slotté, ou le
    * haut de la racine shadow) passe une frontière : ce que ses ancêtres
@@ -569,8 +582,25 @@ export function collectTree(
     return box.left >= region.left && box.top >= region.top && box.right <= region.right && box.bottom <= region.bottom;
   }
 
+  /** Aucune animation ni transition propre en cours, en attente ou en pause. */
+  function still(el: Element): boolean {
+    return typeof el.getAnimations === 'function' && el.getAnimations().every((animation) => animation.playState === 'finished');
+  }
+
   /** Un geste du pointeur ou du clavier, qu'un clic de Playwright joue en passant. */
   const GESTURE = /:(?:hover|focus-within|focus-visible|focus|active)(?![\w-])/g;
+
+  /** Un `:not(…)` qui tient encore un geste remplacé : une liste, un `:is()`, un `:where()`. */
+  function negates(selector: string): boolean {
+    for (let at = selector.indexOf(':not('); at !== -1; at = selector.indexOf(':not(', at + 1)) {
+      let depth = 0;
+      let end = at + 4;
+      do depth += selector[end] === '(' ? 1 : selector[end] === ')' ? -1 : 0;
+      while (depth > 0 && ++end < selector.length);
+      if (selector.slice(at, end).includes(':is(*)')) return true;
+    }
+    return false;
+  }
 
   /** Les règles qu'un geste applique, et qui peuvent lever une opacité ; `null` si une ne se lit pas. */
   let gestures: { selector: string; inherited: boolean }[] | null | undefined;
@@ -579,9 +609,10 @@ export function collectTree(
    * Chaque règle d'un geste qui pose `opacity`, une animation ou une propriété
    * personnalisée (héritée, elle agit aussi depuis un ancêtre), le geste
    * remplacé par `:is(*)` : ce qu'un survol ou un focus peut encore révéler.
-   * Une feuille illisible (d'une autre origine), une règle imbriquée ou dans
-   * `@scope`, dont le sélecteur dépend d'un parent, ou un sélecteur refusé :
-   * tout peut l'être.
+   * Une feuille illisible (d'une autre origine, ou un `@import` pas encore
+   * chargé), une règle imbriquée ou dans `@scope`, dont le sélecteur dépend
+   * d'un parent, un geste sous un `:not()` autre que `:not(:hover)`, ou un
+   * sélecteur refusé : tout peut l'être.
    */
   function gestureRules(): { selector: string; inherited: boolean }[] | null {
     if (gestures !== undefined) return gestures;
@@ -600,6 +631,7 @@ export function collectTree(
             if (depth !== 0 || !own) return false;
             // `:not(:hover)` : l'élément est estompé hors du geste, donc révélé par lui.
             const selector = selectorText.replace(GESTURE, ':is(*)').replace(/:not\(\s*:is\(\*\)\s*\)/g, ':is(*)');
+            if (negates(selector)) return false;
             try {
               doc.documentElement.matches(selector);
             } catch {
@@ -640,14 +672,12 @@ export function collectTree(
   function atRest(judged: Judged): boolean {
     const { el, style, rect, up } = judged;
     const view = el.ownerDocument.defaultView;
-    if (view === null || typeof el.getAnimations !== 'function') return false;
+    if (view === null) return false;
     for (let at: Judged | null = judged; at !== null; at = at.up) if (at.fenced) return false;
     const inside = rect.left >= 0 && rect.top >= 0 && rect.right <= view.innerWidth && rect.bottom <= view.innerHeight;
     const shown = up === null || wholly(rect, viewOf(up));
     const entered = style?.position === 'fixed' || rect.top <= (view.innerHeight * 3) / 4;
-    if (!inside || !shown || !entered || !el.getAnimations().every((animation) => animation.playState === 'finished')) {
-      return false;
-    }
+    if (!inside || !shown || !entered || !still(el)) return false;
     const rules = gestureRules();
     return rules !== null && !rules.some(({ selector, inherited }) => (inherited ? el.closest(selector) !== null : el.matches(selector)));
   }
@@ -673,14 +703,17 @@ export function collectTree(
     const faded = parent !== null && parent.fade && !inTopLayer(el, style) && display !== 'ruby-text';
     judged.hidden =
       clipped || faded || transparent || (legacy && typeof el.checkVisibility === 'function' && !el.checkVisibility());
-    // Une boîte vide qui rogne ? Le test rapide d'abord, la liste blanche ensuite.
+    // Une boîte vide qui rogne ? Le test rapide d'abord, la liste blanche
+    // ensuite ; pas tant qu'elle ou son parent s'anime (une entrée par
+    // `max-height` ou par la piste d'une grille, retardée).
     const mayClip =
       style !== null &&
       el.firstChild !== null &&
       style.overflow !== 'visible' &&
       (el.clientWidth === 0 || el.clientHeight === 0);
-    judged.clip = clipped || (mayClip && kind(judged) === CLIPPER);
-    judged.fade = faded || (transparent && atRest(judged));
+    judged.clip = clipped || (mayClip && kind(judged) === CLIPPER && still(el) && (up === null || still(up.el)));
+    // Seuls des enfants éléments lisent l'opacité transmise : sans eux, inutile de lire les feuilles.
+    judged.fade = faded || (transparent && options.action !== true && el.firstElementChild !== null && atRest(judged));
     return judged;
   }
 
@@ -732,6 +765,8 @@ export function collectTree(
     if (judged.hidden) return false;
     if (judged.legacy) return true;
     if (judged.el.firstChild === null || judged.style?.display === 'none' || !plainPath(judged)) return false;
+    // Playwright n'agit pas sur une boîte vide, sauf à travers `display:contents`.
+    if (options.action === true && judged.style?.display !== 'contents') return false;
     return below() || paintsText(judged);
   }
 

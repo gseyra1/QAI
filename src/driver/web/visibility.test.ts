@@ -177,12 +177,16 @@ describe('visibilité observée sur Chromium', () => {
       assert.equal(outcome.found, false);
     });
 
-    it('opacity:0 cache ses descendants, dont les enfants gardent une opacité de 1', async () => {
+    /**
+     * Pour la cible d'un geste, le jugement de 0.5.0 : Playwright la survole
+     * avant d'agir, et un script peut alors lever l'opacité de l'ancêtre.
+     */
+    it('opacity:0 cache ses descendants, dont les enfants gardent une opacité de 1 ; resolve garde 0.5.0', async () => {
       assert.equal(check(root, 'absent', { role: 'text', name: 'Texte transparent' }), true);
       assert.equal(check(root, 'visible', { role: 'button', name: 'Action transparente' }), false);
       assert.doesNotMatch(rendered, /Texte transparent|Action transparente/);
       const outcome = await driver.resolve({ primary: { role: 'button', name: 'Action transparente' } });
-      assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
+      assert.equal(outcome.found, true);
     });
 
     it('le contenu d\'un <details> fermé est caché, résumé excepté', () => {
@@ -528,8 +532,10 @@ interface Probe {
   id: string;
   /** Le verdict de QAI dans l'arbre complet (absent de l'arbre : invisible). */
   tree: boolean;
-  /** Le verdict de QAI sur l'élément seul, comme `resolve` le décrit. */
+  /** Le verdict de QAI sur l'élément seul, comme l'arbre le juge. */
   alone: boolean;
+  /** Le verdict de QAI sur l'élément cible d'un geste, comme `resolve` le décrit. */
+  acted: boolean;
   /** Le verdict de 0.5.0 : sa boîte et son propre style. */
   legacy: boolean;
   /** Ce que Chromium peint : cacher l'élément et ses descendants change la capture. */
@@ -580,6 +586,7 @@ async function probe(html: string): Promise<Probe[]> {
           id,
           tree: tree.get(id) ?? false,
           alone: collect(el, { interactiveOnly: false, maxDepth: 0 }).state.visible,
+          acted: collect(el, { interactiveOnly: false, maxDepth: 0, action: true }).state.visible,
           legacy:
             rect.width > 0 &&
             rect.height > 0 &&
@@ -647,7 +654,8 @@ async function probe(html: string): Promise<Probe[]> {
 /**
  * Les invariants de la visibilité prudente, sur chaque sonde : jamais un
  * verdict à la fois différent de 0.5.0 et faux ; le même verdict seul et dans
- * l'arbre ; celui de 0.5.0 dès qu'un élément non simple est sur le chemin.
+ * l'arbre ; celui de 0.5.0 dès qu'un élément non simple est sur le chemin ;
+ * pour la cible d'un geste, celui de 0.5.0 ou celui de l'arbre.
  */
 function assertPrudent(rows: readonly Probe[]): void {
   assert.ok(rows.length > 0);
@@ -655,6 +663,7 @@ function assertPrudent(rows: readonly Probe[]): void {
     const where = `${row.id} (QAI ${row.tree}, 0.5.0 ${row.legacy}, painted ${row.painted})`;
     assert.ok(row.tree === row.legacy || row.tree === row.painted, `${where}: a new verdict, and a wrong one`);
     assert.equal(row.alone, row.tree, `${where}: judged otherwise alone`);
+    assert.ok(row.acted === row.legacy || row.acted === row.tree, `${where}: a gesture target judged ${row.acted}`);
     if (row.mustLegacy) assert.equal(row.tree, row.legacy, `${where}: not 0.5.0's verdict on a non-plain path`);
     if (row.expect !== undefined) assert.equal(row.tree, row.expect, where);
   }
@@ -1183,74 +1192,24 @@ describe('visibilité prudente : une opacité nulle qu\'un défilement ou un dé
 });
 
 /**
- * Une opacité nulle qu'un geste peut lever : un calque révélé au survol de sa
- * carte (le « quick view » d'une boutique, `opacity-0 group-hover:opacity-100`),
- * un menu déroulant, les actions d'une ligne, des suggestions au focus, une
- * propriété personnalisée posée au survol d'un ancêtre, `:not(:hover)`, une
- * animation, une règle sous `@media` ou importée, ce que slotte un composant
- * dont la feuille, illisible de la page, l'estompe. Playwright survole la cible
- * avant de cliquer : ses descendants gardent le jugement de 0.5.0. Un élément
- * qu'un clic seul révèle (une classe posée par un script) reste caché.
+ * Une opacité nulle qu'un geste peut lever (fixtures/visibility/gestures.html) :
+ * un calque révélé au survol de sa carte (le « quick view » d'une boutique,
+ * `opacity-0 group-hover:opacity-100`), un menu déroulant, les actions d'une
+ * ligne, des suggestions au focus, une propriété personnalisée posée au survol
+ * d'un ancêtre, `:not(:hover)`, une animation, une règle sous `@media`,
+ * importée ou dans une feuille adoptée, ce que slotte un composant dont la
+ * feuille, illisible de la page, l'estompe. Playwright survole la cible avant
+ * de cliquer : ses descendants gardent le jugement de 0.5.0. Un élément qu'un
+ * script révèle au survol est caché dans l'arbre, mais `resolve`, qui juge la
+ * cible d'un geste, le trouve comme 0.5.0. Ce qu'un clic seul révèle reste
+ * absent.
  */
-const GESTURES = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Gestures</title>
-<style>
-  @import url("data:text/css,.imported:hover .imported-veil{opacity:1}");
-  body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }
-  .card { position: relative; width: 320px; height: 60px; border: 1px solid #ccc; }
-  .card h2 { margin: 0; font-size: 18px; }
-  .overlay { position: absolute; inset: 0; opacity: 0; transition: opacity .2s; background: #fff; }
-  .card:hover .overlay { opacity: 1; }
-  .item { position: relative; display: inline-block; }
-  .mega { position: absolute; top: 20px; left: 0; opacity: 0; z-index: 10; background: #fff; }
-  .item:hover .mega { opacity: 1; }
-  .acts { opacity: 0; }
-  tr:hover .acts { opacity: 1; }
-  .search .suggestions { opacity: 0; }
-  .search:focus-within .suggestions { opacity: 1; }
-  .tile .veil { opacity: var(--veil, 0); }
-  .tile:hover { --veil: 1; }
-  .peek:not(:hover) { opacity: 0; }
-  :not(:hover) > .hush { opacity: 0; }
-  @keyframes show { to { opacity: 1; } }
-  .pulse .glow { opacity: 0; }
-  .pulse:hover .glow { animation: show .2s forwards; }
-  @media (hover: hover) { .wide:hover .wide-veil { opacity: 1; } }
-  .wide-veil, .imported-veil { opacity: 0; }
-  .toast { opacity: 0; }
-  .toast.shown { opacity: 1; }
-</style></head>
-<body>
-  <div class="card"><h2>Walnut desk</h2><div class="overlay"><button data-testid="g-quick" data-legacy onclick="location.hash = 'quick'">Quick view</button></div></div>
-  <ul style="margin:0;padding:0;list-style:none"><li class="item"><a href="#products">Products</a><div class="mega"><a data-testid="g-mega" data-legacy href="#laptops">Laptops</a></div></li></ul>
-  <table><tr><td>Invoice 42</td><td><div class="acts"><button data-testid="g-row" data-legacy>Edit</button><button>Delete</button></div></td></tr></table>
-  <div class="search"><input aria-label="Search"><div class="suggestions"><a data-testid="g-focus" data-legacy href="#desk">Desk lamps</a></div></div>
-  <div class="tile"><div class="veil"><a data-testid="g-custom" data-legacy href="#veil">Veiled offer</a></div></div>
-  <div class="peek"><a data-testid="g-not" data-legacy href="#peek">Peek offer</a></div>
-  <div><div class="hush"><a data-testid="g-not-parent" data-legacy href="#hush">Hushed offer</a></div></div>
-  <div class="pulse"><div class="glow"><a data-testid="g-animation" data-legacy href="#glow">Glowing offer</a></div></div>
-  <div class="wide"><div class="wide-veil"><a data-testid="g-media" data-legacy href="#wide">Wide offer</a></div></div>
-  <div class="imported"><div class="imported-veil"><a data-testid="g-import" data-legacy href="#imported">Imported offer</a></div></div>
-  <x-slot><div style="opacity:0"><a data-testid="g-slotted" data-legacy href="#slotted">Slotted offer</a></div></x-slot>
-  <x-slot><section><div style="opacity:var(--lift, 0)"><a data-testid="g-deep" data-legacy href="#deep">Deep offer</a></div></section></x-slot>
-  <x-glow></x-glow>
-  <div class="toast"><p data-testid="g-toast" data-expect="0" style="margin:0">Report saved</p></div>
-  <div style="opacity:0"><p data-testid="g-faded" data-expect="0" style="margin:0">Draft saved</p></div>
-  <script>
-    customElements.define('x-slot', class extends HTMLElement {
-      constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host(:hover) ::slotted(div) { opacity: 1 !important } :host(:hover) { --lift: 1 }</style><slot></slot>'; }
-    });
-    customElements.define('x-glow', class extends HTMLElement {
-      constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host(:hover) .ov { opacity: 1 }</style><div><div class="ov" style="opacity:0"><button>Shadow action</button></div></div>'; }
-    });
-  </script>
-</body></html>`;
-
-describe('visibilité prudente : une opacité nulle qu\'un geste peut lever', () => {
-  const page = observedPage(GESTURES);
+describe('visibilité prudente : une opacité nulle qu\'un geste peut lever', async () => {
+  const gestures = await fixturePage('gestures.html');
+  const page = observedPage(gestures);
 
   it('jamais un verdict nouveau et faux : le jugement de 0.5.0 sous un geste, caché sans lui', async () => {
-    assertPrudent(await probe(GESTURES));
+    assertPrudent(await probe(gestures));
   });
 
   it('le bouton d\'un calque révélé au survol est rendu au modèle et résolu, et le clic aboutit', async () => {
@@ -1265,6 +1224,25 @@ describe('visibilité prudente : une opacité nulle qu\'un geste peut lever', ()
   it('dans une racine shadow, le jugement de 0.5.0 ; ce qu\'un clic seul révèle reste absent', async () => {
     assert.equal((await page.driver().resolve({ primary: { role: 'button', name: 'Shadow action' } })).found, true);
     assert.ok(check(page.root(), 'absent', { role: 'text', name: 'Report saved' }));
+  });
+
+  /**
+   * Les actions d'une ligne qu'un script révèle au survol — une classe posée
+   * sur `mouseenter` (AG Grid), un attribut sur `pointerenter` (React Aria,
+   * Headless UI), une opacité en ligne (Framer Motion) — et un bandeau qu'une
+   * minuterie fera apparaître. Aucune règle ne le dit : l'arbre les cache.
+   * Playwright survole la cible avant de cliquer, comme 0.5.0 le rejouait.
+   */
+  it('révélé par un script au survol : caché dans l\'arbre, mais résolu comme en 0.5.0, et le clic aboutit', async () => {
+    for (const [name, hash] of [['Edit 41', 'edit41'], ['Edit 42', 'edit42'], ['Edit 43', 'edit43']] as const) {
+      assert.equal(check(page.root(), 'visible', { role: 'button', name }), false, name);
+      const target = { primary: { role: 'button' as const, name } };
+      assert.equal((await page.driver().resolve(target)).found, true, name);
+      await page.driver().act({ kind: 'click', target });
+      assert.match((await page.driver().observe()).location, new RegExp(`#${hash}$`), name);
+    }
+    assert.equal(check(page.root(), 'visible', { role: 'button', name: 'Accept cookies' }), false);
+    assert.equal((await page.driver().resolve({ primary: { role: 'button', name: 'Accept cookies' } })).found, true);
   });
 });
 
@@ -1323,24 +1301,32 @@ describe('visibilité prudente : une opacité nulle hors de ce que montre un pan
 
 /**
  * Une règle d'un geste que la page ne peut pas lire avec certitude : une
- * feuille d'une autre origine, une règle imbriquée dont le sélecteur dépend de
- * son parent, sous un parent qui porte le geste ou dans un `@scope`, un
- * sélecteur que le moteur refuse une fois le geste remplacé (Chromium les
- * accepte tous : un moteur qui refuse est simulé). N'importe quel élément peut
- * alors être révélé : rien n'est au repos, tout garde le jugement de 0.5.0.
+ * feuille d'une autre origine, un `@import` pas encore chargé, une règle
+ * imbriquée dont le sélecteur dépend de son parent, sous un parent qui porte
+ * le geste ou dans un `@scope`, un geste sous un `:not()` en liste ou autour
+ * d'un `:is()` ou d'un `:where()`, un sélecteur que le moteur refuse une fois
+ * le geste remplacé (Chromium les accepte tous : un moteur qui refuse est
+ * simulé). N'importe quel élément peut alors être révélé : rien n'est au
+ * repos, tout garde le jugement de 0.5.0.
  */
 describe('visibilité prudente : une règle de geste illisible', () => {
   let styles: Server;
   let origin: string;
   before(async () => {
-    styles = createServer((_req, res) => {
-      res.writeHead(200, { 'content-type': 'text/css' });
-      res.end('.remote:hover .veil { opacity: 1; }');
+    styles = createServer((req, res) => {
+      const send = (): void => {
+        res.writeHead(200, { 'content-type': 'text/css' });
+        res.end('.remote:hover .veil { opacity: 1; }');
+      };
+      // Une feuille qui tarde : l'`@import` qui la demande reste en attente.
+      if (req.url === '/slow.css') setTimeout(send, 5000);
+      else send();
     });
     await new Promise<void>((resolve) => styles.listen(0, '127.0.0.1', resolve));
     origin = `http://localhost:${(styles.address() as AddressInfo).port}`;
   });
   after(async () => {
+    styles.closeAllConnections();
     await new Promise<void>((resolve) => styles.close(() => resolve()));
   });
 
@@ -1355,6 +1341,9 @@ describe('visibilité prudente : une règle de geste illisible', () => {
       '<style>.wrap { &:hover .veil { opacity: 1; } }</style>',
       '<style>.wrap:hover { .veil { opacity: 1; } }</style>',
       '<style>@scope (.wrap:hover) { .veil { opacity: 1; } }</style>',
+      '<style>.wrap:not(:hover, :focus-within) .veil { opacity: 0; }</style>',
+      '<style>.wrap:not(:is(:hover, :focus-within)) .veil { opacity: 0; }</style>',
+      '<style>.veil:not(:where(:hover)) { opacity: 0; }</style>',
       `<script>
         const matches = Element.prototype.matches;
         Element.prototype.matches = function (selector) {
@@ -1367,6 +1356,41 @@ describe('visibilité prudente : une règle de geste illisible', () => {
       const rows = await probe(unreadable(head));
       assert.deepEqual(rows.map((row) => [row.tree, row.alone]), [[true, true]], head);
       assertPrudent(rows);
+    }
+  });
+
+  it('sur fixtures/visibility/unreadable.html, tout élément transparent de la page garde le jugement de 0.5.0', async () => {
+    assertPrudent(await probe(await fixturePage('unreadable.html')));
+  });
+
+  /** Chromium ne donne la feuille d'un `@import` qu'une fois chargée : avant, elle est nulle. */
+  it('un @import en attente : rien n\'est au repos tant qu\'il ne se lit pas', async () => {
+    const browser = await chromium.launch();
+    try {
+      const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await tab.setContent('<style>body { margin: 0; color: #c00; } .veil { opacity: 0; }</style><div class="wrap"><div class="veil"><p>Veiled</p></div></div>');
+      await injectCollector(tab);
+      const veiled = async (): Promise<boolean> =>
+        check(
+          await tab.evaluate(() =>
+            (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect(document.body, { interactiveOnly: false }),
+          ),
+          'visible',
+          { role: 'text', name: 'Veiled' },
+        );
+      assert.equal(await veiled(), false, 'at rest while every sheet reads');
+      const pending = await tab.evaluate((url) => {
+        const style = document.createElement('style');
+        style.textContent = `@import url("${url}");`;
+        document.head.append(style);
+        return (style.sheet?.cssRules[0] as CSSImportRule | undefined)?.styleSheet === null;
+      }, `${origin}/slow.css`);
+      assert.ok(pending, 'the import must still be loading');
+      assert.equal(await veiled(), true);
+      const still = await tab.evaluate(() => (document.styleSheets[document.styleSheets.length - 1]?.cssRules[0] as CSSImportRule | undefined)?.styleSheet === null);
+      assert.ok(still, 'the import must still be loading after the read');
+    } finally {
+      await browser.close();
     }
   });
 });
@@ -1394,6 +1418,109 @@ const RULES = `<!doctype html>
 describe('visibilité prudente : les règles qui ne décident qu\'à un endroit précis', () => {
   it('jamais un verdict nouveau et faux, et le verdict attendu', async () => {
     assertPrudent(await probe(RULES));
+  });
+});
+
+/**
+ * Une boîte vide qui rogne pendant que sa taille, ou celle de la piste de
+ * grille qui la porte, s'anime encore : une entrée retardée par `max-height`
+ * ou par `grid-template-rows`. Elle peut s'ouvrir d'un instant à l'autre, comme
+ * une opacité nulle qu'une animation lève : son contenu garde le jugement de
+ * 0.5.0. Sans animation, elle cache.
+ */
+const ENTRANCES = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Entrances</title>
+<style>
+  body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }
+  @keyframes open { to { max-height: 40px; } }
+  @keyframes rows { to { grid-template-rows: 1fr; } }
+  .bar { max-height: 0; overflow: hidden; animation: open .4s 600s forwards; }
+  .grid { display: grid; grid-template-rows: 0fr; animation: rows .4s 600s forwards; }
+  .grid > div { overflow: hidden; min-height: 0; }
+</style></head>
+<body>
+  <div class="bar"><p data-testid="e-bar" data-legacy style="margin:0">Free shipping this week</p></div>
+  <div class="grid"><div><p data-testid="e-grid" data-legacy style="margin:0">Members save 10%</p></div></div>
+  <div style="max-height:0;overflow:hidden"><p data-testid="e-still" data-expect="0" style="margin:0">Collapsed for good</p></div>
+</body></html>`;
+
+describe('visibilité prudente : une boîte qui rogne pendant que sa taille s\'anime', () => {
+  it('le jugement de 0.5.0 tant qu\'elle ou son parent s\'anime, caché sinon', async () => {
+    assertPrudent(await probe(ENTRANCES));
+  });
+});
+
+/**
+ * Seuls des enfants éléments lisent l'opacité qu'un élément transparent leur
+ * transmet : sans eux, savoir s'il est au repos ne sert à rien, et les
+ * feuilles de la page ne sont pas lues. Le champ natif caché sous une case à
+ * cocher stylée (MUI, Ant Design, Bootstrap) ne coûte rien.
+ */
+describe('visibilité prudente : les feuilles ne sont lues que pour un élément transparent qui a des enfants', () => {
+  it('un champ ou un texte transparent sans enfant élément ne les fait pas lire', async () => {
+    const browser = await chromium.launch();
+    try {
+      const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await tab.setContent(`<style>.row:hover .acts { opacity: 1; }</style>
+        <label><input type="checkbox" style="position:absolute;opacity:0"> Remember me</label>
+        <span style="opacity:0">Copied!</span>`);
+      await injectCollector(tab);
+      const reads = (): Promise<number> =>
+        tab.evaluate(() => {
+          const getter = Object.getOwnPropertyDescriptor(Document.prototype, 'styleSheets')?.get;
+          let count = 0;
+          Object.defineProperty(document, 'styleSheets', {
+            configurable: true,
+            get() {
+              count += 1;
+              return getter?.call(this);
+            },
+          });
+          try {
+            (globalThis as unknown as { __collect: (root: Element, options: object) => UINode }).__collect(document.body, { interactiveOnly: false });
+          } finally {
+            delete (document as { styleSheets?: unknown }).styleSheets;
+          }
+          return count;
+        });
+      assert.equal(await reads(), 0);
+      await tab.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div style="opacity:0"><p>Faded</p></div>'));
+      assert.ok((await reads()) > 0, 'a transparent element with a child reads them');
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+/**
+ * Montré par un descendant qui peint, un élément sans boîte se voit, mais
+ * Playwright n'agit que sur une boîte, ou à travers `display:contents` : un
+ * lien qui ne tient que des flottants. Pour la cible d'un geste, le jugement
+ * de 0.5.0 ; le clic attendrait sinon trente secondes, sans réparation.
+ */
+const ACTIONABLE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Actionable</title>
+<style>body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }</style></head>
+<body>
+  <ul style="list-style:none;margin:0;padding:0"><li><a data-testid="a-floats" data-expect="1" href="#chair"><span style="float:left;width:16px;height:16px;background:#c00"></span><span style="float:left">Office chair</span></a><div style="clear:both"></div></li></ul>
+  <a data-testid="a-contents" data-expect="1" href="#desk" style="display:contents"><span>Standing desk</span></a>
+</body></html>`;
+
+describe('visibilité prudente : la cible d\'un geste montrée par un descendant', () => {
+  const page = observedPage(ACTIONABLE);
+
+  it('jamais un verdict nouveau et faux, et le verdict attendu', async () => {
+    assertPrudent(await probe(ACTIONABLE));
+  });
+
+  it('un lien de flottants est visible, mais resolve refuse comme 0.5.0 ; à travers display:contents, le clic aboutit', async () => {
+    assert.ok(check(page.root(), 'visible', { role: 'link', name: 'Office chair' }));
+    const floats = await page.driver().resolve({ primary: { role: 'link', name: 'Office chair' } });
+    assert.deepEqual(floats, { found: false, reason: 'not-visible', matches: 1 });
+    const target = { primary: { role: 'link' as const, name: 'Standing desk' } };
+    assert.equal((await page.driver().resolve(target)).found, true);
+    await page.driver().act({ kind: 'click', target });
+    assert.match((await page.driver().observe()).location, /#desk$/);
   });
 });
 

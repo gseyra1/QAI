@@ -1,0 +1,95 @@
+<!doctype html>
+<!--
+  An opacity:0 that a gesture may lift. As in findings.html, each element
+  carrying a data-testid is a probe; data-expect gives the verdict expected,
+  data-legacy says it must be 0.5.0's. A style rule under a gesture keeps
+  0.5.0's verdict below the element it may lift: a quick view over a product
+  card, a menu, row actions (in an adopted sheet too, or under
+  :not(.selected):hover), suggestions on focus, a custom property set on hover
+  of an ancestor, :not(:hover), an animation, a rule under @media or imported.
+  So do what a component slots, whose sheet the page cannot read, and what an
+  inner scroll container does not show. Row actions a script reveals on hover
+  (a class, a data attribute, an inline opacity) and a fixed banner a timer
+  will show are hidden in the tree, yet resolved as in 0.5.0: Playwright
+  hovers its target before acting. A toast a click alone reveals stays hidden.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Gestures</title>
+<style>
+  @import url("data:text/css,.imported:hover .imported-veil{opacity:1}");
+  body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }
+  table { border-spacing: 0; }
+  td { padding: 0 8px 0 0; }
+  .card { position: relative; width: 320px; height: 60px; border: 1px solid #ccc; }
+  .card h2 { margin: 0; font-size: 18px; }
+  .overlay { position: absolute; inset: 0; opacity: 0; transition: opacity .2s; background: #fff; }
+  .card:hover .overlay { opacity: 1; }
+  .item { position: relative; display: inline-block; }
+  .mega { position: absolute; top: 20px; left: 0; opacity: 0; z-index: 10; background: #fff; }
+  .item:hover .mega { opacity: 1; }
+  .acts, .js-acts, .adopted-acts, .sel-acts { opacity: 0; }
+  tr:hover .acts { opacity: 1; }
+  tr:not(.selected):hover .sel-acts { opacity: 1; }
+  .js-class.hovered .js-acts, .js-data[data-hovered] .js-acts { opacity: 1; }
+  .search .suggestions { opacity: 0; }
+  .search:focus-within .suggestions { opacity: 1; }
+  .tile .veil { opacity: var(--veil, 0); }
+  .tile:hover { --veil: 1; }
+  .peek:not(:hover) { opacity: 0; }
+  :not(:hover) > .hush { opacity: 0; }
+  @keyframes show { to { opacity: 1; } }
+  .pulse .glow { opacity: 0; }
+  .pulse:hover .glow { animation: show .2s forwards; }
+  @media (hover: hover) { .wide:hover .wide-veil { opacity: 1; } }
+  .wide-veil, .imported-veil { opacity: 0; }
+  .toast { opacity: 0; }
+  .toast.shown { opacity: 1; }
+  .panel { height: 40px; width: 320px; overflow-y: auto; }
+  .consent { position: fixed; right: 8px; bottom: 8px; width: 200px; opacity: 0; }
+</style></head>
+<body>
+  <div class="card"><h2>Walnut desk</h2><div class="overlay"><button data-testid="g-quick" data-legacy onclick="location.hash = 'quick'">Quick view</button></div></div>
+  <ul style="margin:0;padding:0;list-style:none"><li class="item"><a href="#products">Products</a><div class="mega"><a data-testid="g-mega" data-legacy href="#laptops">Laptops</a></div></li></ul>
+  <table>
+    <tr><td>Invoice 42</td><td><div class="acts"><button data-testid="g-row" data-legacy>Edit</button><button>Delete</button></div></td></tr>
+    <tr class="adopted"><td>Invoice 44</td><td><div class="adopted-acts"><button data-testid="g-adopted" data-legacy>Edit 44</button></div></td></tr>
+    <tr><td>Invoice 45</td><td><div class="sel-acts"><button data-testid="g-not-class" data-legacy>Edit 45</button></div></td></tr>
+    <tr class="js-class"><td>Order 41</td><td><div class="js-acts"><button data-testid="g-js-class" data-expect="0" onclick="location.hash = 'edit41'">Edit 41</button></div></td></tr>
+    <tr class="js-data"><td>Order 42</td><td><div class="js-acts"><button data-testid="g-js-data" data-expect="0" onclick="location.hash = 'edit42'">Edit 42</button></div></td></tr>
+    <tr class="js-inline"><td>Order 43</td><td><div class="js-acts"><button data-testid="g-js-inline" data-expect="0" onclick="location.hash = 'edit43'">Edit 43</button></div></td></tr>
+  </table>
+  <div class="search"><input aria-label="Search"><div class="suggestions"><a data-testid="g-focus" data-legacy href="#desk">Desk lamps</a></div></div>
+  <div class="tile"><div class="veil"><a data-testid="g-custom" data-legacy href="#veil">Veiled offer</a></div></div>
+  <div class="peek"><a data-testid="g-not" data-legacy href="#peek">Peek offer</a></div>
+  <div><div class="hush"><a data-testid="g-not-parent" data-legacy href="#hush">Hushed offer</a></div></div>
+  <div class="pulse"><div class="glow"><a data-testid="g-animation" data-legacy href="#glow">Glowing offer</a></div></div>
+  <div class="wide"><div class="wide-veil"><a data-testid="g-media" data-legacy href="#wide">Wide offer</a></div></div>
+  <div class="imported"><div class="imported-veil"><a data-testid="g-import" data-legacy href="#imported">Imported offer</a></div></div>
+  <x-slot><div style="opacity:0"><a data-testid="g-slotted" data-legacy href="#slotted">Slotted offer</a></div></x-slot>
+  <x-slot><section><div style="opacity:var(--lift, 0)"><a data-testid="g-deep" data-legacy href="#deep">Deep offer</a></div></section></x-slot>
+  <x-glow></x-glow>
+  <div class="panel"><div style="height:60px"></div><div style="opacity:0"><p data-testid="g-panel" data-legacy style="margin:0">Panel review</p><p style="margin:0">Panel review too</p></div></div>
+  <div class="toast"><p data-testid="g-toast" data-expect="0" style="margin:0">Report saved</p></div>
+  <div style="opacity:0"><p data-testid="g-faded" data-expect="0" style="margin:0">Draft saved</p></div>
+  <div class="consent" id="consent"><button data-testid="g-consent" data-expect="0" onclick="location.hash = 'consent'">Accept cookies</button></div>
+  <script>
+    customElements.define('x-slot', class extends HTMLElement {
+      constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host(:hover) ::slotted(div) { opacity: 1 !important } :host(:hover) { --lift: 1 }</style><slot></slot>'; }
+    });
+    customElements.define('x-glow', class extends HTMLElement {
+      constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host(:hover) .ov { opacity: 1 }</style><div><div class="ov" style="opacity:0"><button>Shadow action</button></div></div>'; }
+    });
+    const adopted = new CSSStyleSheet();
+    adopted.replaceSync('tr.adopted:hover .adopted-acts { opacity: 1; }');
+    document.adoptedStyleSheets = [adopted];
+    const byClass = document.querySelector('.js-class');
+    byClass.addEventListener('mouseenter', () => byClass.classList.add('hovered'));
+    byClass.addEventListener('mouseleave', () => byClass.classList.remove('hovered'));
+    const byData = document.querySelector('.js-data');
+    byData.addEventListener('pointerenter', () => byData.setAttribute('data-hovered', ''));
+    byData.addEventListener('pointerleave', () => byData.removeAttribute('data-hovered'));
+    const byStyle = document.querySelector('.js-inline');
+    byStyle.addEventListener('mouseenter', () => { byStyle.querySelector('.js-acts').style.opacity = '1'; });
+    byStyle.addEventListener('mouseleave', () => { byStyle.querySelector('.js-acts').style.opacity = ''; });
+    setTimeout(() => { document.getElementById('consent').style.opacity = '1'; }, 600000);
+  </script>
+</body></html>

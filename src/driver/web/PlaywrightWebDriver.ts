@@ -54,6 +54,7 @@ export class DriverError extends Error {
 interface CollectOptions {
   interactiveOnly: boolean;
   maxDepth?: number;
+  action?: boolean;
 }
 
 interface PageGlobals {
@@ -424,8 +425,15 @@ export class PlaywrightWebDriver implements Driver {
     return { found: true, node, usedFallback };
   }
 
+  /**
+   * La cible d'un geste, jugée comme Playwright agit (`action`) : il la survole
+   * d'abord, et un script peut alors lever l'opacité d'un ancêtre — les
+   * actions d'une ligne révélées par une classe posée au survol, un bandeau
+   * qu'une minuterie fait apparaître. Sous un ancêtre transparent, le jugement
+   * de 0.5.0 ; `observe`, que lisent les assertions, ne change pas.
+   */
   async #describe(locator: PWLocator): Promise<UINode> {
-    const opts: CollectOptions = { interactiveOnly: false, maxDepth: 0 };
+    const opts: CollectOptions = { interactiveOnly: false, maxDepth: 0, action: true };
     return this.#read((known) =>
       locator.evaluate((el: Element, { opts, known }): Read => {
         const globals = globalThis as PageGlobals;

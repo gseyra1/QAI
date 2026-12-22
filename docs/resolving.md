@@ -471,7 +471,9 @@ it is plain for that rule — an allowlist of CSS that cannot move content out o
 an ancestor, clip it or hide it in a way QAI does not read:
 
 - an empty box that clips on its empty axis (a collapsed accordion) hides its
-  descendants, through a plain path only;
+  descendants, through a plain path only, and not while it or its parent has
+  an animation or a transition under way (a delayed entrance by `max-height`
+  or a grid track);
 - an element with `opacity:0` is hidden whatever it holds, and so are its
   descendants when it is at rest wholly inside the viewport and inside what
   its ancestors' `overflow` boxes show — its top in the upper three quarters
@@ -481,7 +483,10 @@ an ancestor, clip it or hide it in a way QAI does not read:
   popover, a fullscreen element, or one of them during its exit transition)
   and a ruby annotation; content Chromium skips (`content-visibility:hidden`, a
   closed `<details>`) is hidden, through anything, as `checkVisibility()`
-  reports it;
+  reports it. `resolve()`, which serves only the targets of actions, does not
+  apply a transparent ancestor's opacity: Playwright hovers the target before
+  acting, and a script may reveal it then (row actions shown by a class or a
+  `data-hovered` attribute set on hover, an inline opacity);
 - a wrapper 0.5.0 hid for its empty box or its `visibility:hidden` (a
   `display:contents` element, a container of floats) is shown by a descendant
   that certainly paints by these rules — a background color under its whole
@@ -489,7 +494,9 @@ an ancestor, clip it or hide it in a way QAI does not read:
   through a plain path only, and only if no `overflow` box clips that
   descendant away, it lies after the page origin, no ancestor in Chromium's flat
   tree has `opacity:0` — at rest in the viewport or not —, and its text is not
-  transparent.
+  transparent. For `resolve()`, only through `display:contents`: Playwright
+  does not act on an empty box, so a link holding only floats stays
+  `not-visible`, as in 0.5.0.
 
 Where a rule's path is not plain, QAI keeps 0.5.0's verdict for that rule, true
 or false: for the clipping rule, an `absolute`, `fixed` or `sticky` element
@@ -502,8 +509,10 @@ or a gesture may still reveal it (a section revealed on scroll, outside what an
 inner scroll container shows included, a staggered entrance, a layer revealed
 on hover or a menu, which Playwright hovers before clicking), what every
 transparent element holds on a page with a style sheet it cannot read (from
-another origin without CORS) or a gesture rule nested in another rule, and
-what one holds in a shadow root or in slotted content; for a
+another origin without CORS, or an `@import` still loading), a gesture rule
+nested in another rule, or a gesture in a `:not()` list or behind an `:is()`
+or a `:where()` in one, and what one holds in a shadow root or in slotted
+content; for a
 wrapper, a path that is not plain from the root down to its content, or content
 that paints nothing QAI reads or may paint nothing (an image, a background
 image, a form control with neither background color nor border). No rule but
@@ -522,14 +531,19 @@ element already at rest in the viewport — one that waits until it is past thre
 quarters of the viewport, a staggered entrance driven by script frame by
 frame, or a reveal a script plays on hover or focus (a `mouseenter` handler),
 which no style rule shows — reads as hidden until it comes: `visible` fails,
-`absent` passes and `resolve()` refuses its content meanwhile, so a click 0.5.0
-replayed through such a hover is refused. On iOS, below a zero-frame element inside a clipped one,
+`absent` passes, and the model is not shown what such a script reveals;
+`resolve()` still finds it as an action target, so a click 0.5.0 replayed
+through such a hover replays the same. A clipping box whose entrance animates
+another ancestor than its parent reads as clipping until it opens. On iOS,
+below a zero-frame element inside a clipped one,
 a descendant outside what its non-empty ancestors show keeps 0.5.0's verdict.
 The closed-root list is asked for again on every look where a verdict differs
 from 0.5.0's, even on an unchanged page: 10 to 50 ms per `observe()` on an
-ordinary page, a third to a half more than with 0.5.0. On a page whose tree,
-through shadow roots and iframes, is deeper than about 150 levels, Chromium
-cannot list them: every look falls back to 0.5.0's verdicts nearly everywhere,
+ordinary page, a third to a half more than with 0.5.0. A transparent element
+with element children at rest in the viewport makes each look read every
+style sheet rule for gesture rules: 10 to 15 ms per 5,000 rules. On a page
+whose tree, through shadow roots and iframes, is deeper than about 150
+levels, Chromium cannot list them: every look falls back to 0.5.0's verdicts nearly everywhere,
 and pays the failed list.
 
 ## The limits, plainly

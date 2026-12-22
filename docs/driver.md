@@ -46,7 +46,8 @@ match count.
 `state.visible` is what the user can see once the page is scrolled to it:
 **rendered**, even below the fold. `visible` and `absent` checks read it, the
 tree shown to the model leaves out every invisible node with its whole
-subtree, and `resolve()` answers `not-visible` on it.
+subtree, and `resolve()` answers `not-visible` on it — judging the target of
+an action as Playwright acts on it (below).
 
 QAI 0.5.0 judged each element on its own box: visible when the box is not
 empty, and its own style is neither `display:none`, `visibility:hidden` nor
@@ -72,7 +73,10 @@ the browser paints every CSS property does not converge; an allowlist does.
   can carry content out of the box, so the box clips all of it. The root never
   clips, and neither does `body` while the root leaves its own overflow
   `visible`: it is propagated to the viewport. A `fieldset`, which paints its
-  legend outside its own clipping, is not such a box.
+  legend outside its own clipping, is not such a box. Nor is a box while it or
+  its parent has an animation or a transition of its own running, pending or
+  paused (`getAnimations()`): a delayed entrance by `max-height`, or by the
+  parent grid's `grid-template-rows`, may still open it.
 - **Hidden by opacity, or skipped**: an HTML element with `opacity:0` is
   hidden, whatever it holds. So are its descendants when it is at rest where
   the user already looks: its whole border box inside the viewport and inside
@@ -95,10 +99,13 @@ the browser paints every CSS property does not converge; an allowlist does.
   inner scroll container shows, an item a staggered entrance has not reached,
   a layer a hover or a focus reveals —, and its descendants keep 0.5.0's
   verdict: the user sees them once there. Every style sheet of the document is
-  read for this, `@media`, `@supports`, `@layer` and `@import` included. When
-  one cannot be read (from another origin without CORS, a font service's
-  included), or a gesture rule is nested in another rule or in `@scope`, its
-  selector depending on its parent, no transparent element of the page is at
+  read for this, `@media`, `@supports`, `@layer` and `@import` included, and
+  the sheets the document adopts. When one cannot be read (from another
+  origin without CORS, a font service's included, or an `@import` still
+  loading), a gesture rule is nested in another rule or in `@scope`, its
+  selector depending on its parent, or a gesture sits in a `:not()` other than
+  a lone `:not(:hover)` (a list, `:not(:hover, :focus-within)`, or an `:is()`
+  or a `:where()` inside it), no transparent element of the page is at
   rest. Nor is one in a shadow root, or in what a host slots, whose sheets the
   page cannot read. Under an element at rest, the descendants are hidden
   unless the descendant, or an element in between, is in the top layer (a
@@ -181,7 +188,7 @@ None of these reads differently from 0.5.0:
 - what a clipping box that is not plain holds: a transformed box (a rotation
   swaps its axes), `contain: paint`, `content-visibility:auto` (on screen or
   far from it), an `overflow-clip-margin`, a `fieldset` (its legend and its
-  content alike);
+  content alike), a box that it or its parent animates;
 - for opacity, a modal, a popover or the fullscreen element under a
   transparent ancestor, and what they hold; a ruby annotation and what it
   holds, under any transparent ancestor (Chromium hides it under a block one);
@@ -193,8 +200,10 @@ None of these reads differently from 0.5.0:
   layer revealed on hover, a menu, row actions, suggestions shown on focus), a
   transparent toast inside a `fixed` toaster near the bottom of the viewport
   included; what every transparent element of a page holds when one of its
-  style sheets cannot be read, or a gesture rule is nested or in `@scope`; and
-  what a transparent element holds in a shadow root or in what a host slots;
+  style sheets cannot be read or is still loading, a gesture rule is nested or
+  in `@scope`, or a gesture sits in a `:not()` list or behind an `:is()` or a
+  `:where()` in one; and what a transparent element holds in a shadow root or
+  in what a host slots;
 - for the shown-by-a-descendant rule, a wrapper whose path, from the root to
   the descendant that would show it, is not plain, or whose content a box clips
   away: a container of floats under a transform, a `display:contents` element
@@ -225,6 +234,29 @@ Elements with `aria-hidden` stay out of the tree, but a wrapper with no box
 still counts them when deciding whether it is shown. The tags the tree never
 renders (`script`, `style`, `link`…) never count.
 
+**The target of an action.** `resolve()` serves only the targets of actions
+(click, hover, fill, select, upload, scroll), and judges them as Playwright
+acts on them. Two rules then keep 0.5.0's verdict:
+
+- the opacity rule does not reach a target from a transparent ancestor.
+  Playwright hovers its target before acting, and a script may lift the
+  ancestor's opacity then: row actions revealed by a class or a data attribute
+  set on `mouseenter` or `pointerenter` (AG Grid's `ag-row-hover`, React Aria's
+  `data-hovered`, Headless UI's `data-hover`) or by an inline `opacity`
+  (Framer Motion's `whileHover`), none of which a style rule shows. A banner a
+  timer is about to fade in is acted on as in 0.5.0 too, and so is a button in
+  a transparent toast at rest that nothing reveals: Playwright clicks it.
+  The target's own `opacity:0`, an empty clipping box and skipped content
+  still make it `not-visible`;
+- a target 0.5.0 judged hidden for its empty box or its `visibility:hidden` is
+  shown by a descendant only through `display:contents`: Playwright acts on a
+  box, or through `display:contents`, and waits 30 seconds on anything else (a
+  link that holds only floats, a `visibility:hidden` element whose child is
+  visible again). `resolve()` answers `not-visible` there, as in 0.5.0, so the
+  repair stage can run, although the tree shows the element.
+
+`observe()`, which the checks and the model read, is not affected.
+
 Not covered, as in 0.5.0: content clipped by `clip`, `clip-path`, a `mask` or a
 box of 1×1 pixel (the usual "visually hidden" class), content covered by
 another element, content scrolled out of an inner scroll container. These read
@@ -242,7 +274,12 @@ than about 150 levels (`DOM.describeNode` hits its nesting limit): every look
 on such a page then falls back to counting every element that can carry a
 shadow root as a host, so nearly every verdict is 0.5.0's again, the collapsed
 accordion and the transparent toast at rest included, and pays the failed list
-each time.
+each time. A third cost: when a transparent element that has element children
+is at rest in the viewport (its geometry and its animations alone decide
+this), every rule of every style sheet of the page is read on each look, for
+gesture rules: about 10 ms for 5,000 rules in the collector, 10 to 15 ms for a
+whole `observe()`. A transparent element with no element child (the hidden
+native input of a styled checkbox, a bare text) never makes it read them.
 
 Wrong under the opacity rule, a known limit: the descendants of a transparent
 element at rest in the viewport as above read as hidden even when a reveal is
@@ -252,10 +289,17 @@ driven by script frame by frame (GSAP's `stagger`, which writes an inline
 `opacity` and exposes no animation), or a reveal a script plays on a pointer
 or focus event (a `mouseenter` handler that sets a class or an inline
 `opacity`), which no style rule shows. Scrolling a little further, waiting or
-hovering shows them; until then `visible` fails, `absent` passes and
-`resolve()` answers `not-visible` on them. A click that 0.5.0 replayed through
-such a script-driven hover is refused; when the transparent layer covers what
-would be hovered, no hover step can reach it either.
+hovering shows them; until then `visible` fails and `absent` passes on them,
+and the tree shown to the model leaves them out, so generation cannot pick a
+control only such a script reveals. `resolve()` still finds them as the target
+of an action, as above, so a click 0.5.0 replayed
+through a script-driven hover replays the same.
+
+Wrong under the clipping rule, a known limit: only the clipping box's own
+animations and its parent's are read. A delayed entrance that animates
+another ancestor (a grandparent's grid track), or an element in a shadow root
+above it, leaves the box clipping: its content reads as hidden until it
+opens, as it is at that instant.
 
 ## Uploading a file
 

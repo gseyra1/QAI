@@ -551,8 +551,13 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     }
   });
 
-  /** Les pages des tests de visibilité : chaque constat de #53 et de sa forme prudente, la CSS exotique, les pièges du banc. */
-  for (const page of ['findings.html', 'prudent.html', 'exotic.html', 'traps.html']) {
+  /**
+   * Les pages des tests de visibilité : chaque constat de #53 et de sa forme
+   * prudente, la CSS exotique, les pièges du banc, les gestes qui lèvent une
+   * opacité (une règle de geste, une feuille adoptée, un panneau qui défile, ce
+   * que slotte un composant) et une règle de geste illisible.
+   */
+  for (const page of ['findings.html', 'prudent.html', 'exotic.html', 'traps.html', 'gestures.html', 'unreadable.html']) {
     it(`rend exactement ce qu'élague le pilote, sur fixtures/visibility/${page}`, async () => {
       const html = await readFile(`fixtures/visibility/${page}`, 'utf8');
       const server = createServer((_request, response) => {
