@@ -1,0 +1,110 @@
+<!doctype html>
+<!--
+  Every visibility finding of the three review rounds of #53, one block each
+  (fN: the finding's index). Each element carrying a data-testid is a probe:
+  visibility.test.ts checks that QAI's verdict is either 0.5.0's or what
+  Chromium paints, never one that is both new and wrong; data-expect gives the
+  verdict expected, data-legacy says it must be 0.5.0's. Escaping elements sit
+  at distinct places on the right so that no probe covers another.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Findings</title>
+<style>
+  body { margin: 0; padding: 8px; font: 14px/18px sans-serif; width: 600px; }
+  p, b, span, li, button, a, td { background: #c00; color: #fff; }
+  section { margin: 0 0 12px; }
+  details.visible::details-content { content-visibility: visible; display: block; }
+  details.flat::details-content { display: contents; }
+</style></head>
+<body>
+<script>
+  const define = (name, mode, html) => customElements.define(name, class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode }).innerHTML = html; }
+  });
+  define('x-dialog', 'open', '<dialog style="margin:0;top:40px;left:700px;padding:4px"><slot></slot></dialog>');
+  define('x-toast', 'open', '<div style="position:fixed;top:120px;left:700px"><slot></slot></div>');
+  define('x-tip', 'open', '<div style="position:absolute;top:160px;left:700px"><slot></slot></div>');
+  define('x-pop', 'open', '<div popover="manual" style="margin:0;top:200px;left:700px;padding:0;border:0"><slot></slot></div>');
+  define('x-collapse', 'open', '<div style="height:0;overflow:hidden"><slot></slot></div>');
+  define('x-slot', 'open', '<slot></slot>');
+</script>
+
+<!-- f0: a modal, a fixed, an absolute, a popover inside a shadow root, under a collapsed or transparent light ancestor. -->
+<section><div style="height:0;overflow:hidden"><x-dialog><p data-testid="f0-modal" data-expect="1">Delete this file?</p></x-dialog></div></section>
+<section><div style="height:0;overflow:hidden"><x-toast><p data-testid="f0-fixed" data-expect="1">Saved as draft</p></x-toast></div></section>
+<section><div style="height:0;overflow:hidden"><x-tip><p data-testid="f0-absolute" data-expect="1">Tooltip text</p></x-tip></div></section>
+<section><div style="opacity:0"><x-pop><p data-testid="f0-popover" data-expect="1">Popover text</p></x-pop></div></section>
+
+<!-- f1: a clipping box inside a shadow root, and an outer svg of zero size. -->
+<section><x-collapse data-testid="f1-host" data-expect="0" style="display:block" role="region" aria-label="Refund policy"><p data-testid="f1-slotted" data-legacy>Refunds within 30 days</p></x-collapse></section>
+<section><svg data-testid="f1-svg" data-expect="0" width="0" height="0" role="img" aria-label="Brand"><text data-testid="f1-svg-text" data-legacy x="0" y="15" fill="#c00">Brand mark</text></svg></section>
+
+<!-- f2: what was taken for a containing block. -->
+<section><div style="height:0;overflow:hidden"><div data-testid="f2-contents" data-expect="0" style="display:contents;position:relative"><p data-testid="f2-abs" data-expect="1" style="position:absolute;top:240px;left:700px;margin:0">abs under contents+relative</p></div></div></section>
+<section><div style="height:0;overflow:hidden"><span style="transform:translateX(0)"><b data-testid="f2-fixed" data-expect="1" style="position:fixed;top:270px;left:700px">fixed under an inline transform</b></span></div></section>
+<section><div style="height:0;overflow:hidden"><div style="container-type:scroll-state"><p data-testid="f2-scroll-state" data-expect="1" style="position:absolute;top:300px;left:700px;margin:0">abs under scroll-state</p></div></div></section>
+
+<!-- f3: a clip margin. -->
+<section style="height:30px"><div style="height:0;overflow:clip;overflow-clip-margin:20px"><p data-testid="f3-margin" data-expect="1" style="margin:0">Visible through overflow-clip-margin</p></div></section>
+
+<!-- f4, f12: a closed details whose style sheet shows its content. -->
+<section><details class="visible"><summary>Teaser</summary><p data-testid="f4-visible" data-expect="1">Shown although the details is closed</p></details></section>
+<section><details class="flat"><summary>Flat</summary><p data-testid="f12-flat" data-expect="1">Shown through a flat details content</p></details></section>
+
+<!-- f11: aria-hidden painting a box-less button, display:contents that cannot clip, fixed held inside a clipper. -->
+<section><button data-testid="f11-icon-button" data-expect="1" style="display:contents" aria-label="Close"><span aria-hidden="true" style="display:inline-block;width:16px;height:16px"></span></button></section>
+<section><button data-testid="f11-svg-button" data-legacy style="display:contents" aria-label="Open"><svg aria-hidden="true" width="16" height="16"><rect width="16" height="16" fill="#c00"></rect></svg></button></section>
+<section><div data-testid="f11-contents-clip" style="display:contents;overflow:hidden"><button data-testid="f11-contents-clip-button" data-expect="1">Inside a clipping contents</button></div></section>
+<section><div style="height:0;overflow:hidden"><div style="will-change:transform"><p data-testid="f11-will-change" data-legacy style="position:fixed;top:330px;left:700px;margin:0">Held by will-change</p></div></div></section>
+<section><div style="height:0;overflow:hidden"><div style="translate:0 0"><p data-testid="f11-translate" data-legacy style="position:fixed;top:360px;left:700px;margin:0">Held by translate</p></div></div></section>
+
+<!-- f12: where opacity and content-visibility do not apply. -->
+<section><div data-testid="f12-contents-opacity" data-legacy style="display:contents;opacity:0"><button data-testid="f12-buy" data-expect="1">Buy now</button></div></section>
+<section><div style="display:contents;content-visibility:hidden"><p data-testid="f12-contents-cv" data-expect="1">Contents ignores content-visibility</p></div></section>
+<section><span style="content-visibility:hidden"><b data-testid="f12-inline-cv" data-expect="1">Inline ignores content-visibility</b></span></section>
+<section><table><tr style="content-visibility:hidden"><td data-testid="f12-row-cv" data-expect="1">Row ignores content-visibility</td></tr></table></section>
+<section><div style="content-visibility:hidden"><p data-testid="f12-block-cv" data-expect="0">Block applies content-visibility</p></div></section>
+<section><svg width="200" height="20"><g style="content-visibility:hidden"><text data-testid="f12-svg-cv" data-expect="1" x="0" y="15" fill="#c00">SVG ignores content-visibility</text></g></svg></section>
+
+<!-- f14: containing blocks and masks the escape analysis missed: a false green of 0.5.0, kept, and nothing more. -->
+<section><div data-testid="f14-clipper" data-legacy style="height:0;overflow:hidden"><div data-testid="f14-wrapper" data-legacy style="transform-style:preserve-3d"><p data-testid="f14-preserve" data-legacy style="position:fixed;top:390px;left:700px;margin:0">Preserve 3d</p></div></div></section>
+<section><div style="height:0;overflow:hidden"><div style="will-change:contain"><p data-testid="f14-will-contain" data-legacy style="position:fixed;top:420px;left:700px;margin:0">Will-change contain</p></div></div></section>
+<section><div style="height:0;overflow:hidden"><div style="mask-image:linear-gradient(#000,#000)"><p data-testid="f14-mask" data-legacy style="position:fixed;top:450px;left:700px;margin:0">Masked</p></div></div></section>
+
+<!-- f16: a tag the tree never renders is all a box-less button holds. -->
+<section><button data-testid="f16-copy" data-expect="0" style="display:contents" aria-label="Copy"><style style="display:block;height:10px">.a{}</style></button></section>
+
+<!-- f19: the padding box is empty, the border box is not. -->
+<section><div style="height:0;overflow:hidden;border-top:2px solid #000"><p data-testid="f19-border" data-expect="0">Border clipped</p></div></section>
+
+<!-- f21: content-visibility:auto on a box the author collapsed. -->
+<section><div data-testid="f21-region" data-legacy role="region" aria-label="Answer" style="content-visibility:auto;height:0;overflow:hidden"><div data-testid="f21-wrapper" data-legacy style="display:contents"><p data-testid="f21-text" data-legacy>Refunds take 30 days</p><button data-testid="f21-button" data-legacy>Contact support</button></div></div></section>
+<section><div data-testid="f21-text-only" data-legacy role="region" aria-label="Bare" style="content-visibility:auto;height:0;overflow:hidden">Bare collapsed text</div></section>
+<section><div style="content-visibility:auto;height:0;overflow:hidden"><x-slot data-testid="f21-host" data-legacy><p data-testid="f21-slotted" data-legacy>Slotted collapsed text</p></x-slot></div></section>
+
+<!-- f22: display:contents keeps no box, so position does not apply to it. -->
+<section><div data-testid="f22-clipper" data-legacy style="height:0;overflow:hidden"><ul data-testid="f22-list" data-legacy aria-label="Links" style="position:absolute;display:contents"><li data-testid="f22-item" data-legacy><a href="#" data-testid="f22-link" data-legacy>One</a></li></ul></div></section>
+<section><div style="height:0;overflow:hidden"><ul data-testid="f22-fixed-list" data-legacy style="position:fixed;display:contents"><li data-testid="f22-fixed-item" data-legacy>Two</li></ul></div></section>
+
+<!-- f23: SVG text in containers that are not rendered in place. -->
+<section><svg data-testid="f23-svg" data-legacy width="300" height="20">
+  <defs><text data-testid="f23-defs" data-legacy>Unused label</text></defs>
+  <symbol id="s"><text data-testid="f23-symbol" data-legacy>Symbol label</text></symbol>
+  <clipPath id="c"><text data-testid="f23-clip" data-legacy>Clip label</text></clipPath>
+  <mask id="m"><text data-testid="f23-mask" data-legacy>Mask label</text></mask>
+  <pattern id="p" width="10" height="10"><text data-testid="f23-pattern" data-legacy>Pattern label</text></pattern>
+  <marker id="k"><text data-testid="f23-marker" data-legacy>Marker label</text></marker>
+  <rect width="20" height="20" fill="#c00"></rect>
+</svg></section>
+
+<!-- f24: offset-path and will-change:position make containing blocks. -->
+<section><div data-testid="f24-clipper" data-legacy style="height:0;overflow:hidden"><div data-testid="f24-wrapper" data-legacy style="offset-path:path('M0 0')"><button data-testid="f24-fixed" data-legacy style="position:fixed;top:480px;left:700px">Held by offset-path</button></div></div></section>
+<section><div style="height:0;overflow:hidden"><div style="will-change:position"><button data-testid="f24-absolute" data-legacy style="position:absolute;top:0">Held by will-change position</button></div></div></section>
+
+<!-- f25: a rotation swaps the axes of the bounding box. -->
+<section style="height:220px"><div style="height:0;width:200px;overflow-x:clip;overflow-y:visible;transform:rotate(90deg);transform-origin:0 0;margin-left:100px"><button data-testid="f25-rotated" data-expect="1">Rotated label</button></div></section>
+
+<script>
+  document.querySelector('x-dialog').shadowRoot.querySelector('dialog').showModal();
+  document.querySelector('x-pop').shadowRoot.querySelector('div').showPopover();
+</script>
+</body></html>

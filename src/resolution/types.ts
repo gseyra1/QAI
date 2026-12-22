@@ -88,12 +88,15 @@ export interface StepResolution {
  *
  * Un fichier sans champ `version` vaut 1 : c'est ce que produisaient les
  * versions antérieures, et refuser de les lire casserait toutes les suites
- * existantes. Le numéro monte quand l'observation change — un arbre enrichi
- * peut rendre un locator enregistré ambigu, et il vaut mieux le dire
- * qu'échouer six étapes plus loin — et aussi quand le SENS d'un champ stocké
- * change : un QAI plus ancien lirait alors le même fichier autrement, et ses
- * verts ne prouveraient plus ce que le fichier affirme. Le refus d'un format
- * trop récent, dans `load.ts`, est ce qui l'en empêche.
+ * existantes. Le numéro est monté quand l'observation a changé (v2) — un arbre
+ * enrichi peut rendre un locator enregistré ambigu, et il vaut mieux le dire
+ * qu'échouer six étapes plus loin ; depuis, l'observation a son propre champ,
+ * voir `OBSERVATION_VERSION`. Il monte quand le SENS d'un champ stocké change,
+ * ou quand apparaît un champ qu'un QAI plus ancien ne doit pas ignorer : ce QAI
+ * lirait alors le même fichier autrement, et ses verts ne prouveraient plus ce
+ * que le fichier affirme. Le refus d'un format trop récent, dans `load.ts`, est
+ * ce qui l'en empêche. Un champ facultatif qu'il peut ignorer sans risque,
+ * comme `observation`, ne le fait pas monter.
  *
  * **v2** : les noms observés s'élargissent. Le texte d'un conteneur générique
  * entre dans l'arbre, et le libellé d'une icône contribue au nom de son
@@ -112,15 +115,54 @@ export interface StepResolution {
 export const RESOLUTION_VERSION = 4;
 
 /**
- * La dernière version dont le changement portait sur l'observation.
+ * La plus petite version de format qu'un fichier écrit aujourd'hui porte.
+ *
+ * La v2 est la dernière montée d'observation passée par le format : un QAI
+ * qui lit la v1 nomme autrement les éléments, et doit refuser le fichier.
+ * Depuis, l'observation a son propre champ — voir `OBSERVATION_VERSION`.
+ */
+export const FORMAT_FLOOR = 2;
+
+/**
+ * La version de l'observation : ce que l'arbre montre, et sous quels noms.
+ * Écrite dans le champ `observation` de chaque fichier.
  *
  * C'est elle, et non `RESOLUTION_VERSION`, qui décide de l'avertissement
  * « résolution périmée » : un fichier v2 est un fichier v3 parfaitement
- * valide — ses cibles ont été calculées sous l'observation d'aujourd'hui — et
+ * valide — ses cibles ont été calculées sous la même observation — et
  * l'avertir pousserait à régénérer pour rien, donc à ne plus lire
  * l'avertissement le jour où il comptera.
+ *
+ * **2** : les noms observés s'élargissent (portée alors par le format v2).
+ * **5** : la visibilité. Une boîte vide qui ne rogne pas (`display:contents`,
+ * conteneur de flottants) est visible par son contenu ; un ancêtre qui rogne
+ * (accordéon replié), transparent ou non rendu cache ses descendants — sur un
+ * chemin simple seulement, le jugement de 0.5.0 ailleurs. Une vérification
+ * `visible` sur un contenu replié, verte jusque-là, devient rouge.
+ *
+ * Un champ à part, pas une version de format : rien de ce que le fichier
+ * stocke ne change de sens, et un QAI 0.5.x, qui ignore le champ, continue de
+ * lire les fichiers écrits depuis — l'auto-test de l'action rejoue les
+ * exemples avec la dernière version publiée. Le prix est connu : relu par un
+ * 0.5.x, un tel fichier l'est sous l'ancienne visibilité.
+ *
+ * La numérotation suit celle du format pour qu'un fichier sans le champ, écrit
+ * par 0.5.x ou avant, ait été observé sous sa `version` au plus : les v3 et v4
+ * n'ont rien changé à l'observation.
+ *
+ * À comparer avec `observedUnder(resolution)`, jamais avec `version` : jusqu'à
+ * 0.5.x elle valait 2 et se comparait au format ; un fichier écrit aujourd'hui
+ * porte `version: 2` et `observation: 5`.
  */
-export const OBSERVATION_VERSION = 2;
+export const OBSERVATION_VERSION = 5;
+
+/**
+ * Sous quelle observation un fichier a été écrit — au plus, pour un fichier
+ * d'avant le champ `observation`.
+ */
+export function observedUnder(resolution: Pick<Resolution, 'version' | 'observation'>): number {
+  return resolution.observation ?? resolution.version ?? 1;
+}
 
 /**
  * La plus petite version qui donne à ce contenu le sens qu'il a ici.
@@ -129,12 +171,12 @@ export const OBSERVATION_VERSION = 2;
  * une étape sans action, ou un `urlEquals` qui n'est pas une adresse absolue
  * littérale (un gabarit sans schéma compte : sa valeur peut être relative à
  * l'exécution).
- * Sinon il reste à la version d'observation, lisible tel quel par un QAI qui
- * lit la v2 — une réparation en CI ne doit pas rendre illisible, pour un
- * coéquipier pas encore mis à jour, un fichier dont rien n'a changé de sens.
+ * Sinon il reste au plancher, lisible tel quel par un QAI qui lit la v2 — une
+ * réparation en CI ne doit pas rendre illisible, pour un coéquipier pas encore
+ * mis à jour, un fichier dont rien n'a changé de sens.
  */
 export function requiredVersion(resolution: Pick<Resolution, 'steps'>): number {
-  let required = OBSERVATION_VERSION;
+  let required = FORMAT_FLOOR;
   for (const step of Object.values(resolution.steps)) {
     for (const capture of Object.values(step.captures ?? {})) {
       if (capture.after !== undefined || capture.before !== undefined) return RESOLUTION_VERSION;
@@ -150,6 +192,11 @@ export function requiredVersion(resolution: Pick<Resolution, 'steps'>): number {
 export interface Resolution {
   /** Absent dans les fichiers d'avant l'introduction du champ : vaut 1. */
   version?: number;
+  /**
+   * L'observation sous laquelle le fichier a été écrit. Absent dans les
+   * fichiers écrits par 0.5.x ou avant : voir `observedUnder`.
+   */
+  observation?: number;
   scenario: string;
   platform: Platform;
   recordedAt: string;

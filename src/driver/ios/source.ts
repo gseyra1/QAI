@@ -216,7 +216,8 @@ function valueOf(element: XmlElement, type: string, role: Role): string | undefi
 }
 
 /**
- * Rendu, au sens du web : présent dans l'arbre avec une boîte non vide.
+ * Une boîte non vide : le jugement de 0.5.0, que `walk` ne corrige que là où
+ * la source est sans ambiguïté.
  *
  * L'attribut `visible` de XCUITest veut dire « à l'écran » : une ligne de
  * liste sous le pli y vaut « false ». Le reprendre tel quel faisait passer
@@ -224,11 +225,41 @@ function valueOf(element: XmlElement, type: string, role: Role): string | undefi
  * écran — un vert qui ne prouve rien — et faisait compter à `resolve` une
  * autre population que celle montrée au modèle. Le web ne regarde pas la
  * fenêtre non plus : un élément sous le pli y est visible. UIKit retire déjà
- * de l'arbre d'accessibilité les vues masquées ou transparentes ; reste la
- * boîte vide d'une vue repliée.
+ * de l'arbre d'accessibilité les vues masquées ou transparentes — les
+ * équivalents de `visibility:hidden` et `opacity:0` ; reste la boîte vide,
+ * qui montre ses enfants ou les rogne.
  */
 function isRendered(rect: Rect): boolean {
   return rect.width > 0 && rect.height > 0;
+}
+
+function intersects(rect: Rect, viewport: Rect): boolean {
+  return (
+    rect.x < viewport.x + viewport.width &&
+    rect.x + rect.width > viewport.x &&
+    rect.y < viewport.y + viewport.height &&
+    rect.y + rect.height > viewport.y
+  );
+}
+
+/** Un cadre complet : ses quatre attributs, lisibles. Sans lui, rien n'est déduit. */
+function framed(element: XmlElement): boolean {
+  return ['x', 'y', 'width', 'height'].every((name) => {
+    const raw = element.attributes[name] ?? '';
+    return raw.trim() !== '' && Number.isFinite(Number(raw));
+  });
+}
+
+/** Une région vide : rien n'y recoupe un cadre sur une aire non nulle. */
+const NOWHERE: Rect = { x: 0, y: 0, width: 0, height: 0 };
+
+/** L'intersection de deux cadres, vide s'ils sont disjoints. */
+function overlap(a: Rect, b: Rect): Rect {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const width = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x);
+  const height = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y);
+  return { x, y, width, height };
 }
 
 /**
@@ -239,17 +270,12 @@ function isRendered(rect: Rect): boolean {
 function isOnScreen(element: XmlElement, rect: Rect, viewport: Rect): boolean {
   const raw = element.attributes['visible'];
   if (raw !== undefined) return raw === 'true';
-  return (
-    isRendered(rect) &&
-    rect.x < viewport.x + viewport.width &&
-    rect.x + rect.width > viewport.x &&
-    rect.y < viewport.y + viewport.height &&
-    rect.y + rect.height > viewport.y
-  );
+  return isRendered(rect) && intersects(rect, viewport);
 }
 
-function stateOf(element: XmlElement, role: Role, traits: Set<string>, rect: Rect): UINode['state'] {
-  const state: UINode['state'] = { visible: isRendered(rect) };
+/** `visible` est décidé par l'appelant : il dépend des descendants et des ancêtres. */
+function stateOf(element: XmlElement, role: Role, traits: Set<string>, visible: boolean): UINode['state'] {
+  const state: UINode['state'] = { visible };
 
   if (element.attributes['enabled'] === 'false' || traits.has('NotEnabled')) state.disabled = true;
 
@@ -331,20 +357,54 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
   let counter = 0;
   let navigationTitle: string | undefined;
 
+  /**
+   * Les règles du web, appliquées seulement quand la géométrie est sans
+   * ambiguïté ; sinon, le jugement de 0.5.0 (`isRendered`).
+   *
+   * La source ne porte pas `clipsToBounds` : la seule preuve d'un rognage est
+   * ce que XCUITest dit de l'élément lui-même. Hors de l'écran (`visible` à
+   * « false ») alors qu'une part non vide de son cadre est dans `shown` — la
+   * part de l'application que montrent tous ses ancêtres de boîte pleine —, ce
+   * n'est ni le pli ni un défilement qui le cache : il est rogné. Seulement
+   * sous un ancêtre de cadre vide (`underEmpty`), sans boîte pleine que
+   * XCUITest dit à l'écran entre les deux — elle prouverait que la boîte vide
+   * ne rogne pas —, et seulement sur des cadres complets. Une intersection
+   * d'aire nulle ne prouve rien. Un descendant d'un élément rogné que XCUITest
+   * dit aussi hors de l'écran l'est avec lui (`clippedAbove`), où qu'il soit —
+   * UIKit n'a pas l'équivalent des `absolute` et `fixed` du web —, tant que
+   * chaque élément entre les deux est rogné lui aussi : un cadre vide ou
+   * inconnu coupe la chaîne, et sous lui, hors de ce que montrent ses
+   * ancêtres, le descendant garde le jugement de 0.5.0.
+   *
+   * Une boîte vide est rendue par un descendant que XCUITest dit à l'écran :
+   * un conteneur SwiftUI de taille nulle montre ses enfants. Un descendant
+   * seulement rendu, sous le pli, ne le prouve pas : la boîte vide pourrait le
+   * rogner. `shows` remonte cette preuve.
+   */
   function walk(
     element: XmlElement,
     xpath: string,
     isRoot: boolean,
     inTabBar: boolean,
     modal: string | undefined,
-  ): UINode | null {
+    underEmpty: boolean,
+    clippedAbove: boolean,
+    shown: Rect,
+  ): { node: UINode | null; shows: boolean } {
     const type = shortType(element);
-    if (!isRoot && SKIPPED.has(type)) return null;
+    if (!isRoot && SKIPPED.has(type)) return { node: null, shows: false };
 
     const traits = traitsOf(element);
     const rect = rectOf(element);
     const role = roleOf(type, traits, inTabBar);
-    const state = stateOf(element, role, traits, rect);
+    const boxed = isRendered(rect);
+    const known = framed(element);
+    const visibleAttribute = element.attributes['visible'];
+    const offScreen = known && boxed && visibleAttribute === 'false';
+    const clipped = offScreen && (clippedAbove || (underEmpty && isRendered(overlap(rect, shown))));
+    // `visible` est fixé une fois les enfants lus : une boîte vide est rendue
+    // par ses descendants.
+    const state = stateOf(element, role, traits, false);
     const onScreen = isOnScreen(element, rect, viewport);
     // L'identifiant est réservé avant les enfants : ils doivent pouvoir
     // désigner le dialogue qui les contient.
@@ -360,12 +420,31 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
     // tout élagage — puisque c'est sur elle que XCUITest évaluera le chemin.
     const ranks = new Map<string, number>();
     const children: UINode[] = [];
+    let shownByChild = false;
     for (const child of element.children) {
       const rank = (ranks.get(child.tag) ?? 0) + 1;
       ranks.set(child.tag, rank);
-      const built = walk(child, `${xpath}/${child.tag}[${rank}]`, false, inTabBar || type === 'TabBar', within);
-      if (built !== null) children.push(built);
+      const built = walk(
+        child,
+        `${xpath}/${child.tag}[${rank}]`,
+        false,
+        inTabBar || type === 'TabBar',
+        within,
+        known && (!boxed || (underEmpty && visibleAttribute !== 'true')),
+        clipped,
+        // Sous un cadre inconnu, rien n'est montré avec certitude : aucun
+        // rognage n'est déduit, à aucune profondeur.
+        known ? (boxed ? overlap(shown, rect) : shown) : NOWHERE,
+      );
+      if (built.shows) shownByChild = true;
+      if (built.node !== null) children.push(built.node);
     }
+
+    // Sans cadre complet, le jugement de 0.5.0 ; un descendant à l'écran
+    // l'emporte sur un rognage déduit.
+    const rendered = known ? shownByChild || (boxed && !clipped) : boxed;
+    const shows = shownByChild || (known && boxed && visibleAttribute === 'true');
+    state.visible = rendered;
 
     const node: UINode = {
       id,
@@ -400,8 +479,8 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
     elements.set(node.id, info);
     if (isModal) modals.push({ id, name: node.name });
 
-    if (isRoot || complete) return node;
-    if (!state.visible && children.length === 0) return null;
+    if (isRoot || complete) return { node, shows };
+    if (!rendered && children.length === 0) return { node: null, shows };
 
     // Les vues anonymes s'empilent sur iOS plus encore que les `div` sur le
     // web : un emballage sans nom, non interactif, à enfant unique, ne dit
@@ -409,13 +488,13 @@ export function readScreen(xml: string, options: ReadOptions): Screen {
     const only = children[0];
     if (interactiveOnly && only !== undefined && children.length === 1 && node.name === '' && !INTERACTIVE.has(role)) {
       if (node.testId !== undefined && only.testId === undefined) only.testId = node.testId;
-      return only;
+      return { node: only, shows };
     }
 
-    return keep(node, interactiveOnly) ? node : null;
+    return { node: keep(node, interactiveOnly) ? node : null, shows };
   }
 
-  const root = walk(app, `//${app.tag}[1]`, true, false, undefined) as UINode;
+  const root = walk(app, `//${app.tag}[1]`, true, false, undefined, false, false, viewport).node as UINode;
   const declared = app.attributes['bundleId'];
   const bundleId = declared !== undefined && declared !== '' ? declared : options.bundleId;
   const screen: Screen = {

@@ -163,7 +163,12 @@ const expecting = (key: string) => parseScenario(`id: t\ntitle: t\nsteps:\n  - i
 
 const page = (...children: UINode[]): UINode => node('group', 'page', children);
 const unnamed = (): UINode => node('text', '');
-/** Un conteneur qui a une boîte mais n'est pas visible : transparent, replié. */
+/**
+ * Un conteneur invisible dont les enfants restent visibles : ce que 0.5.0 lisait
+ * sous un conteneur transparent ou replié. Depuis l'observation 5, les pilotes
+ * intégrés cachent ces enfants, qui quittent les deux arbres ; la génération ne
+ * suppose pas cet invariant.
+ */
 const drawer = (...children: UINode[]): UINode => node('group', '', children, { state: { visible: false } });
 
 /** Le refus quand l'arbre du modèle accepte et que l'arbre complet dément : une seule forme. */
@@ -757,8 +762,9 @@ describe('deux arbres, sur un vrai navigateur', () => {
         // Des feuilles nommées sans rôle propre : l'élagage les retire, le rejeu les lit.
         '<div aria-label="Note de service CACHEE" style="width:10px;height:10px"></div>',
         '<div title="Total rembourse CACHE" style="width:10px;height:10px"></div>',
-        // Un conteneur transparent : gardé par l'élagage, tu par le rendu, comme en 0.5.0.
-        '<div style="opacity:0"><p>Note</p><p>Brouillon</p></div>',
+        // Ce que l'arbre montré trouve. Sous un conteneur transparent, il n'est plus
+        // sur aucun des deux arbres depuis l'observation 5 : visible ici.
+        '<p>Note</p>',
         '<p>Total 129</p>',
       ].join(''),
     );
@@ -931,6 +937,9 @@ describe('propriété : une acceptation implique l\'acceptation sur l\'arbre mon
     <div style="opacity:0"><p>42</p><p>Transparent B</p></div>
     <span style="display:inline-block;width:8px;height:8px"></span><p>42</p>
     <div aria-label="Named leaf" style="width:10px;height:10px"></div>
+    <!-- Le contenu transparent quitte les deux arbres depuis l'observation 5 : un
+         double de 42 que seul l'arbre complet lit reste, par l'élagage. -->
+    <div aria-label="42" style="width:10px;height:10px"></div>
     <ul aria-label="Products"><li>Chair</li><li>Table</li><li style="height:20px;border:1px solid #ccc"></li></ul>
     <table><tr><td></td><td>CMD-1</td><td>Paid</td></tr><tr><td></td><td>CMD-2</td><td>Pending</td></tr></table>
     <ul><li><span style="display:inline-block;width:8px;height:8px"></span><span>Keyboard</span><span>49,99 €</span></li></ul>
