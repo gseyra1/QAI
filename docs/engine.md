@@ -20,10 +20,65 @@ within a bounded window (`--assert-timeout`, 5 s default).
 A verification-only step (no intent) has an empty list: no gesture, then the
 same settle, assertion window and captures.
 
+After the last gesture the engine calls the driver's `settle()`: on the web,
+until the requests the page started have finished, it stayed quiet for a
+moment, and the browser's network idle was awaited within the bound, as in
+0.6.0 ([driver.md](driver.md#what-settletimeoutms-must-guarantee)). Only then
+is the screen observed, so no first look comes earlier than 0.6.0's after the
+same gesture.
+
 The window relaxes nothing: the assertion is never rewritten or widened — it is
-given time to become true. It exists because network idle does not mean
+given time to become true. It exists because a quiet network does not mean
 rendering is done: a 3D scene, an entry animation, or a lazily loaded module
 lands later. Without it, such applications could not assert any screen.
+
+### Negative checks must hold twice
+
+`absent`, `noFailedRequests` and `noConsoleErrors` are true on a screen where
+the application has not reacted yet: "no error is shown" holds just as well
+before the error arrives. So a step with one of them does not close on its
+first passing observation.
+
+On the first look where every check holds, the captures are read and the
+positive checks are judged, once: a short-lived confirmation ("Saved",
+"Copied") that is still shown then is captured. One shown for less time than
+the slowest request the same gesture started (a toast during a slow refetch)
+can be gone by that first look, which follows the settle; 0.6.0, on a page
+already idle, looked before that request ended and saw it. Assert the lasting
+outcome instead. Then the engine waits 500 ms,
+settles again, observes again, and closes only if the **negative** checks
+still hold. If one fails there, the step goes back to re-evaluating the
+negative checks like any false assertion, and the next passing observation is
+confirmed in turn; that failure is the one reported.
+
+The confirming settle gets what is left of 5 s since the step's settle began
+(0.6.0's settle bound), or half of what is left of the `assertTimeout` window
+up to 1 s, whichever is longer. It waits for what the page started like any
+settle, and returns once the page is quiet: the bound is a limit, not a wait.
+The window does not bound it: with no window left, the second look still
+happens, without the 500 ms. On a page that never reaches network idle (a
+long-poll, polling with gaps under 500 ms, a request left hanging), that settle
+runs to its bound, and the half of the window it leaves is there to
+re-evaluate a negative check that fails on the second look. Measured on the
+replay test pages, a passing step with a negative check took 0.9 s instead of
+0.2 s on a page that reached network idle, and 6.6–6.8 s instead of
+5.1–5.2 s on one that never does, with the default window: a longer window
+adds nothing, a shorter one less.
+
+A [suite watchdog](#two-levels-both-optional) set to `fail` counts as a negative check on every
+step: it gets the same confirming settle, so a failure the gesture caused late
+is charged to its own step.
+
+Positive checks (`visible`, `textEquals`, a URL…) cannot pass on a screen the
+gesture did not change unless they were already true before it, which
+resolving questions ([resolving.md](resolving.md)) — and may keep as a
+deliberate invariant ("stays on the login page"). Replay does not know which
+checks those are, and judges them as positives. A step without a negative check
+closes on its first passing observation: it pays the settle and nothing more.
+
+A failed request or console error never goes away within a step, so a step
+whose observation check or `fail` watchdog already caught one ends without the
+500 ms.
 
 ## Assertions live here, not in drivers
 
@@ -77,14 +132,28 @@ The value accepts `{{capture}}`, which allows asserting an address built at the
 previous step — `/students/{{id}}` after creating a record.
 
 Like any assertion, a URL check is re-evaluated within the `assertTimeout`
-window: a redirect that arrives after network rest is seen.
+window: a redirect that arrives after the settle is seen.
 
 ## What the application did, not only what it displays
 
 The driver passively listens to the network and the console during each step.
 Nothing is blocked or altered: `drainObservations()` returns what has piled up
 and empties the buffer, which slices the observation per step without the
-driver having to know what a step is.
+driver having to know what a step is. The buffer is read once the window
+closes, after the step's last settle, which on the web waits for the requests
+in flight until at least 5 s after the step's settle began, each for at most
+5 s from its own start: a request that ends within both belongs to the step.
+One that ends later, or that a timer fires after that settle returned,
+belongs to the next step. Past 200 entries per kind, the buffer drops
+successful responses and console warnings first: a failed request or a
+console error stays until its step reads it.
+
+**A verification-only step reads what the previous gesture caused.** It has
+no gesture of its own, and the step before it already took that gesture's
+requests from the buffer: reading only its own buffer, `noFailedRequests` would
+pass for having looked at nothing. Its observation checks read everything since
+the last step that acted. Watchdogs still read each step's own observations,
+so nothing is reported twice.
 
 This information is the only thing separating two identical screens: a list
 empty because there is nothing to show, and a list empty because the call that
@@ -128,7 +197,11 @@ having set it.
 
 **These checks stay out of the re-evaluation window.** A console error does not
 become false by waiting, and leaving them in would make every noisy step wait
-out the whole assertion timeout.
+out the whole assertion timeout: a step whose observation check or `fail`
+watchdog already caught something ends at once. A clean one is a negative
+check, confirmed like `absent` (see
+[Negative checks must hold twice](#negative-checks-must-hold-twice)) before
+the observations are read.
 
 ## The safety boundary, made structural
 
@@ -139,12 +212,17 @@ offers no path to do it. A test verifies this explicitly.
 The exact order before tier 2:
 
 1. `resolve()` — the cache is enough, continue.
-2. Non-ambiguous failure: `settle()`, then a second `resolve()`. This retry
-   absorbs rendering instability before spending anything.
+2. Non-ambiguous failure (`no-match`, `not-visible`): `settle()`, then
+   `resolve()` again every 100 ms for up to 2 s (`resolveTimeoutMs` in
+   `runScenario`). The settle covers what a request announces; the polling
+   covers what nothing announces — a timer, a transition, an animation. Only
+   the failure path pays it: a target found at once is acted on at once. A
+   hidden target the gesture accepts (`upload`) is not polled.
 3. Still not found: call the healer, within budget.
 4. False assertion: **failure**, no matter what.
 
-An ambiguous target is handled separately and **is not retried**: two matching
+An ambiguous target is handled separately and **is not retried**, and the
+polling stops the moment a lookup turns ambiguous: two matching
 elements will not collapse into one over time. The cache is under-specified and
 must be regenerated.
 

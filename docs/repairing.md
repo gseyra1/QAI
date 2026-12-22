@@ -70,10 +70,10 @@ adaptations lives in your repo, reviewable and revertible.
 
 ## Guardrails
 
-- **One retry after a pause** precedes any repair: render flakiness must not
-  cost a model call.
-- **An ambiguous target is never retried** — two matches will not collapse
-  into one over time. It goes straight to repair: the healer receives the
+- **A settle, then lookups every 100 ms for up to 2 s** (`resolveTimeoutMs`)
+  precede any repair: render flakiness must not cost a model call.
+- **An ambiguous target is never retried**, and the lookups stop as soon as
+  one turns ambiguous — two matches will not collapse into one over time. It goes straight to repair: the healer receives the
   ambiguity and must resolve it with `within` or `nth`.
 - **The budget is bounded** — three repairs per journey by default, plus the
   provider's spend cap. Massive drift is not a stale test; it is an

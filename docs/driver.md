@@ -12,7 +12,7 @@ boundary is what makes "one scenario, two platforms" hold.
 | `observe()` | render the current screen as a normalized tree, plus a capture on demand |
 | `resolve()` | translate a cached target into a concrete element, or say precisely why it fails |
 | `act()` | execute an action |
-| `settle()` | wait for quiescence before observing or declaring a failure |
+| `settle()` | wait for what the last gesture started, then quiet, before observing or declaring a failure |
 
 **Assertion evaluation is deliberately absent.** It lives in the engine,
 applied to a `UISnapshot`. If each driver implemented its own assertions, web
@@ -23,6 +23,55 @@ portability would silently break.
 it is the anti-flakiness filter placed **before** the repair stage. Without it,
 every not-yet-rendered element would trigger a model call and pollute the
 repair history with timing noise.
+
+### What `settle(timeoutMs)` must guarantee
+
+Once it returns, what the last gesture started has had its effect. It returns
+within `timeoutMs` (5000 by default) plus one last look, and **never throws on
+the bound**: the engine goes on and lets its checks decide. The engine calls it
+after each step's gestures, before retrying a missing target, and once more
+before the look that confirms a negative check — so a short bound is a real
+bound, never "no limit". The signature is the one of 0.6.0: a driver that
+wraps or extends the web driver keeps its guarantees by calling its `settle`.
+
+**On the web**, settled means no request started by the page is in flight
+(`request` → `requestfinished` / `requestfailed`), then a quiet window of
+150 ms with nothing in flight, started or finished, counted from the call at
+the earliest — the request event of a fetch the click fired may still be on its
+way. After a new document (a page load, not a same-document route change) the
+window is 500 ms, the quiet period `networkidle` demanded: a freshly loaded
+application starts its requests from scripts, with gaps a shorter window could
+fall into. A document still loading is awaited (`load`). Then Playwright's
+`networkidle` is awaited within the bound, as every settle did in 0.6.0: it
+returns at once on a page that reached it since its document loaded, and costs
+the bound on one that never does. Such a page may deliver the outcome of a
+gesture through a channel the gesture did not open — an answer pushed through
+a long-poll, a status poll that turns to "failed" — so no look comes earlier
+than 0.6.0's after the same gesture. Then two animation frames.
+
+- **Not `networkidle` alone.** Up to 0.6.0, `settle` waited for Playwright's
+  `networkidle` only, which resolves at once when the page already reached it
+  since its last navigation: after a click that starts a fetch, it returned
+  before the answer, and an error the answer rendered after the assertions ran
+  left `absent` green.
+- **Streams are never awaited as requests.** An `eventsource` request never
+  finishes; WebSockets are not requests. Known noise (`data:`, `blob:`,
+  `favicon.ico`) is ignored as in the observations.
+- **A request is awaited at most the bound (5 s at least) from its own
+  start.** On a page that reached network idle, a request a gesture left
+  hanging holds one settle, then no longer: older than the bound, it is not
+  something the last gesture started. On a page that never reached it (a
+  long-poll, polling with gaps under 500 ms, a request left hanging since the
+  load), every settle costs its bound anyway, as in 0.6.0.
+- **Polling that starts later.** Polling started after the page reached
+  network idle (on opening a live view, after a login), which `networkidle`
+  ignored once reached, now counts: what matters is the gap between the end of
+  one request and the start of the next. Polls that leave 150 ms with nothing
+  in flight settle between two polls; polls that do not cost the bound on
+  every settle. No rule tells such a poll from the request a gesture fired to
+  the same address, so none is guessed.
+
+**On iOS**, see [below](#actions): two identical consecutive trees.
 
 ## What `resolve()` must distinguish
 
@@ -684,7 +733,9 @@ the XPath latency with its node count.
 Implement `Driver` from `src/driver/types.ts`, then pass the same test suite
 as the web driver: `src/driver/web/PlaywrightWebDriver.test.ts` covers
 normalization, geometry, exclusion of hidden nodes, states, resolution,
-ambiguity, fallback, observable action, refused capability, and
+ambiguity, fallback, observable action, refused capability,
+`src/driver/web/PlaywrightWebDriver.settle.test.ts` what `settle` waits for
+and that it always ends, and
 `src/driver/web/visibility.test.ts` what [`visible` means](#what-visible-means),
 checked against what Chromium paints on the pages of `fixtures/visibility/`.
 They are the de facto conformance test of the contract.

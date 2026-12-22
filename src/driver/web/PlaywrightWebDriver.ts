@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Browser, CDPSession, Locator as PWLocator, Page } from 'playwright';
+import type { Browser, CDPSession, Locator as PWLocator, Page, Request } from 'playwright';
 import type {
   Action,
   Capabilities,
@@ -40,6 +40,42 @@ const BUFFER = 200;
  * jamais l'avoir posé.
  */
 const IGNORED = [/^data:/, /^blob:/, /favicon\.ico(\?|$)/];
+
+/**
+ * How long the page must stay quiet — no request in flight, none started or
+ * finished — before `settle` lets the engine observe. Long enough for the
+ * request event of a fetch the gesture fired to reach us, and for a chained
+ * request to start; short enough to stay under one poll of a page that polls
+ * every few hundred milliseconds.
+ */
+const QUIET_MS = 150;
+
+/**
+ * The quiet window after a new document: the 500 ms `networkidle` demanded,
+ * the first time, in 0.6.0. A freshly loaded application starts its requests
+ * from scripts, with gaps a 150 ms window could fall into; a settle after a
+ * page load never observes earlier than 0.6.0 did.
+ */
+const DOCUMENT_QUIET_MS = 500;
+
+/**
+ * Age past which a request in flight is no longer awaited (see `settle`): the
+ * default bound, so no single request costs more than one settle ever did.
+ */
+const LONG_LIVED_MS = 5000;
+
+/** Age past which a request whose end was never reported is dropped. */
+const FORGOTTEN_MS = 10 * 60_000;
+
+/** How often `settle` looks at the requests in flight. */
+const SETTLE_POLL_MS = 25;
+
+/**
+ * Requests no gesture waits for: an EventSource stream never finishes, and
+ * waiting for it would cost the whole bound on every step. WebSockets are not
+ * requests and never reach the listeners.
+ */
+const ENDLESS = new Set(['eventsource']);
 
 export class DriverError extends Error {
   readonly code: DriverErrorCode;
@@ -178,6 +214,12 @@ export class PlaywrightWebDriver implements Driver {
   readonly #dialogs: { response: 'accept' | 'dismiss'; promptText?: string }[] = [];
   #network: NetworkEntry[] = [];
   #console: ConsoleEntry[] = [];
+  /** Requests started by the page and not finished yet, with their start time. */
+  readonly #inflight = new Map<Request, number>();
+  /** Last time a request started, finished or failed. */
+  #lastActivity = 0;
+  /** A new document loaded since the last settle returned. */
+  #freshDocument = true;
   /** La session qui liste les racines fermées ; `null` hors de Chromium. */
   #cdp: Promise<CDPSession | null> | null = null;
   #marked: MarkedHosts = { hosts: new Set() };
@@ -224,9 +266,18 @@ export class PlaywrightWebDriver implements Driver {
     await this.#page.goto(target.entry);
   }
 
-  #push<T>(buffer: T[], entry: T): void {
+  /**
+   * Past `BUFFER`, the oldest entry that no verdict reads gives way first (a
+   * successful response, a console warning): a burst of hundreds of requests
+   * after a failure must not evict that failure before the step drains it.
+   * Only a buffer full of failures drops a failure, and the newest still
+   * fail the step.
+   */
+  #push<T>(buffer: T[], entry: T, benign: (each: T) => boolean): void {
     buffer.push(entry);
-    if (buffer.length > BUFFER) buffer.shift();
+    if (buffer.length <= BUFFER) return;
+    const oldest = buffer.findIndex(benign);
+    buffer.splice(oldest === -1 ? 0 : oldest, 1);
   }
 
   /**
@@ -239,52 +290,86 @@ export class PlaywrightWebDriver implements Driver {
   #watch(page: Page): void {
     const started = new WeakMap<object, number>();
     const ignored = (url: string): boolean => IGNORED.some((motif) => motif.test(url));
+    const succeeded = (entry: NetworkEntry): boolean => entry.status !== null && entry.status < 400;
+    const warning = (entry: ConsoleEntry): boolean => entry.level !== 'error';
 
     page.on('request', (request) => {
-      started.set(request, Date.now());
+      const now = Date.now();
+      started.set(request, now);
+      this.#lastActivity = now;
+      if (ignored(request.url()) || ENDLESS.has(request.resourceType())) return;
+      this.#inflight.set(request, now);
+    });
+
+    // A request ends once, by one of these two: its response body fully
+    // received, or its failure. `response` alone only says the headers came.
+    const ended = (request: Request): void => {
+      this.#lastActivity = Date.now();
+      this.#inflight.delete(request);
+    };
+    page.on('requestfinished', ended);
+
+    // A new document, not a same-document route change: those keep the
+    // ordinary quiet window, as `networkidle` kept its state across them.
+    page.on('domcontentloaded', () => {
+      this.#freshDocument = true;
+      this.#lastActivity = Date.now();
     });
 
     page.on('response', (response) => {
       const request = response.request();
       const url = request.url();
       if (ignored(url)) return;
-      this.#push(this.#network, {
-        method: request.method(),
-        url,
-        status: response.status(),
-        durationMs: Date.now() - (started.get(request) ?? Date.now()),
-        at: new Date().toISOString(),
-      });
+      this.#push(
+        this.#network,
+        {
+          method: request.method(),
+          url,
+          status: response.status(),
+          durationMs: Date.now() - (started.get(request) ?? Date.now()),
+          at: new Date().toISOString(),
+        },
+        succeeded,
+      );
     });
 
     page.on('requestfailed', (request) => {
+      ended(request);
       const url = request.url();
       if (ignored(url)) return;
       // `status: null` : la requête n'a jamais abouti. Ce n'est pas la même
       // panne qu'un 500, et le rapport doit pouvoir les distinguer.
-      this.#push(this.#network, {
-        method: request.method(),
-        url,
-        status: null,
-        durationMs: Date.now() - (started.get(request) ?? Date.now()),
-        at: new Date().toISOString(),
-      });
+      this.#push(
+        this.#network,
+        {
+          method: request.method(),
+          url,
+          status: null,
+          durationMs: Date.now() - (started.get(request) ?? Date.now()),
+          at: new Date().toISOString(),
+        },
+        succeeded,
+      );
     });
 
     page.on('console', (message) => {
       const level = message.type();
       if (level !== 'error' && level !== 'warning') return;
-      this.#push(this.#console, { level, text: message.text(), at: new Date().toISOString() });
+      this.#push(this.#console, { level, text: message.text(), at: new Date().toISOString() }, warning);
     });
 
     // Une exception non rattrapée ne passe pas par console.error : sans cette
     // écoute, le symptôme le plus grave serait le seul à ne pas être vu.
     page.on('pageerror', (error) => {
-      this.#push(this.#console, {
-        level: 'error',
-        text: error.message,
-        at: new Date().toISOString(),
-      });
+      this.#push(
+        this.#console,
+        {
+          level: 'error',
+          text: error.message,
+          at: new Date().toISOString(),
+        },
+        warning,
+      );
     });
   }
 
@@ -546,15 +631,83 @@ export class PlaywrightWebDriver implements Driver {
     }
   }
 
+  /**
+   * Wait until what the page started has finished, then a quiet window.
+   *
+   * Settled means no request in flight and nothing started or finished for
+   * `QUIET_MS` (`DOCUMENT_QUIET_MS` after a new document), counted from this
+   * call at the earliest: the request event of a fetch the gesture fired may
+   * still be on its way. What counts is the gap between the end of one
+   * request and the start of the next: a page that polls settles between two
+   * polls only if they leave that window empty. Bounded by `timeoutMs`; at
+   * the bound we go on without throwing — the failure that follows is a more
+   * reliable signal than a wait that never ends.
+   *
+   * Each request is awaited for at most `timeoutMs` (5 s at least) from its
+   * own start, not from this call: a long-poll opened at page load, or any
+   * request older than the bound, is not something the last gesture started,
+   * and waiting for it again would cost the whole bound on every step.
+   * Streams (`eventsource`) and the known noise in `IGNORED` are never
+   * awaited.
+   *
+   * Then the browser's `networkidle` is awaited too, within the same bound,
+   * as every settle did in 0.6.0: it returns at once on a page that reached
+   * it since its document loaded, and costs the bound on one that never does
+   * (a long-poll, dense polling, a request left hanging). Such a page may
+   * still be delivering the outcome of the gesture through a channel the
+   * gesture did not open — a status poll, an answer pushed through a
+   * long-poll — so no look follows a settle earlier than 0.6.0's did.
+   */
   async settle(timeoutMs = 5000): Promise<void> {
     const page = this.#activePage;
-    try {
-      await page.waitForLoadState('networkidle', { timeout: timeoutMs });
-    } catch {
-      // Un flux SSE ou un sondage périodique empêche définitivement le repos
-      // réseau. On poursuit : l'échec de résolution qui suivra est un signal
-      // plus fiable qu'une attente qui n'aboutira jamais.
+    const started = Date.now();
+    // A bound that is not a number (an unset variable read with `Number`)
+    // counts as 0, never as no limit.
+    const bound = Math.max(0, timeoutMs) || 0;
+    const deadline = started + bound;
+    // Never below the default bound: a short call (the engine's stability
+    // check near the end of its window) must not disown a request that a
+    // full settle would still await.
+    const longLived = Math.max(bound, LONG_LIVED_MS);
+    const quiet = async (): Promise<void> => {
+      for (;;) {
+        const now = Date.now();
+        // Older than the bound: no longer awaited. Forgotten after a while, so a
+        // request whose end Chromium never reports does not pile up.
+        let pending = 0;
+        for (const [request, since] of this.#inflight) {
+          if (now - since < longLived) pending += 1;
+          else if (now - since > FORGOTTEN_MS) this.#inflight.delete(request);
+        }
+        const quietSince = Math.max(this.#lastActivity, started);
+        const needed = this.#freshDocument ? DOCUMENT_QUIET_MS : QUIET_MS;
+        if (pending === 0 && now - quietSince >= needed) return;
+        if (now >= deadline) return;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(SETTLE_POLL_MS, deadline - now)));
+      }
+    };
+    await quiet();
+    const left = deadline - Date.now();
+    if (left > 0) {
+      try {
+        // A document committed during the wait may still be loading: its
+        // subresources are requests, but its own parsing is not.
+        await page.waitForLoadState('load', { timeout: left });
+      } catch {
+        // Bound reached: go on, as above.
+      }
+      // A document that loaded meanwhile asks for its longer window.
+      if (this.#freshDocument) await quiet();
     }
+    const rest = deadline - Date.now();
+    if (rest > 0) {
+      try {
+        await page.waitForLoadState('networkidle', { timeout: rest });
+      } catch {
+        // Bound reached: go on, as above.
+      }
+    }
+    this.#freshDocument = false;
     await page.evaluate(
       () =>
         new Promise<void>((resolve) => {
@@ -576,5 +729,7 @@ export class PlaywrightWebDriver implements Driver {
     this.#browser = null;
     this.#cdp = null;
     this.#marked = { hosts: new Set() };
+    this.#inflight.clear();
+    this.#freshDocument = true;
   }
 }

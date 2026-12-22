@@ -109,6 +109,23 @@ class TardyDriver extends FakeDriver {
   }
 }
 
+/** Pilote dont chaque observation rend l'arbre que `frame` donne pour son rang (1, 2…). */
+class SequenceDriver extends FakeDriver {
+  observeCalls = 0;
+
+  readonly #frame: (call: number) => UINode;
+
+  constructor(frame: (call: number) => UINode) {
+    super(frame(1));
+    this.#frame = frame;
+  }
+
+  override async observe(): Promise<UISnapshot> {
+    this.observeCalls += 1;
+    return { ...(await super.observe()), root: this.#frame(this.observeCalls) };
+  }
+}
+
 class SpyHealer implements Healer {
   readonly calls: HealRequest[] = [];
   readonly #result: HealResult;
@@ -189,6 +206,7 @@ describe('runScenario', () => {
     const healer = new SpyHealer({ healed: false, reason: 'rien à proposer' });
 
     const report = await runScenario({
+      resolveTimeoutMs: 0,
       driver,
       healer,
       scenario: scenario([{ id: 's1', do: 'faire défiler jusqu\'au bouton' }]),
@@ -222,6 +240,7 @@ describe('runScenario', () => {
     const healer = new SpyHealer({ healed: true, target: healedTarget, note: 'libellé raccourci' });
 
     const report = await runScenario({
+      resolveTimeoutMs: 0,
       driver,
       healer,
       scenario: scenario([{ id: 's1', do: 'ajouter au panier' }]),
@@ -256,6 +275,7 @@ describe('runScenario', () => {
     const healer = new SpyHealer({ healed: true, target: CLICK, note: 'réparé' });
 
     const report = await runScenario({
+      resolveTimeoutMs: 0,
       driver,
       healer,
       healBudget: 1,
@@ -278,6 +298,7 @@ describe('runScenario', () => {
   it('marque ignorées les étapes qui suivent un échec', async () => {
     const driver = new FakeDriver(TREE, () => MISSING);
     const report = await runScenario({
+      resolveTimeoutMs: 0,
       driver,
       scenario: scenario([
         { id: 's1', do: 'première' },
@@ -511,6 +532,260 @@ describe('runScenario', () => {
     assert.ok(driver.observeCalls > 1, 'l’arbre doit avoir ete observe plusieurs fois');
   });
 
+  describe('stable negatives', () => {
+    const ALERT = node('alert', 'Payment declined');
+    const calm = node('group', 'page', [BUTTON]);
+    const declined = node('group', 'page', [BUTTON, ALERT]);
+    const absentAlert = {
+      actions: [{ kind: 'click' as const, target: CLICK }],
+      assertions: { 'no error is shown': { check: 'absent' as const, target: { role: 'alert' as const } } },
+    };
+
+    it('fails an "absent" that held on the first observation only', async () => {
+      // The alert lands after the first observation: one passing look proved nothing.
+      const driver = new TardyDriver(calm, declined, 1);
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 2000,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'failed');
+      assert.match(report.steps[0]?.failures[0]?.reason ?? '', /still present/);
+    });
+
+    it('confirms a holding "absent" after a new settle, given what is left of the 5 s settle bound', async () => {
+      const driver = new TardyDriver(calm, calm, 0);
+      const bounds: (number | undefined)[] = [];
+      driver.settle = async (timeoutMs?: number): Promise<void> => {
+        bounds.push(timeoutMs);
+      };
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 2000,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(driver.observeCalls, 2);
+      assert.equal(bounds.length, 2);
+      assert.equal(bounds[0], undefined, 'the step settle keeps the driver default');
+      // What is left of 0.6.0's 5 s settle bound, beyond the 2 s window.
+      const bound = bounds[1] ?? 0;
+      assert.ok(bound > 2000 && bound <= 5000, `confirming settle bound ${bound}`);
+    });
+
+    it('confirms each passing look in turn after a failed confirmation', async () => {
+      // The alert is back on every other look: a step may only pass on a
+      // look that a confirmation then backs.
+      const driver = new SequenceDriver((call) => (call % 2 === 0 ? declined : calm));
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 2000,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'failed');
+      assert.ok(driver.settleCount >= 3, `${driver.settleCount} settle(s): no second confirmation`);
+    });
+
+    it('leaves time to re-evaluate after a failed confirmation, on a page that never goes idle', async () => {
+      // Every settle runs to its bound, as on a page that never reaches
+      // network idle; the alert flickers on the first confirming look only.
+      const driver = new SequenceDriver((call) => (call === 2 ? declined : calm));
+      const bounds: (number | undefined)[] = [];
+      driver.settle = async (timeoutMs?: number): Promise<void> => {
+        bounds.push(timeoutMs);
+        await new Promise((resolve) => setTimeout(resolve, timeoutMs ?? 5000));
+      };
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 5000,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(bounds.length, 3);
+      // Past the 5 s settle bound: half of what is left of the window, 1 s at most.
+      for (const bound of bounds.slice(1)) assert.ok((bound ?? Infinity) <= 1000, `confirming settle bound ${bound}`);
+    });
+
+    it('judges captures and positive checks on the first passing look only', async () => {
+      // "Saved" shows for one look; the negative is confirmed on the next.
+      const saved = node('group', 'page', [BUTTON, node('text', 'Saved')]);
+      const driver = new TardyDriver(saved, calm, 1);
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 2000,
+        scenario: scenario([
+          { id: 's1', do: 'save', expect: ['it is saved', 'no error is shown'], capture: { notice: 'the notice' } },
+        ]),
+        resolution: resolution({
+          s1: {
+            actions: [{ kind: 'click', target: CLICK }],
+            captures: { notice: { from: { role: 'text', name: 'Saved' }, extract: 'text' } },
+            assertions: {
+              'it is saved': { check: 'visible', target: { role: 'text', name: 'Saved' } },
+              'no error is shown': { check: 'absent', target: { role: 'alert' } },
+            },
+          },
+        }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(report.captures['notice'], 'Saved');
+      assert.equal(driver.observeCalls, 2);
+    });
+
+    it('reports only the negative check a failed confirmation broke', async () => {
+      const saved = node('group', 'page', [BUTTON, node('text', 'Saved')]);
+      const driver = new TardyDriver(saved, node('group', 'page', [BUTTON, ALERT]), 1);
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 600,
+        scenario: scenario([{ id: 's1', do: 'save', expect: ['it is saved', 'no error is shown'] }]),
+        resolution: resolution({
+          s1: {
+            actions: [{ kind: 'click', target: CLICK }],
+            assertions: {
+              'it is saved': { check: 'visible', target: { role: 'text', name: 'Saved' } },
+              'no error is shown': { check: 'absent', target: { role: 'alert' } },
+            },
+          },
+        }),
+      });
+
+      assert.equal(report.status, 'failed');
+      assert.deepEqual(
+        report.steps[0]?.failures.map((failure) => failure.assertion),
+        ['no error is shown'],
+      );
+    });
+
+    it('confirms even with no assertion window left', async () => {
+      const driver = new TardyDriver(calm, declined, 1);
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: 0,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'failed');
+    });
+
+    it('treats a window that is not a number as no window, and bounds every settle', { timeout: 20_000 }, async () => {
+      // `Number(process.env.UNSET)`: 0.6.0 returned at once, the window never opening.
+      const bounds: (number | undefined)[] = [];
+      const driver = new (class extends TardyDriver {
+        override async settle(timeoutMs?: number): Promise<void> {
+          bounds.push(timeoutMs);
+          await super.settle();
+        }
+      })(calm, declined, 1);
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: Number.NaN,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'failed');
+      assert.ok(driver.observeCalls <= 3, `observed ${driver.observeCalls} times`);
+      assert.ok(
+        bounds.every((bound) => bound === undefined || Number.isFinite(bound)),
+        `settle bounds: ${bounds.join(', ')}`,
+      );
+    });
+
+    it('leaves a step without negative checks at one settle and one observation', async () => {
+      const driver = new TardyDriver(TREE, TREE, 0);
+      const report = await runScenario({
+        driver,
+        scenario: scenario([{ id: 's1', do: 'ajouter au panier', expect: 'le panier affiche 1' }]),
+        resolution: resolution({
+          s1: {
+            actions: [{ kind: 'click', target: CLICK }],
+            assertions: {
+              'le panier affiche 1': { check: 'textEquals', target: { role: 'text', name: '1' }, value: '1' },
+            },
+          },
+        }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(driver.settleCount, 1);
+      assert.equal(driver.observeCalls, 1);
+    });
+  });
+
+  describe('bounded lookup of a missing target', () => {
+    it('finds a target that appears after a few lookups, without a heal', async () => {
+      const driver = new FakeDriver(TREE, (_target, call) => (call < 5 ? MISSING : FOUND));
+      const healer = new SpyHealer({ healed: false, reason: 'must not happen' });
+      const report = await runScenario({
+        driver,
+        healer,
+        scenario: scenario([{ id: 's1', do: 'ajouter au panier' }]),
+        resolution: resolution({ s1: { actions: [{ kind: 'click', target: CLICK }] } }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(driver.resolveCalls, 5);
+      assert.equal(healer.calls.length, 0);
+    });
+
+    it('stops at its bound, then heals', async () => {
+      const driver = new FakeDriver(TREE, () => MISSING);
+      const healer = new SpyHealer({ healed: false, reason: 'nothing to offer' });
+      const started = Date.now();
+      const report = await runScenario({
+        driver,
+        healer,
+        resolveTimeoutMs: 300,
+        scenario: scenario([{ id: 's1', do: 'ajouter au panier' }]),
+        resolution: resolution({ s1: { actions: [{ kind: 'click', target: CLICK }] } }),
+      });
+
+      assert.equal(report.status, 'failed');
+      assert.equal(healer.calls.length, 1);
+      assert.ok(driver.resolveCalls > 2, `${driver.resolveCalls} lookups`);
+      assert.ok(Date.now() - started >= 300);
+    });
+
+    it('stops polling as soon as the target turns ambiguous', async () => {
+      const driver = new FakeDriver(TREE, (_target, call) => (call < 3 ? MISSING : AMBIGUOUS));
+      const report = await runScenario({
+        driver,
+        scenario: scenario([{ id: 's1', do: 'valider' }]),
+        resolution: resolution({ s1: { actions: [{ kind: 'click', target: CLICK }] } }),
+      });
+
+      assert.equal(driver.resolveCalls, 3);
+      assert.match(report.steps[0]?.error ?? '', /ambiguous target/);
+    });
+
+    it('does not poll a hidden target the gesture accepts', async () => {
+      const hidden: ResolveOutcome = { found: false, reason: 'not-visible', matches: 1 };
+      const driver = new FakeDriver(TREE, () => hidden);
+      const report = await runScenario({
+        driver,
+        baseDir: process.cwd(),
+        scenario: scenario([{ id: 's1', do: 'déposer le fichier' }]),
+        resolution: resolution({
+          s1: { actions: [{ kind: 'upload', target: CLICK, files: ['package.json'] }] },
+        }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(driver.resolveCalls, 2);
+    });
+  });
+
   it('conclut a l’echec quand la fenetre expire sans que l’assertion devienne vraie', async () => {
     const vide = node('group', 'page', [node('text', 'Chargement…')]);
     // L'arbre ne se remplit jamais : la fenetre accorde du temps, elle ne doit
@@ -543,6 +818,7 @@ describe('runScenario', () => {
   it('propose les libellés proches quand la cible a disparu', async () => {
     const page = node('group', 'page', [node('button', 'Ajouter au panier ⚡')]);
     const report = await runScenario({
+      resolveTimeoutMs: 0,
       driver: new FakeDriver(page, () => MISSING),
       scenario: scenario([{ id: 's1', do: 'ajouter au panier' }]),
       resolution: resolution({ s1: { actions: [{ kind: 'click', target: CLICK }] } }),
@@ -775,6 +1051,81 @@ describe('runScenario', () => {
       await parcours(driver, { 'la console reste propre': { check: 'noConsoleErrors' } });
 
       assert.ok(Date.now() - debut < 200, 'la fenêtre de 200 ms ne doit pas être consommée');
+    });
+
+    it('lets a verification-only step read what the previous gesture caused', async () => {
+      const report = await runScenario({
+        driver: new ObservingDriver(TREE, CASSE),
+        assertTimeoutMs: 200,
+        scenario: scenario([
+          { id: 's1', do: 'ouvrir la liste' },
+          { id: 's2', expect: 'aucun appel ne casse' },
+        ]),
+        resolution: resolution({
+          s1: { actions: [{ kind: 'press', key: 'Enter' }] },
+          s2: { actions: [], assertions: { 'aucun appel ne casse': { check: 'noFailedRequests' } } },
+        }),
+      });
+
+      assert.equal(report.steps[0]?.status, 'passed');
+      assert.equal(report.steps[1]?.status, 'failed');
+      assert.match(report.steps[1]?.failures[0]?.reason ?? '', /GET \/api\/eleves → 500/);
+    });
+
+    it('confirms a clean observation check after a new settle', async () => {
+      const driver = new ObservingDriver(TREE, { network: [], console: [] });
+      const report = await parcours(driver, { 'la console reste propre': { check: 'noConsoleErrors' } });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(driver.settleCount, 2);
+    });
+
+    it('gives a step under a fail watchdog the confirming settle, and no other level', async () => {
+      const clean = (): ObservingDriver => new ObservingDriver(TREE, { network: [], console: [] });
+      const failing = clean();
+      assert.equal((await parcours(failing, undefined, { requestFailures: 'fail' })).status, 'passed');
+      assert.equal(failing.settleCount, 2);
+
+      const logging = clean();
+      assert.equal((await parcours(logging, undefined, { consoleErrors: 'fail' })).status, 'passed');
+      assert.equal(logging.settleCount, 2);
+
+      const warning = clean();
+      assert.equal((await parcours(warning, undefined, { consoleErrors: 'warn' })).status, 'passed');
+      assert.equal(warning.settleCount, 1);
+    });
+
+    it('lets watchdogs read each step\'s own observations only', async () => {
+      const report = await runScenario({
+        driver: new ObservingDriver(TREE, CASSE),
+        assertTimeoutMs: 200,
+        watchdogs: { requestFailures: 'warn' },
+        scenario: scenario([
+          { id: 's1', do: 'ouvrir la liste' },
+          { id: 's2', expect: 'le panier affiche 1' },
+        ]),
+        resolution: resolution({
+          s1: { actions: [{ kind: 'press', key: 'Enter' }] },
+          s2: {
+            actions: [],
+            assertions: {
+              'le panier affiche 1': { check: 'textEquals', target: { role: 'text', name: '1' }, value: '1' },
+            },
+          },
+        }),
+      });
+
+      assert.equal(report.status, 'passed');
+      assert.equal(report.steps[0]?.warnings?.length, 1);
+      assert.equal(report.steps[1]?.warnings, undefined, 'the failed request was reported twice');
+    });
+
+    it('ends a step under a fail watchdog as soon as it caught something', async () => {
+      const driver = new ObservingDriver(TREE, CASSE);
+      const report = await parcours(driver, undefined, { requestFailures: 'fail' });
+
+      assert.equal(report.status, 'failed');
+      assert.equal(driver.settleCount, 1);
     });
 
     it('reste silencieux par défaut, avertit en warn, échoue en fail', async () => {
