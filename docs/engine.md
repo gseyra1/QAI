@@ -41,7 +41,11 @@ first passing observation.
 
 On the first look where every check holds, the captures are read and the
 positive checks are judged, once: a short-lived confirmation ("Saved",
-"Copied") was shown, and its value is captured. Then the engine waits 500 ms,
+"Copied") that is still shown then is captured. One shown for less time than
+the slowest request the same gesture started (a toast during a slow refetch)
+can be gone by that first look, which follows the settle; 0.6.0, on a page
+already idle, looked before that request ended and saw it. Assert the lasting
+outcome instead. Then the engine waits 500 ms,
 settles again, observes again, and closes only if the **negative** checks
 still hold. If one fails there, the step goes back to re-evaluating the
 negative checks like any false assertion, and the next passing observation is
@@ -58,7 +62,8 @@ runs to its bound, and the half of the window it leaves is there to
 re-evaluate a negative check that fails on the second look. Measured on the
 replay test pages, a passing step with a negative check took 0.9 s instead of
 0.2 s on a page that reached network idle, and 6.6–6.8 s instead of
-5.1–5.2 s on one that never does, whatever the window.
+5.1–5.2 s on one that never does, with the default window: a longer window
+adds nothing, a shorter one less.
 
 A [suite watchdog](#two-levels-both-optional) set to `fail` counts as a negative check on every
 step: it gets the same confirming settle, so a failure the gesture caused late
@@ -135,10 +140,13 @@ The driver passively listens to the network and the console during each step.
 Nothing is blocked or altered: `drainObservations()` returns what has piled up
 and empties the buffer, which slices the observation per step without the
 driver having to know what a step is. The buffer is read once the window
-closes, after the step's last settle, which on the web awaits each request for
-up to 5 s from its own start: a request the gesture started and that ended
-within that belongs to the gesture's own step. One that ends later, or that a
-timer fires after that settle returned, belongs to the next step.
+closes, after the step's last settle, which on the web waits for the requests
+in flight until at least 5 s after the step's settle began, each for at most
+5 s from its own start: a request that ends within both belongs to the step.
+One that ends later, or that a timer fires after that settle returned,
+belongs to the next step. Past 200 entries per kind, the buffer drops
+successful responses and console warnings first: a failed request or a
+console error stays until its step reads it.
 
 **A verification-only step reads what the previous gesture caused.** It has
 no gesture of its own, and the step before it already took that gesture's

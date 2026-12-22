@@ -184,6 +184,25 @@ const PAGES: Record<string, string> = {
     });
   </script></body></html>`,
 
+  /**
+   * "Show all" logs an error and fetches `/api/slow` with a 500, then, once
+   * that answered, logs `count` warnings and fires `count` requests that
+   * succeed: more than the driver's observation buffer holds.
+   */
+  burst: `${HEAD}<body>
+  <button id="all">Show all</button>
+  <script>
+    const count = Number(new URLSearchParams(location.search).get('count') ?? '250');
+    document.getElementById('all').addEventListener('click', async () => {
+      console.error('stats failed');
+      await fetch('/api/slow?status=500').catch(() => {});
+      for (let i = 0; i < count; i += 1) {
+        console.warn('thumbnail ' + i);
+        fetch('/api/slow?i=' + i).catch(() => {});
+      }
+    });
+  </script></body></html>`,
+
   /** "Next" loads the page named by `to`: a new document. */
   go: `${HEAD}<body>
   <button id="next">Next</button>

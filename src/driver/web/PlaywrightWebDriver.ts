@@ -266,9 +266,18 @@ export class PlaywrightWebDriver implements Driver {
     await this.#page.goto(target.entry);
   }
 
-  #push<T>(buffer: T[], entry: T): void {
+  /**
+   * Past `BUFFER`, the oldest entry that no verdict reads gives way first (a
+   * successful response, a console warning): a burst of hundreds of requests
+   * after a failure must not evict that failure before the step drains it.
+   * Only a buffer full of failures drops a failure, and the newest still
+   * fail the step.
+   */
+  #push<T>(buffer: T[], entry: T, benign: (each: T) => boolean): void {
     buffer.push(entry);
-    if (buffer.length > BUFFER) buffer.shift();
+    if (buffer.length <= BUFFER) return;
+    const oldest = buffer.findIndex(benign);
+    buffer.splice(oldest === -1 ? 0 : oldest, 1);
   }
 
   /**
@@ -281,6 +290,8 @@ export class PlaywrightWebDriver implements Driver {
   #watch(page: Page): void {
     const started = new WeakMap<object, number>();
     const ignored = (url: string): boolean => IGNORED.some((motif) => motif.test(url));
+    const succeeded = (entry: NetworkEntry): boolean => entry.status !== null && entry.status < 400;
+    const warning = (entry: ConsoleEntry): boolean => entry.level !== 'error';
 
     page.on('request', (request) => {
       const now = Date.now();
@@ -309,13 +320,17 @@ export class PlaywrightWebDriver implements Driver {
       const request = response.request();
       const url = request.url();
       if (ignored(url)) return;
-      this.#push(this.#network, {
-        method: request.method(),
-        url,
-        status: response.status(),
-        durationMs: Date.now() - (started.get(request) ?? Date.now()),
-        at: new Date().toISOString(),
-      });
+      this.#push(
+        this.#network,
+        {
+          method: request.method(),
+          url,
+          status: response.status(),
+          durationMs: Date.now() - (started.get(request) ?? Date.now()),
+          at: new Date().toISOString(),
+        },
+        succeeded,
+      );
     });
 
     page.on('requestfailed', (request) => {
@@ -324,29 +339,37 @@ export class PlaywrightWebDriver implements Driver {
       if (ignored(url)) return;
       // `status: null` : la requête n'a jamais abouti. Ce n'est pas la même
       // panne qu'un 500, et le rapport doit pouvoir les distinguer.
-      this.#push(this.#network, {
-        method: request.method(),
-        url,
-        status: null,
-        durationMs: Date.now() - (started.get(request) ?? Date.now()),
-        at: new Date().toISOString(),
-      });
+      this.#push(
+        this.#network,
+        {
+          method: request.method(),
+          url,
+          status: null,
+          durationMs: Date.now() - (started.get(request) ?? Date.now()),
+          at: new Date().toISOString(),
+        },
+        succeeded,
+      );
     });
 
     page.on('console', (message) => {
       const level = message.type();
       if (level !== 'error' && level !== 'warning') return;
-      this.#push(this.#console, { level, text: message.text(), at: new Date().toISOString() });
+      this.#push(this.#console, { level, text: message.text(), at: new Date().toISOString() }, warning);
     });
 
     // Une exception non rattrapée ne passe pas par console.error : sans cette
     // écoute, le symptôme le plus grave serait le seul à ne pas être vu.
     page.on('pageerror', (error) => {
-      this.#push(this.#console, {
-        level: 'error',
-        text: error.message,
-        at: new Date().toISOString(),
-      });
+      this.#push(
+        this.#console,
+        {
+          level: 'error',
+          text: error.message,
+          at: new Date().toISOString(),
+        },
+        warning,
+      );
     });
   }
 
@@ -638,11 +661,14 @@ export class PlaywrightWebDriver implements Driver {
   async settle(timeoutMs = 5000): Promise<void> {
     const page = this.#activePage;
     const started = Date.now();
-    const deadline = started + Math.max(0, timeoutMs);
+    // A bound that is not a number (an unset variable read with `Number`)
+    // counts as 0, never as no limit.
+    const bound = Math.max(0, timeoutMs) || 0;
+    const deadline = started + bound;
     // Never below the default bound: a short call (the engine's stability
     // check near the end of its window) must not disown a request that a
     // full settle would still await.
-    const longLived = Math.max(timeoutMs, LONG_LIVED_MS);
+    const longLived = Math.max(bound, LONG_LIVED_MS);
     const quiet = async (): Promise<void> => {
       for (;;) {
         const now = Date.now();

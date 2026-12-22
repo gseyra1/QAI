@@ -678,6 +678,30 @@ describe('runScenario', () => {
       assert.equal(report.status, 'failed');
     });
 
+    it('treats a window that is not a number as no window, and bounds every settle', { timeout: 20_000 }, async () => {
+      // `Number(process.env.UNSET)`: 0.6.0 returned at once, the window never opening.
+      const bounds: (number | undefined)[] = [];
+      const driver = new (class extends TardyDriver {
+        override async settle(timeoutMs?: number): Promise<void> {
+          bounds.push(timeoutMs);
+          await super.settle();
+        }
+      })(calm, declined, 1);
+      const report = await runScenario({
+        driver,
+        assertTimeoutMs: Number.NaN,
+        scenario: scenario([{ id: 's1', do: 'pay', expect: 'no error is shown' }]),
+        resolution: resolution({ s1: absentAlert }),
+      });
+
+      assert.equal(report.status, 'failed');
+      assert.ok(driver.observeCalls <= 3, `observed ${driver.observeCalls} times`);
+      assert.ok(
+        bounds.every((bound) => bound === undefined || Number.isFinite(bound)),
+        `settle bounds: ${bounds.join(', ')}`,
+      );
+    });
+
     it('leaves a step without negative checks at one settle and one observation', async () => {
       const driver = new TardyDriver(TREE, TREE, 0);
       const report = await runScenario({

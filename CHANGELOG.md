@@ -8,7 +8,10 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 Some replay verdicts differ from 0.6.0: the web replay now waits for what a
 gesture started before judging, so checks that passed before the application
 reacted now fail, and a target mounted shortly after a gesture is now found
-(see Fixed). No look comes earlier than 0.6.0's after the same gesture. A step
+(see Fixed). No look comes earlier than 0.6.0's after the same gesture, so a
+positive shown for less time than the slowest request the same gesture
+started (a toast during a slow refetch) can be gone by the first look, where
+0.6.0, on a page already idle, saw it: assert the lasting outcome. A step
 with `absent`, `noFailedRequests` or `noConsoleErrors` looks at those checks a
 second time, so it takes longer when it passes.
 
@@ -29,7 +32,8 @@ second time, so it takes longer when it passes.
   opening a live view), which 0.6.0 ignored, now costs the bound on every
   settle unless its polls leave 150 ms with nothing in flight. Every settle
   now lasts at least the quiet window, during replay and during `qai resolve`.
-  The `Driver` contract is unchanged.
+  A short-lived positive (a toast) that disappears before the gesture's
+  slowest request ends is no longer seen. The `Driver` contract is unchanged.
 - **A negative check must hold twice.** In a step with `absent`,
   `noFailedRequests` or `noConsoleErrors`, captures and positive checks are
   judged once, on the first look where everything holds; the negative checks
@@ -38,9 +42,9 @@ second time, so it takes longer when it passes.
   half of what is left of the assertion window up to 1 s, whichever is
   longer. Measured on the replay test pages, a passing step with a negative
   check took 0.9 s instead of 0.2 s on a page that reached network idle, and
-  6.6–6.8 s instead of 5.1–5.2 s on one that never does, whatever
-  `--assert-timeout`. A step without a negative check closes on its first
-  passing look.
+  6.6–6.8 s instead of 5.1–5.2 s on one that never does, with the default
+  `--assert-timeout`: a longer window adds nothing, a shorter one less. A step
+  without a negative check closes on its first passing look.
 - **A watchdog set to `fail` gets the same second settle on every step**, so
   a failure the gesture caused late is charged to its own step. Measured: about
   0.7–0.8 s more per step on a page that reached network idle, about 1.5 s more on
@@ -60,9 +64,10 @@ second time, so it takes longer when it passes.
   showed one.
 - **False green: a request failing after the old settle point escaped
   `noFailedRequests`.** It landed in the next step's observations, or in none.
-  The observations are now read after the step's last settle, which awaits
-  each request for up to 5 s from its own start: a request that fails within
-  that is charged to the step. One that fails later, or that a timer fires
+  The observations are now read after the step's last settle, which waits
+  for the requests in flight until at least 5 s after the step's settle
+  began, each for at most 5 s from its own start: a request that fails within
+  both is charged to the step. One that fails later, or that a timer fires
   after that settle returned, still belongs to the next step.
 - **False green: `noFailedRequests` or `noConsoleErrors` in a
   verification-only step read an empty buffer**, the previous step having
@@ -70,9 +75,14 @@ second time, so it takes longer when it passes.
   the last step that acted.
 - **False red: an element mounted shortly after the previous gesture** (by a
   timer, at the end of a transition) failed the step or cost a heal call.
+- **False green: a burst of requests after a failure pushed it out of the
+  observations** before the step read them (the buffer keeps 200 entries per
+  kind). Successful responses and console warnings now give way first, so a
+  failed request or a console error stays until its step reads it.
 - **`settle(0)` on the web driver no longer waits forever** on a page that
   never reaches network idle: 0 was passed to Playwright, which reads it as
-  "no limit".
+  "no limit". A bound that is not a number now counts as 0, and an
+  `assertTimeoutMs` that is not a number as no window, as in 0.6.0.
 
 ## [0.6.0] - 2026-12-22
 

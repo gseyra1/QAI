@@ -940,7 +940,9 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     let snapshot = await driver.observe();
     let { captureErrors, failures } = evaluate(snapshot.root, snapshot.location);
     const deadline = Date.now() + assertTimeoutMs;
-    const left = (): number => Math.max(0, deadline - Date.now());
+    // A window that is not a number (`Number` of an unset variable) acts as
+    // no window, as in 0.6.0, never as an endless one.
+    const left = (): number => Math.max(0, deadline - Date.now()) || 0;
     let confirmed = !negative;
     /** Captures and positive checks held together on one look. */
     let positivesHeld = false;
@@ -969,7 +971,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
         confirmed = captureErrors.length === 0 && failures.length === 0;
         continue;
       }
-      if (Date.now() >= deadline) break;
+      if (!(Date.now() < deadline)) break;
       await sleep(250);
       // Ré-observer rend aussi l'URL courante : une redirection qui arrive
       // après le repos réseau est ainsi vue par les vérifications d'URL.
@@ -982,10 +984,11 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
      * closed. The window only reads them early, to end a step that already
      * failed: a console error does not turn false by waiting. A step with an
      * observation check is negative, so its confirming settle came right
-     * before this drain: a request that settle still awaited is in it. The
+     * before this drain: a request that settle still awaited is in it. That
+     * settle lasts until at least 5 s after the step's settle began, and the
      * web driver awaits a request for at most 5 s (or the settle's bound, if
-     * longer) from its own start, so a request that ends later than that, or
-     * that a timer fires after that settle returned, belongs to the next
+     * longer) from its own start, so a request that ends later than either,
+     * or that a timer fires after that settle returned, belongs to the next
      * step.
      */
     drain();

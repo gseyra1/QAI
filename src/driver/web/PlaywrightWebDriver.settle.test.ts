@@ -67,6 +67,20 @@ describe('PlaywrightWebDriver.settle', () => {
     assert.equal(network.find((entry) => entry.url.includes('/api/slow'))?.status, 500);
   });
 
+  it('keeps a failure and an error a later burst would push out of the buffer', async () => {
+    const web = await open('burst?count=250');
+    await web.settle();
+    web.drainObservations();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'button', name: 'Show all' } } });
+    await web.settle();
+
+    const { network, console } = web.drainObservations();
+    assert.equal(network.filter((entry) => entry.url.includes('i=')).length > 0, true);
+    assert.equal(network.find((entry) => entry.url.includes('status=500'))?.status, 500);
+    assert.ok(console.some((entry) => entry.level === 'error' && entry.text === 'stats failed'));
+  });
+
   it('returns at its bound on a page that polls every 100 ms', async () => {
     const web = await open('busy?every=100');
     const elapsed = await timed(() => web.settle(1000));
@@ -176,6 +190,13 @@ describe('PlaywrightWebDriver.settle', () => {
   it('accepts a zero bound and returns', { timeout: 30_000 }, async () => {
     const web = await open('busy?every=100');
     const elapsed = await timed(() => web.settle(0));
+
+    assert.ok(elapsed < 3000, `took ${elapsed} ms`);
+  });
+
+  it('reads a bound that is not a number as zero', { timeout: 30_000 }, async () => {
+    const web = await open('busy?every=100');
+    const elapsed = await timed(() => web.settle(Number.NaN));
 
     assert.ok(elapsed < 3000, `took ${elapsed} ms`);
   });
