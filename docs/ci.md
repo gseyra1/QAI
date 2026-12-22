@@ -3,7 +3,7 @@
 QAI breaks the build when a regression slips through — but a silent broken build helps no one. The GitHub action posts the report **where the developer works**, and updates it on each run instead of stacking comments.
 
 ```yaml
-- uses: gseyra1/QAI@v0.5.0
+- uses: gseyra1/QAI@v0.6.0
   with:
     base-url: ${{ steps.deploy.outputs.preview-url }}
 ```
@@ -18,7 +18,7 @@ The ref decides which QAI runs. Without `version`, the action installs the `tilm
 
 Set `version` only to override what the ref pins, `latest` included.
 
-Older refs do not give this guarantee. Tags up to `v0.5.0` predate it and install npm's `latest`. A ref that declares 0.5.0, `main` included until the next release, installs 0.5.0, whose dependencies are still ranges (`playwright ^1.64.1`, `yaml ^2.9.0`): its tree can change between runs. The guarantee starts with the first release after 0.5.0.
+Older refs do not give this guarantee. Tags up to `v0.5.0` predate it and install npm's `latest`. A ref that declares 0.5.0 installs 0.5.0, whose dependencies are still ranges (`playwright ^1.64.1`, `yaml ^2.9.0`): its tree can change between runs. The guarantee starts with 0.6.0.
 
 ## The comment
 
@@ -54,7 +54,7 @@ The engine never writes to disk: it returns bytes and a name, the caller decides
 ## Repairing from CI
 
 ```yaml
-- uses: gseyra1/QAI@v0.5.0
+- uses: gseyra1/QAI@v0.6.0
   with:
     base-url: ${{ steps.deploy.outputs.preview-url }}
     heal: 'true'
@@ -98,7 +98,7 @@ pull request's code through the action this way:
     name=$(npm pack --pack-destination "$RUNNER_TEMP" --json \
       | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8"))[0].filename')
     echo "tarball=$RUNNER_TEMP/$name" >> "$GITHUB_OUTPUT"
-- uses: gseyra1/QAI@v0.5.0
+- uses: gseyra1/QAI@v0.6.0
   with:
     base-url: http://127.0.0.1:8899/
     package: ${{ steps.pack.outputs.tarball }}

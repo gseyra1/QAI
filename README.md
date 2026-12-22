@@ -32,7 +32,7 @@ here French. The tool speaks English.)
 
 ## Installation
 
-`qai install-browser` ships with the first release after 0.5.0; with 0.5.0, run `npx playwright install chromium` instead.
+`qai install-browser` exists since 0.6.0; with 0.5.x, run `npx playwright install chromium` instead.
 
 ```bash
 npm install --save-dev tilmiqai && npx qai install-browser
@@ -102,7 +102,7 @@ Three execution tiers:
 |---|---|---|
 | **1 — replay** | every pull request | **none** |
 | **2 — repair** | a target went missing | 1 per broken step |
-| **3 — resolve** | creating a scenario | ~1.5 per step |
+| **3 — resolve** | creating a scenario | ~2.5–3 per step (measured) |
 
 ## CLI
 
@@ -151,14 +151,14 @@ iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-
 ## GitHub Action
 
 ```yaml
-- uses: gseyra1/QAI@v0.5.0
+- uses: gseyra1/QAI@v0.6.0
   with:
     base-url: ${{ steps.deploy.outputs.preview-url }}
 ```
 
 Replays the suite, uploads failure screenshots as an artifact, posts the report as a PR comment — updating the existing one instead of stacking a new comment per run — and propagates the exit code.
 
-Without `version:`, the action installs the `tilmiqai` release named in the `package.json` of its ref: a release tag, as above, or a commit SHA gives runs that do not change under you, while `@main` can name a version not published yet. This holds from the first release after 0.5.0, the first to pin its dependencies exactly; tags up to `v0.5.0` install npm's `latest`. See [Pinning the version](docs/ci.md#pinning-the-version).
+Without `version:`, the action installs the `tilmiqai` release named in the `package.json` of its ref: a release tag, as above, or a commit SHA gives runs that do not change under you, while `@main` can name a version not published yet. This holds since 0.6.0, the first release to pin its dependencies exactly; tags up to `v0.5.0` install npm's `latest`. See [Pinning the version](docs/ci.md#pinning-the-version).
 
 Add `heal: 'true'` with `provider: ./qa/provider.mts` to repair stale targets, `strict: 'true'` to block the merge on a repair. Full reference: [docs/ci.md](docs/ci.md).
 
