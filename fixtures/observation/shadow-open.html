@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Open shadow root</title></head>
+<body>
+  <h1>Checkout</h1>
+  <button id="pay">Pay</button>
+  <!-- The answer is rendered inside an open shadow root, which the walk does not read. -->
+  <x-notice></x-notice>
+  <script>
+    customElements.define('x-notice', class extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({ mode: 'open' });
+      }
+      show(text) {
+        this.shadowRoot.innerHTML = '<div role="alert">' + text + '</div>';
+      }
+    });
+    document.getElementById('pay').addEventListener('click', () => {
+      document.querySelector('x-notice').show('Payment declined');
+    });
+  </script>
+</body>
+</html>

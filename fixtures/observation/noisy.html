@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Status</title></head>
+<body>
+  <p>Status</p>
+  <script>
+    // With `?noisy`: a page that keeps failing on its own, and rewrites its
+    // address as it goes.
+    if (location.search === '?noisy') {
+      const tick = () => {
+        console.error('status poll failed');
+        fetch('missing').catch(() => {});
+        history.replaceState(null, '', '?noisy&at=' + Date.now());
+      };
+      tick();
+      setInterval(tick, 100);
+    }
+  </script>
+</body>
+</html>

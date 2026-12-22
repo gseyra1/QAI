@@ -9,5 +9,5 @@
     "rootDir": "./src"
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts", "src/engine/fixtures.ts", "src/driver/ios/fake-appium.ts", "src/driver/web/visibility-pages.ts", "src/driver/web/timing-pages.ts", "src/generate/conformance.ts"]
+  "exclude": ["src/**/*.test.ts", "src/engine/fixtures.ts", "src/driver/ios/fake-appium.ts", "src/driver/web/visibility-pages.ts", "src/driver/web/timing-pages.ts", "src/driver/web/observation-pages.ts", "src/generate/conformance.ts"]
 }

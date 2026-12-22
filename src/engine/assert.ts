@@ -529,7 +529,51 @@ export function readCapture(node: UINode, spec: CaptureSpec): string | null {
   return parsed === null ? null : String(parsed);
 }
 
-export type CheckResult = { ok: true } | { ok: false; reason: string };
+/**
+ * A check that holds may still carry a warning: an `absent` that saw nothing,
+ * but could not see everything (unobserved zones, without strict mode).
+ */
+export type CheckResult = { ok: true; warning?: string } | { ok: false; reason: string };
+
+/**
+ * The unobserved zones that count for a check on `target`: the anchors inside
+ * the scope it searches, plus every zone of the screen as a whole (`global`,
+ * `UISnapshot.unobserved`). The scope is each match of `within`, the container
+ * included (its own zone is inside it); with no `within`, or a `within` that
+ * matches nothing (the container may sit inside a zone), the whole tree.
+ * Each entry is the driver's reason, one per zone.
+ */
+export function zonesInScope(root: UINode, target: Locator, global: readonly string[] = []): string[] {
+  const containers = target.within === undefined ? [] : matchNodes(root, target.within);
+  const scopes = containers.length === 0 ? [root] : containers;
+  const seen = new Set<string>();
+  const found: string[] = [];
+  const visit = (node: UINode): void => {
+    if (seen.has(node.id)) return;
+    seen.add(node.id);
+    if (node.unobserved !== undefined) found.push(node.unobserved);
+    node.children.forEach(visit);
+  };
+  scopes.forEach(visit);
+  return [...found, ...global];
+}
+
+/** At most this many distinct reasons are spelled out. */
+const ZONES_SHOWN = 5;
+
+/** The zones, each distinct reason once with its count. */
+export function describeZones(zones: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const zone of zones) counts.set(zone, (counts.get(zone) ?? 0) + 1);
+  const parts = [...counts].map(([zone, count]) => (count === 1 ? zone : `${zone} (×${count})`));
+  const shown = parts.slice(0, ZONES_SHOWN).join('; ');
+  return parts.length <= ZONES_SHOWN ? shown : `${shown}; and ${parts.length - ZONES_SHOWN} more`;
+}
+
+/** Why an `absent` that saw nothing proves nothing. */
+export function unprovenAbsence(zones: readonly string[]): string {
+  return `cannot prove absence: ${zones.length} unobserved zone(s): ${describeZones(zones)}`;
+}
 
 const STATE_LABEL = { checked: 'checked', disabled: 'disabled', selected: 'selected' } as const;
 
@@ -561,6 +605,16 @@ export interface CheckContext {
    * comparaison reste brute.
    */
   baseUrl?: string;
+  /**
+   * The zones of the screen as a whole (`UISnapshot.unobserved`); the zones
+   * anchored in the tree are read from `root`.
+   */
+  unobserved?: readonly string[];
+  /**
+   * An `absent` that sees nothing but has unobserved zones in its scope fails
+   * (`cannot prove absence: …`). Without it, it passes with that warning.
+   */
+  strict?: boolean;
 }
 
 /** Une requête est en échec si elle n'a pas abouti, ou si le serveur a refusé. */
@@ -610,8 +664,21 @@ export function evaluateCheck(check: Check, context: CheckContext): CheckResult 
   const own = envSecrets(check, context.bag);
   context.secrets?.addAll(own);
 
-  const result = evaluate(check, context);
-  if (result.ok) return result;
+  let result = evaluate(check, context);
+  // A positive check ignores zones, but the reader of its failure should know
+  // where the target may be.
+  if (!result.ok && check.check !== 'absent' && 'target' in check) {
+    const zones = zonesInScope(context.root, interpolateLocator(check.target, context.bag), context.unobserved);
+    if (zones.length > 0) {
+      result = { ok: false, reason: `${result.reason}; the target may be inside an unobserved zone: ${describeZones(zones)}` };
+    }
+  }
+  if (result.ok) {
+    if (result.warning === undefined) return result;
+    const warning =
+      context.secrets !== undefined ? context.secrets.redact(result.warning) : own.length === 0 ? result.warning : redact(result.warning, own);
+    return { ok: true, warning };
+  }
 
   // Le registre, quand il existe, masque contre tous les secrets connus — pas
   // seulement `own` — ce qui rattrape la fuite par capture ou par observation.
@@ -692,13 +759,17 @@ function evaluate(check: Check, context: CheckContext): CheckResult {
     };
   }
 
-  const matched = matchNodes(root, interpolateLocator(check.target, bag));
+  const target = interpolateLocator(check.target, bag);
+  const matched = matchNodes(root, target);
 
   if (check.check === 'absent') {
     const visible = matched.filter((node) => node.state.visible);
-    return visible.length === 0
-      ? { ok: true }
-      : { ok: false, reason: `${visible.length} element(s) still present` };
+    if (visible.length > 0) return { ok: false, reason: `${visible.length} element(s) still present` };
+    // Nothing seen proves nothing where something is not seen.
+    const zones = zonesInScope(root, target, context.unobserved);
+    if (zones.length === 0) return { ok: true };
+    const unproven = unprovenAbsence(zones);
+    return context.strict === true ? { ok: false, reason: unproven } : { ok: true, warning: unproven };
   }
 
   if (check.check === 'countAtLeast') {

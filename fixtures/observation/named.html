@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Named window</title></head>
+<body>
+  <h1>Checkout</h1>
+  <button id="open">Open payment</button>
+  <button id="retry">Retry</button>
+  <script>
+    // Both buttons target the same window name: Retry navigates the window
+    // Open payment opened, and opens no new page.
+    document.getElementById('open').addEventListener('click', () => {
+      window.open('blank.html', 'payment', 'width=400,height=300');
+    });
+    document.getElementById('retry').addEventListener('click', () => {
+      window.open('declined.html', 'payment', 'width=400,height=300');
+    });
+  </script>
+</body>
+</html>

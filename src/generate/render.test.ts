@@ -56,3 +56,48 @@ describe('messages de génération', () => {
     assert.match(checks, /- commande: le numéro de commande/);
   });
 });
+
+describe('renderTree and unobserved zones', () => {
+  it('marks each anchor, shows one with no box of its own, and adds one summary line', () => {
+    const tree = node({
+      role: 'group',
+      name: 'page',
+      children: [
+        node({ role: 'button', name: 'Pay' }),
+        node({ role: 'group', name: 'Payment', unobserved: 'frame content of iframe http://app.test/pay' }),
+        node({ role: 'group', unobserved: 'open shadow root of x-notice', state: { visible: false } }),
+      ],
+    });
+
+    assert.equal(
+      renderTree(tree, ['other page open: http://app.test/receipt']),
+      [
+        'group "page"',
+        '  button "Pay"',
+        '  group "Payment" [unobserved]',
+        '  group [unobserved]',
+        '(2 unobserved zone(s): their content is not in this tree, so an absent check cannot be proven over one: ' +
+          'scope it with within to a container holding no [unobserved] node; ' +
+          'not observed either, whatever the scope: other page open: http://app.test/receipt)',
+      ].join('\n'),
+    );
+  });
+
+  it('says, with no anchor in the tree, that no scope avoids the zones of the screen as a whole', () => {
+    const tree = node({ role: 'group', name: 'page', children: [node({ role: 'button', name: 'Pay' })] });
+    assert.equal(
+      renderTree(tree, ['other page open: http://app.test/receipt']),
+      'group "page"\n  button "Pay"\n(not observed, whatever the scope: other page open: http://app.test/receipt)',
+    );
+  });
+
+  it('renders a tree without zones exactly as before', () => {
+    const tree = node({
+      role: 'group',
+      name: 'page',
+      children: [node({ role: 'button', name: 'Pay' }), node({ role: 'text', name: 'Hidden', state: { visible: false } })],
+    });
+    assert.equal(renderTree(tree), 'group "page"\n  button "Pay"');
+    assert.equal(renderTree(tree, []), 'group "page"\n  button "Pay"');
+  });
+});

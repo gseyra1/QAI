@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Signing in</title></head>
+<body>
+  <p>Signing in…</p>
+  <script>
+    // Reports to its opener and closes while a slow request is still in flight.
+    fetch('slow/blank.html?delay=3000').catch(() => {});
+    setTimeout(() => {
+      opener.document.getElementById('out').textContent = 'Signed in';
+      window.close();
+    }, 150);
+  </script>
+</body>
+</html>

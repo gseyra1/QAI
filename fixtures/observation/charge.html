@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Payment</title></head>
+<body>
+  <p>Processing</p>
+  <script>
+    // A charge the server refuses, a while after the window opened.
+    fetch('slow/missing.html?delay=1800').catch(() => {});
+  </script>
+</body>
+</html>

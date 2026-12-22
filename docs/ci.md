@@ -77,7 +77,7 @@ Repaired resolutions are rewritten in the runner's working copy. What you do wit
 | `states` | — | `StateProvider` module, for state declared by `given` |
 | `provider` | — | `ModelProvider` module, required by `heal` unless `qai.config.json` names one |
 | `heal` | `false` | repair stale targets (needs a provider) |
-| `strict` | `false` | a repair fails the job |
+| `strict` | `false` | a repair fails the job, and so does an `absent` check with an unobserved zone in its scope |
 | `comment` | `true` | post the report |
 | `github-token` | `github.token` | token for posting the comment |
 | `version` | the action's own | QAI version installed from npm, `latest` included, instead of the one the ref pins |

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Same-origin frame</title></head>
+<body>
+  <h1>Checkout</h1>
+  <button id="pay">Pay</button>
+  <iframe title="Payment" src="frame-alert.html" width="320" height="120"></iframe>
+  <script>
+    document.getElementById('pay').addEventListener('click', () => {
+      document.querySelector('iframe').contentWindow.postMessage('declined', '*');
+    });
+  </script>
+</body>
+</html>

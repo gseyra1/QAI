@@ -14,7 +14,9 @@ export function matchNodes(root: UINode, locator: Locator): UINode[] {
       ? dedupe(matchNodes(root, locator.within).flatMap(strictDescendants))
       : subtree(root);
 
-  const matched = pool.filter((node) => matchesLocally(node, locator));
+  // The root is in any tree, zones or not.
+  const marks = markOnlyNodes(root);
+  const matched = pool.filter((node) => (node === root || !marks.has(node)) && matchesLocally(node, locator));
 
   if (locator.nth !== undefined) {
     const picked = matched[locator.nth];
@@ -26,6 +28,33 @@ export function matchNodes(root: UINode, locator: Locator): UINode[] {
 export function matchOne(root: UINode, locator: Locator): UINode | null {
   const matched = matchNodes(root, locator);
   return matched.length === 1 ? (matched[0] as UINode) : null;
+}
+
+/**
+ * A node kept only to mark an unobserved zone: an anchor that is neither
+ * visible nor a parent (a `display:contents` shadow host, say), or an
+ * invisible node whose every child is kept only for a mark (the wrapper an
+ * anchor keeps in the tree). Neither would be in a tree read without zones,
+ * where an invisible leaf is dropped. No check, capture or container matches
+ * it, so a tree read with zones matches what one read without zones does.
+ */
+export function marksOnly(node: UINode): boolean {
+  if (node.state.visible) return false;
+  return node.children.length === 0 ? node.unobserved !== undefined : node.children.every(marksOnly);
+}
+
+/** Every node of `root` that `marksOnly` holds for, in one walk. */
+function markOnlyNodes(root: UINode): Set<UINode> {
+  const found = new Set<UINode>();
+  const visit = (node: UINode): boolean => {
+    let all = true;
+    for (const child of node.children) if (!visit(child)) all = false;
+    const only = !node.state.visible && (node.children.length === 0 ? node.unobserved !== undefined : all);
+    if (only) found.add(node);
+    return only;
+  };
+  visit(root);
+  return found;
 }
 
 function matchesLocally(node: UINode, locator: Locator): boolean {

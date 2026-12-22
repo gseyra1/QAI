@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Cross-origin frame</title></head>
+<body>
+  <h1>Checkout</h1>
+  <button id="pay">Pay</button>
+  <!-- `?other=<origin>`: the origin that serves the frame. -->
+  <iframe title="Payment" width="320" height="120"></iframe>
+  <script>
+    const frame = document.querySelector('iframe');
+    frame.src = new URLSearchParams(location.search).get('other') + '/frame-alert.html';
+    document.getElementById('pay').addEventListener('click', () => {
+      frame.contentWindow.postMessage('declined', '*');
+    });
+  </script>
+</body>
+</html>

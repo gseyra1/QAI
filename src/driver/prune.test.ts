@@ -7,6 +7,7 @@ import { after, before, describe, it } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { chromium } from 'playwright';
 import states from '../../examples/states-example.ts';
+import { marksOnly } from '../engine/match.ts';
 import { runScenario } from '../engine/run.ts';
 import { node } from '../engine/fixtures.ts';
 import { renderTree } from '../generate/render.ts';
@@ -26,6 +27,7 @@ import type {
   UINode,
   UISnapshot,
 } from './types.ts';
+import { serveObservation, type ObservationServer } from './web/observation-pages.ts';
 import { PlaywrightWebDriver } from './web/PlaywrightWebDriver.ts';
 import { ENTRANCES, pendingImportHead, PREHIDDEN, serveStyles, unreadable, unreadableHeads } from './web/visibility-pages.ts';
 
@@ -899,5 +901,142 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
         assertSame([{ derived: pruneInteractive(full), pruned }], file);
       }
     });
+  });
+});
+
+/**
+ * With zones asked, the anchors are kept and never flattened, on both sides:
+ * the pruned tree is still `pruneInteractive` of the full one, on every page
+ * of fixtures/observation, every page of fixtures/visibility (open and closed
+ * shadow roots, frames), and a page built on each pruning rule a zone anchor
+ * meets.
+ */
+describe('the pruned tree derived from the full one, with unobserved zones', () => {
+  const ZONE_EDGES = `<!doctype html><html lang="en"><body>
+    <h2>Zones</h2>
+    <div><div><x-card></x-card></div></div>
+    <div data-testid="wrap"><x-card><p>Only light child</p></x-card></div>
+    <x-card style="display:contents"></x-card>
+    <div style="display:contents"><x-card style="display:contents"></x-card></div>
+    <x-card style="visibility:hidden"></x-card>
+    <x-card aria-label="Named host"><button>Inside light</button><p>Two</p></x-card>
+    <div style="height:0;overflow:hidden"><x-card></x-card></div>
+    <div style="opacity:0"><x-card></x-card></div>
+    <iframe title="Framed" srcdoc="<p>Inside</p>" width="200" height="60"></iframe>
+    <div><iframe srcdoc="<p>Bare</p>" width="200" height="60"></iframe></div>
+    <x-closed></x-closed>
+    <script>
+      customElements.define('x-card', class extends HTMLElement {
+        constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<div><slot></slot></div><p>Own</p>'; }
+      });
+      customElements.define('x-closed', class extends HTMLElement {
+        constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<p>Sealed</p>'; }
+      });
+    </script>
+  </body></html>`;
+
+  let observation: ObservationServer;
+  const servers: Server[] = [];
+
+  before(async () => {
+    observation = await serveObservation();
+  });
+
+  after(async () => {
+    await observation.close();
+    await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+  });
+
+  async function serveHtml(html: string): Promise<string> {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(html);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  }
+
+  async function readZones(driver: Driver): Promise<Pair> {
+    for (let tries = 0; tries < 5; tries += 1) {
+      const full = (await driver.observe({ zones: true })).root;
+      const pruned = (await driver.observe({ interactiveOnly: true, zones: true })).root;
+      const again = (await driver.observe({ zones: true })).root;
+      if (isDeepStrictEqual(full, again)) return { derived: pruneInteractive(full), pruned };
+    }
+    return assert.fail('the screen never held still for three readings');
+  }
+
+  async function compare(url: string, where: string): Promise<Pair> {
+    const driver = new PlaywrightWebDriver(() => chromium.launch());
+    try {
+      await driver.launch({ entry: url, viewport: { width: 1280, height: 800 } });
+      await driver.settle();
+      const pair = await readZones(driver);
+      assertSame([pair], where);
+      return pair;
+    } finally {
+      await driver.dispose();
+    }
+  }
+
+  it('on each pruning rule a zone anchor meets', async () => {
+    const pair = await compare(await serveHtml(ZONE_EDGES), 'zone edges');
+    const shown = renderTree(pair.pruned);
+    // The cases aimed at are there: otherwise the comparison would prove nothing.
+    // Every host and frame: a clipping or transparent ancestor does not prove a shadow root hidden.
+    const anchors = shown.split('\n').filter((line) => line.endsWith('[unobserved]') || line.includes('[unobserved] #'));
+    assert.equal(anchors.length, 11, shown);
+    assert.match(shown, /group "Framed" \[unobserved\]/);
+    // The anchor is never flattened; a wrapper above it is, and hands it its test id.
+    assert.match(shown, /group \[unobserved\] #wrap\n\s+text "Only light child"/);
+  });
+
+  /**
+   * Zones only add marks on the same rules: removing the marks and what is
+   * kept only for them gives the tree read without zones, and pruning that
+   * gives the pruned tree read without zones (an anchor is never flattened,
+   * so the pruned trees themselves differ in shape, not in what matches).
+   */
+  it('reads with zones, on each of those rules, the tree read without them plus the marks', async () => {
+    const withoutZones = (tree: UINode): UINode => {
+      const { unobserved: _ignored, ...rest } = tree;
+      return { ...rest, children: tree.children.filter((child) => !marksOnly(child)).map(withoutZones) };
+    };
+    const driver = new PlaywrightWebDriver(() => chromium.launch());
+    try {
+      await driver.launch({ entry: await serveHtml(ZONE_EDGES), viewport: { width: 1280, height: 800 } });
+      await driver.settle();
+      let compared = false;
+      for (let tries = 0; tries < 5 && !compared; tries += 1) {
+        const plain = (await driver.observe()).root;
+        const zoned = (await driver.observe({ zones: true })).root;
+        const plainPruned = (await driver.observe({ interactiveOnly: true })).root;
+        const again = (await driver.observe()).root;
+        if (!isDeepStrictEqual(plain, again)) continue;
+        // The cases aimed at are there: invisible wrappers kept only for an anchor.
+        assert.ok(JSON.stringify(zoned).length > JSON.stringify(plain).length);
+        assert.deepEqual(withoutZones(zoned), plain);
+        assert.deepEqual(pruneInteractive(withoutZones(zoned)), plainPruned);
+        compared = true;
+      }
+      assert.ok(compared, 'the screen never held still for three readings');
+    } finally {
+      await driver.dispose();
+    }
+  });
+
+  it('on every page of fixtures/observation', { timeout: 120_000 }, async () => {
+    const pages = (await readdir('fixtures/observation')).filter((name) => name.endsWith('.html')).sort();
+    for (const name of pages) {
+      await compare(`${observation.origin}/${name}?other=${observation.other}`, name);
+    }
+  });
+
+  it('on every page of fixtures/visibility', { timeout: 120_000 }, async () => {
+    const pages = (await readdir('fixtures/visibility')).filter((name) => name.endsWith('.html')).sort();
+    for (const name of pages) {
+      await compare(await serveHtml(await readFile(`fixtures/visibility/${name}`, 'utf8')), name);
+    }
   });
 });

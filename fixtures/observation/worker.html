@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Service worker</title></head>
+<body>
+  <h1>Offline-ready</h1>
+  <p id="out">Installing</p>
+  <script>
+    navigator.serviceWorker.register('worker.js').then(() => navigator.serviceWorker.ready).then(() => {
+      document.getElementById('out').textContent = 'Worker ready';
+    });
+  </script>
+</body>
+</html>

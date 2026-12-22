@@ -86,6 +86,15 @@ export interface UINode {
   state: NodeState;
   rect: Rect;
   children: UINode[];
+  /**
+   * Set on the anchor of a zone whose content the driver does not observe (an
+   * open or closed shadow root, a frame): why, in free text. Present only when
+   * `ObserveOptions.zones` was asked and the zone could be rendered; its
+   * content is in no node of this tree. Independent of `state.visible`: a
+   * `display:contents` host has no box of its own and still shows its zone.
+   * The engine never proves `absent` over a zone in scope (see docs/driver.md).
+   */
+  unobserved?: string;
 }
 
 export interface UISnapshot {
@@ -97,6 +106,12 @@ export interface UISnapshot {
   root: UINode;
   /** Coûteux : n'est capturé que sur demande explicite. */
   screenshot?: Uint8Array;
+  /**
+   * What the driver did not observe anywhere on this screen, with no anchor in
+   * the tree, in free text: another open page, a listing that failed. Present only when `ObserveOptions.zones` was asked and there
+   * is something to say. Every entry counts for every `absent` check.
+   */
+  unobserved?: string[];
 }
 
 /**
@@ -198,12 +213,19 @@ export interface NetworkEntry {
   status: number | null;
   durationMs: number;
   at: string;
+  /**
+   * The address of the page that made the request, when it is not the page
+   * under test (a popup, a new tab). Absent for the page under test.
+   */
+  page?: string;
 }
 
 export interface ConsoleEntry {
   level: 'error' | 'warning';
   text: string;
   at: string;
+  /** As `NetworkEntry.page`: set only for another page than the one under test. */
+  page?: string;
 }
 
 /**
@@ -228,6 +250,15 @@ export interface ObserveOptions {
   screenshot?: boolean;
   /** Élaguer les nœuds sans nom accessible ni rôle interactif. */
   interactiveOnly?: boolean;
+  /**
+   * Report unobserved zones (`UINode.unobserved`, `UISnapshot.unobserved`).
+   * The engine asks for them only where they matter (a step holding an
+   * `absent` check, every look of `qai resolve`), because finding them may
+   * cost more than the look itself. Without it, a driver reports none, and the
+   * tree is the one a driver that knows nothing of zones reads. A driver that cannot
+   * tell what it does not observe may ignore it.
+   */
+  zones?: boolean;
 }
 
 export interface Cookie {
@@ -328,6 +359,13 @@ export interface Driver {
    * scénario n'a prévu, trois étapes plus loin. La rendre au moteur permet
    * d'avertir : « expectDialog armé, aucun dialogue n'est apparu » signale le
    * plus souvent que le bouton de confirmation a disparu de l'application.
+   *
+   * The engine calls it exactly once per step, after the settle that follows
+   * the step's gestures and before the step's first look: a driver may take
+   * it as the end of the step's gestures. The web driver does, to tell the
+   * pages of the current step from tabs an earlier step left open; a look
+   * cannot tell it, since the engine also looks between two gestures of one
+   * step.
    */
   takePendingDialogs?(): number;
 

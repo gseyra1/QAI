@@ -80,6 +80,54 @@ A failed request or console error never goes away within a step, so a step
 whose observation check or `fail` watchdog already caught one ends without the
 500 ms.
 
+### What QAI does not observe
+
+A driver may not read everything on the screen. The web driver reads the
+light DOM of the page under test, not the content of shadow roots, frames or
+other pages (see [the driver contract](driver.md#what-the-web-driver-does-not-observe)).
+An `absent` check that sees nothing there proves nothing, so the driver marks
+what it does not read as **unobserved zones**, and the engine never lets
+`absent` pass over one silently.
+
+The zones that count for an `absent` check are those inside the scope it
+searches, plus the zones of the screen as a whole (another open page, content
+outside the body, a listing that failed). The scope is each match of `within`, the container included;
+with no `within`, or a `within` that matches nothing (the container may itself
+sit in a zone), the whole tree. When the check would pass and zones remain:
+
+- **under `--strict`** (or `strict` in `qai.config.json`), it fails with
+  `cannot prove absence: N unobserved zone(s): …`, listing the reasons. It
+  is looked at again within the assertion window like any false check, so a
+  zone that clears (a popup that closes, a frame removed) lets it pass;
+- **otherwise**, it passes, and the step carries the same text as a warning,
+  in the text, markdown and JUnit reports, with the step's failed requests
+  and console errors attached. Never a silent green.
+
+The warning, or the failure, comes from the look that closed the step. The
+engine asks the driver for zones (`observe({ zones: true })`) only in a step
+holding an `absent` check.
+
+Positive checks ignore zones: what is not seen fails anyway. Their failure
+reason adds that the target may be inside an unobserved zone, when the step
+asked for zones. `noFailedRequests` and `noConsoleErrors` have no zone on the
+web: the page under test and every page the current step opened or navigated
+are listened to. A tab an earlier step left open is not (it is a zone for
+`absent` only), so a third-party page failing on a timer does not fail later
+steps. The requests a service worker makes are not counted; its console
+messages are, as in 0.6.0.
+
+Another page counts as long as it is open, whichever step opened it: QAI
+never closes tabs, so once a step opens a tab (a help link, a payment window),
+every later `absent` check warns, or fails under strict mode, and no `within`
+avoids it. A new tab whose navigation turned into a download is not a page
+and counts for nothing.
+
+Expect strict failures on pages built from web components or holding a
+visible iframe (an embedded payment form, a video, a map) wherever an
+`absent` check searches them: the walk does not read them yet. Scope such a
+check with `within` to the part of the page it is about. Drivers that report
+no zones (the iOS driver, third-party drivers) behave exactly as before.
+
 ## Assertions live here, not in drivers
 
 `matchNodes()` matches a locator against the observed tree; `evaluateCheck()`

@@ -81,6 +81,38 @@ Braces, quotes, and repeated field names make up most of a JSON payload's bytes
 and carry no information. The tree is paid for on every call: its density is an
 architecture decision.
 
+### What the model does not see
+
+The tree holds the light DOM of the page under test only: not the content of
+shadow roots, frames or other pages (see
+[the driver contract](driver.md#what-the-web-driver-does-not-observe)). Each
+look of `qai resolve` asks the driver for unobserved zones; their anchors are
+marked `[unobserved]`, and one last line counts them and lists those of the
+screen as a whole:
+
+```
+group
+  heading "Checkout"
+  button "Pay"
+  group "Payment" [unobserved]
+(1 unobserved zone(s): their content is not in this tree, so an absent check cannot be proven over one: scope it with within to a container holding no [unobserved] node)
+```
+
+The summary line is sent only on a page that has zones; it tells the model to
+scope an `absent` check away from them, and lists the zones of the screen as
+a whole (another open page, say), which no scope avoids.
+
+A check whose target is inside a zone is refused, as not on this screen: the
+target is not in the tree. An action target is resolved by the driver's own
+locator (on the web, Playwright's `getByRole`): that locator reaches into open
+shadow roots, not closed ones or frames, so an action target inside an open
+shadow root can still be accepted. A proposed
+`absent` check with a zone in its scope (see
+[the engine](engine.md#what-qai-does-not-observe)) is kept with a step warning,
+`cannot prove absence: …`: under `qai resolve --strict`, nothing is written.
+Scope the check with `within` to the part of the page it is about. On a page
+without zones, the model receives exactly what it received before.
+
 ## Two trees must agree
 
 The model is shown the pruned tree. Replay reads the full one, where unnamed
@@ -461,7 +493,8 @@ Without it, warnings are printed and the file is written. It turns every warning
 of this page into a stop, including a label that really holds a number, so it
 suits a pipeline that resolves unattended better than a first draft. A note (a
 rewrite, a capture located by position only) never stops it. It is a flag only:
-`strict` in `qai.config.json` speaks of repairs at replay.
+`strict` in `qai.config.json` speaks of replay (repairs, and `absent` checks
+over unobserved zones).
 
 ### Visibility under observation 5
 

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Card form</title></head>
+<body>
+  <p>Card form</p>
+  <script>
+    // The parent page asks, by a message, for the answer to be shown here.
+    addEventListener('message', (event) => {
+      if (event.data !== 'declined') return;
+      const alert = document.createElement('div');
+      alert.setAttribute('role', 'alert');
+      alert.textContent = 'Payment declined';
+      document.body.append(alert);
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sync</title></head>
+<body>
+  <h1>Inbox</h1>
+  <p id="out">Installing</p>
+  <button type="button" id="sync">Sync</button>
+  <script>
+    navigator.serviceWorker.register('sync-worker.js').then(() => navigator.serviceWorker.ready).then((registration) => {
+      document.getElementById('out').textContent = 'Worker ready';
+      document.getElementById('sync').onclick = () => registration.active.postMessage('sync');
+    });
+  </script>
+</body>
+</html>

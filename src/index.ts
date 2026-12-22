@@ -21,6 +21,7 @@ export type {
   Locator,
   NetworkEntry,
   Observations,
+  ObserveOptions,
   PlatformFallback,
   PreparedState,
   ResolvedTarget,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Browser, CDPSession, Locator as PWLocator, Page, Request } from 'playwright';
+import type { Browser, BrowserContext, CDPSession, ConsoleMessage, Locator as PWLocator, Page, Request } from 'playwright';
 import type {
   Action,
   Capabilities,
@@ -91,6 +91,27 @@ interface CollectOptions {
   interactiveOnly: boolean;
   maxDepth?: number;
   action?: boolean;
+  zones?: boolean;
+}
+
+/** At most this many characters of a reason read from the page or from Chromium. */
+const REASON_MAX = 200;
+
+/**
+ * An address as a zone reason shows it: origin and path, without the query or
+ * the fragment, where signed tokens and OAuth codes travel.
+ */
+function addressOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === 'null' ? `${parsed.protocol}${parsed.pathname}` : `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url;
+  }
+}
+
+function clipped(text: string): string {
+  return text.length <= REASON_MAX ? text : `${text.slice(0, REASON_MAX)}…`;
 }
 
 interface PageGlobals {
@@ -180,6 +201,29 @@ interface Read {
   changed: boolean;
 }
 
+/**
+ * Whether the document element holds rendered content besides its head and
+ * body: the walk starts at the body, so such content is in no node.
+ */
+function contentOutsideBody(): boolean {
+  const SKIPPED = new Set(['HEAD', 'BODY', 'SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT', 'TITLE', 'BASE']);
+  for (const child of Array.from(globalThis.document.documentElement.children)) {
+    if (SKIPPED.has(child.tagName)) continue;
+    if (globalThis.getComputedStyle(child).display !== 'none') return true;
+  }
+  return false;
+}
+
+/** The origin of an address, `null` for one that has none (`about:blank`, `data:`). */
+function originOf(url: string): string | null {
+  try {
+    const origin = new URL(url).origin;
+    return origin === 'null' ? null : origin;
+  } catch {
+    return null;
+  }
+}
+
 /** Voir `launch` : sans barre finale, une base à préfixe perd son préfixe. */
 function withTrailingSlash(entry: string): string {
   try {
@@ -208,7 +252,37 @@ export class PlaywrightWebDriver implements Driver {
 
   readonly #launch: () => Promise<Browser>;
   #browser: Browser | null = null;
+  /** The page under test: the one opened at launch. Popups and new tabs are not followed. */
   #page: Page | null = null;
+  /** Pages whose own listeners are installed. */
+  readonly #adopted = new WeakSet<Page>();
+  /**
+   * Other pages opened, or whose main frame started a navigation to a new
+   * document, since the current step began (see `#stepBegins`), with the
+   * time they did: the pages of the current step. `settle` awaits each for
+   * at most `LONG_LIVED_MS` from that time, and only their requests, console
+   * messages, uncaught errors and dialogs are recorded (`#observed`). A tab
+   * an earlier step left open is still a zone, but no longer awaited nor
+   * recorded: a page that polls, or never finishes loading, would otherwise
+   * cost every later settle its whole bound, and a third-party page's own
+   * failures would fail steps that never touched it.
+   */
+  readonly #recent = new Map<Page, number>();
+  /**
+   * The current step's gestures are done: the next gesture begins a new
+   * step. The engine calls `takePendingDialogs` exactly once per step, after
+   * the settle that follows its gestures and before its first look, so that
+   * call marks it. A look does not: the engine also looks between two
+   * gestures of one step (a target reached through its fallback, a repair, a
+   * healer's own look), and a popup an earlier gesture of the step opened
+   * must stay awaited and recorded. Nor does a settle: the settle that
+   * confirms a negative check comes later within the same step. A step
+   * without gestures keeps the pages of the step before it, each awaited
+   * within its `LONG_LIVED_MS`.
+   */
+  #stepEnded = false;
+  /** Gestures running: a dialog that comes while none runs came after the gesture returned. */
+  #acting = 0;
   #baseUrl = '';
   /** File des politiques armées par `expectDialog`, consommées dans l'ordre. */
   readonly #dialogs: { response: 'accept' | 'dismiss'; promptText?: string }[] = [];
@@ -240,18 +314,35 @@ export class PlaywrightWebDriver implements Driver {
     const context = await this.#browser.newContext(
       target.viewport ? { viewport: target.viewport } : {},
     );
-    this.#page = await context.newPage();
     /**
      * Sans écouteur, Playwright refuse automatiquement tout dialogue natif.
      * Le poser rend la décision au scénario — et le défaut reste le refus,
-     * pour qu'un parcours qui n'a rien déclaré se comporte comme avant.
+     * pour qu'un parcours qui n'a rien déclaré se comporte comme avant. On the
+     * context: a dialog a popup opens consumes the armed policy too.
      */
-    this.#page.on('dialog', (dialog) => {
-      const policy = this.#dialogs.shift();
+    context.on('dialog', (dialog) => {
+      // An alert has nothing to accept or decline. Once the gestures have
+      // returned, it leaves a policy armed for a confirmation in place: an
+      // informational alert after a server's answer must not hide that the
+      // confirmation itself disappeared. A tab an earlier step left open
+      // consumes no policy either: it is dismissed, as 0.6.0 dismissed every
+      // dialog outside the page under test.
+      const late = this.#acting === 0 && dialog.type() === 'alert';
+      const page = dialog.page();
+      const policy = late || (page !== null && !this.#observed(page)) ? undefined : this.#dialogs.shift();
       void (policy?.response === 'accept' ? dialog.accept(policy.promptText) : dialog.dismiss());
     });
 
-    this.#watch(this.#page);
+    this.#watch(context);
+    // Every page of the context, popups included, gets the collector.
+    await context.addInitScript({ content: COLLECTOR_SOURCE });
+    const page = await context.newPage();
+    this.#page = page;
+    this.#adopt(page);
+    // The page under test's console is read from the page, as in 0.6.0: a
+    // service worker's message reaches every page in its scope that way, and
+    // the context hands it over with no page at all.
+    page.on('console', (message) => this.#recordConsole(message, page));
 
     /**
      * La base est mémorisée avec une barre finale.
@@ -262,8 +353,89 @@ export class PlaywrightWebDriver implements Driver {
      * résolution relatif à cette base — en dépend.
      */
     this.#baseUrl = withTrailingSlash(target.entry);
-    await this.#page.addInitScript({ content: COLLECTOR_SOURCE });
     await this.#page.goto(target.entry);
+  }
+
+  /**
+   * What only a page reports: a new document. Every page of the context is
+   * adopted, popups included: a popup that loads asks for the longer quiet
+   * window too. A page that closes takes its requests in flight with it:
+   * Chromium may never report their end. A page whose navigation turned into
+   * a download shows nothing and is no longer awaited.
+   */
+  #adopt(page: Page): void {
+    if (this.#adopted.has(page)) return;
+    this.#adopted.add(page);
+    // The page under test is adopted while `newPage` runs, before it is known.
+    const other = (): boolean => this.#page !== null && page !== this.#page;
+    if (other()) this.#recent.set(page, Date.now());
+    // A new document, not a same-document route change: those keep the
+    // ordinary quiet window, as `networkidle` kept its state across them.
+    page.on('domcontentloaded', () => {
+      if (!this.#awaited(page)) return;
+      this.#freshDocument = true;
+      this.#lastActivity = Date.now();
+    });
+    page.on('download', () => {
+      this.#recent.delete(page);
+    });
+    page.once('close', () => {
+      this.#lastActivity = Date.now();
+      this.#recent.delete(page);
+      for (const request of [...this.#inflight.keys()]) {
+        if (this.#pageOf(request) === page) this.#inflight.delete(request);
+      }
+    });
+  }
+
+  /**
+   * Whether `settle` waits for what `page` does: the page under test, a page
+   * of the current step (`#recent`) for at most `LONG_LIVED_MS` since it
+   * opened or navigated, as a request is awaited at most that long since it
+   * started, or no page yet (a popup's own navigation, before Chromium
+   * creates its page).
+   */
+  #awaited(page: Page | null): boolean {
+    if (page === null || page === this.#page) return true;
+    const since = this.#recent.get(page);
+    return since !== undefined && Date.now() - since < LONG_LIVED_MS;
+  }
+
+  /**
+   * Whether what `page` requests, logs, throws or asks is recorded: the page
+   * under test, a page of the current step, or no page yet (a popup's own
+   * navigation).
+   */
+  #observed(page: Page | null): boolean {
+    return page === null || page === this.#page || this.#recent.has(page);
+  }
+
+  /** A new step begins at the first gesture after the previous step's gestures ended. */
+  #stepBegins(): void {
+    if (!this.#stepEnded) return;
+    this.#stepEnded = false;
+    this.#recent.clear();
+  }
+
+  /**
+   * The page a request belongs to, `null` when Playwright cannot tell. The
+   * navigation request of a popup has no frame yet: `frame()` throws until
+   * the popup's first response, and must never be called unguarded.
+   */
+  #pageOf(request: Request): Page | null {
+    try {
+      return request.frame().page();
+    } catch {
+      return null;
+    }
+  }
+
+  /** Where an entry comes from, when it is not the page under test. */
+  #provenance(page: Page | null, request?: Request): { page?: string } {
+    if (page === this.#page) return {};
+    if (page !== null) return { page: page.url() };
+    // A popup's own navigation, before the popup exists.
+    return request?.isNavigationRequest() === true ? { page: request.url() } : {};
   }
 
   /**
@@ -286,17 +458,39 @@ export class PlaywrightWebDriver implements Driver {
    * Sans ces observations, un écran vide parce qu'un appel a rendu 500 est
    * indiscernable d'un écran vide parce qu'il n'y a rien à montrer — et le
    * rapport d'échec dit « élément introuvable » là où la cause est ailleurs.
+   *
+   * On the context, not on the page under test: what a popup or a new tab
+   * requests, logs or throws while it is a page of the current step
+   * (`#observed`) counts for the step during which it happens, and the
+   * requests in flight of a page of the current step are awaited by
+   * `settle`. The requests a service worker makes itself are skipped, as
+   * 0.6.0 never saw them; its console messages reach the page under test
+   * (see `launch`), as in 0.6.0.
    */
-  #watch(page: Page): void {
+  #watch(context: BrowserContext): void {
     const started = new WeakMap<object, number>();
     const ignored = (url: string): boolean => IGNORED.some((motif) => motif.test(url));
     const succeeded = (entry: NetworkEntry): boolean => entry.status !== null && entry.status < 400;
     const warning = (entry: ConsoleEntry): boolean => entry.level !== 'error';
+    const fromWorker = (request: Request): boolean => request.serviceWorker() !== null;
 
-    page.on('request', (request) => {
+    context.on('page', (page) => this.#adopt(page));
+
+    // Every request is recorded; only those of an awaited page (`#awaited`)
+    // keep `settle` waiting.
+    context.on('request', (request) => {
+      if (fromWorker(request)) return;
       const now = Date.now();
       started.set(request, now);
-      this.#lastActivity = now;
+      const page = this.#pageOf(request);
+      // A named window or tab that a gesture navigates again opens no new
+      // page: its main frame's navigation request makes it a page of the
+      // current step again. A same-document route change issues no request,
+      // and leaves a tab of an earlier step as it was.
+      if (page !== null && page !== this.#page && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        this.#recent.set(page, now);
+      }
+      if (this.#awaited(page)) this.#lastActivity = now;
       if (ignored(request.url()) || ENDLESS.has(request.resourceType())) return;
       this.#inflight.set(request, now);
     });
@@ -304,22 +498,19 @@ export class PlaywrightWebDriver implements Driver {
     // A request ends once, by one of these two: its response body fully
     // received, or its failure. `response` alone only says the headers came.
     const ended = (request: Request): void => {
-      this.#lastActivity = Date.now();
+      if (this.#awaited(this.#pageOf(request))) this.#lastActivity = Date.now();
       this.#inflight.delete(request);
     };
-    page.on('requestfinished', ended);
-
-    // A new document, not a same-document route change: those keep the
-    // ordinary quiet window, as `networkidle` kept its state across them.
-    page.on('domcontentloaded', () => {
-      this.#freshDocument = true;
-      this.#lastActivity = Date.now();
+    context.on('requestfinished', (request) => {
+      if (!fromWorker(request)) ended(request);
     });
 
-    page.on('response', (response) => {
+    context.on('response', (response) => {
       const request = response.request();
       const url = request.url();
-      if (ignored(url)) return;
+      if (fromWorker(request) || ignored(url)) return;
+      const page = this.#pageOf(request);
+      if (!this.#observed(page)) return;
       this.#push(
         this.#network,
         {
@@ -328,15 +519,24 @@ export class PlaywrightWebDriver implements Driver {
           status: response.status(),
           durationMs: Date.now() - (started.get(request) ?? Date.now()),
           at: new Date().toISOString(),
+          ...this.#provenance(page, request),
         },
         succeeded,
       );
     });
 
-    page.on('requestfailed', (request) => {
+    context.on('requestfailed', (request) => {
+      if (fromWorker(request)) return;
       ended(request);
       const url = request.url();
       if (ignored(url)) return;
+      // Outside the page under test, a request the browser cancelled is not
+      // a failure of the application: a new tab's navigation that turned into
+      // a download, a popup that closed itself with a request in flight. What
+      // the server refused, or a network error, still counts.
+      const page = this.#pageOf(request);
+      if (!this.#observed(page)) return;
+      if (page !== this.#page && request.failure()?.errorText === 'net::ERR_ABORTED') return;
       // `status: null` : la requête n'a jamais abouti. Ce n'est pas la même
       // panne qu'un 500, et le rapport doit pouvoir les distinguer.
       this.#push(
@@ -347,30 +547,47 @@ export class PlaywrightWebDriver implements Driver {
           status: null,
           durationMs: Date.now() - (started.get(request) ?? Date.now()),
           at: new Date().toISOString(),
+          ...this.#provenance(page, request),
         },
         succeeded,
       );
     });
 
-    page.on('console', (message) => {
-      const level = message.type();
-      if (level !== 'error' && level !== 'warning') return;
-      this.#push(this.#console, { level, text: message.text(), at: new Date().toISOString() }, warning);
+    // The page under test's messages are read from the page itself (see
+    // `launch`). A message with no page comes from a service worker: the
+    // page under test already received it if it is in the worker's scope.
+    context.on('console', (message) => {
+      const page = message.page();
+      if (page === null || page === this.#page || !this.#observed(page)) return;
+      this.#recordConsole(message, page);
     });
 
     // Une exception non rattrapée ne passe pas par console.error : sans cette
     // écoute, le symptôme le plus grave serait le seul à ne pas être vu.
-    page.on('pageerror', (error) => {
+    context.on('weberror', (error) => {
+      const page = error.page();
+      if (page === null || !this.#observed(page)) return;
       this.#push(
         this.#console,
         {
           level: 'error',
-          text: error.message,
+          text: error.error().message,
           at: new Date().toISOString(),
+          ...this.#provenance(page),
         },
         warning,
       );
     });
+  }
+
+  #recordConsole(message: ConsoleMessage, page: Page): void {
+    const level = message.type();
+    if (level !== 'error' && level !== 'warning') return;
+    this.#push(
+      this.#console,
+      { level, text: message.text(), at: new Date().toISOString(), ...this.#provenance(page) },
+      (each) => each.level !== 'error',
+    );
   }
 
   drainObservations(): Observations {
@@ -402,9 +619,23 @@ export class PlaywrightWebDriver implements Driver {
 
     if (state.storage !== undefined && Object.keys(state.storage).length > 0) {
       const entries = JSON.stringify(Object.entries(state.storage));
-      // Le script d'initialisation couvre les navigations à venir ; l'écriture
-      // directe couvre la page déjà ouverte. Les deux sont nécessaires.
-      const script = `for (const [k, v] of ${entries}) localStorage.setItem(k, v);`;
+      // The init script covers the navigations to come; the direct write
+      // covers the page already open. Both are needed. The script runs in
+      // every frame and page of the context: only a document of the
+      // application's origins receives the values, never a third-party frame
+      // or another site opened in a tab. Those origins are the base URL's,
+      // the one launch landed on, and the state's entry's. A base URL that
+      // redirects (http to https, apex to www) lands elsewhere; the landed
+      // origin is taken whatever it is, a sign-in page on another site
+      // included: telling a sibling subdomain from another site would take
+      // the public suffix list.
+      const origins = new Set<string>();
+      for (const url of [this.#baseUrl, page.url(), ...(state.entry !== undefined ? [new URL(state.entry, this.#baseUrl).toString()] : [])]) {
+        const origin = originOf(url);
+        if (origin !== null) origins.add(origin);
+      }
+      const allowed = JSON.stringify([...origins]);
+      const script = `if (${allowed}.includes(location.origin)) for (const [k, v] of ${entries}) localStorage.setItem(k, v);`;
       await context.addInitScript({ content: script });
       await page.evaluate(script);
     }
@@ -437,7 +668,9 @@ export class PlaywrightWebDriver implements Driver {
     const page = this.#activePage;
     await this.#ensureCollector();
 
-    const opts: CollectOptions = { interactiveOnly: options.interactiveOnly ?? false };
+    const zones = options.zones === true;
+    const opts: CollectOptions = { interactiveOnly: options.interactiveOnly ?? false, ...(zones ? { zones: true } : {}) };
+    const unobserved: string[] = [];
     const root = await this.#read((known) =>
       page.evaluate(({ opts, known }): Read => {
         const globals = globalThis as PageGlobals;
@@ -448,6 +681,7 @@ export class PlaywrightWebDriver implements Driver {
         const value = collect(globalThis.document.body, { ...opts, ...closed, report });
         return { value, changed: report.changed };
       }, { opts, known }),
+      zones ? unobserved : undefined,
     );
 
     const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -458,6 +692,11 @@ export class PlaywrightWebDriver implements Driver {
       viewport: { x: 0, y: 0, width: viewport.width, height: viewport.height },
       root,
     };
+    if (zones) {
+      if (await page.evaluate(contentOutsideBody)) unobserved.push('content outside the body element');
+      unobserved.push(...this.#otherPages());
+      if (unobserved.length > 0) snapshot.unobserved = unobserved;
+    }
 
     if (options.screenshot === true) snapshot.screenshot = await page.screenshot();
     return snapshot;
@@ -542,13 +781,29 @@ export class PlaywrightWebDriver implements Driver {
    * Chromium, ou si la liste échoue, le collecteur tient pour hôte tout élément
    * qui peut en porter une.
    */
-  async #read(read: (known: boolean) => Promise<Read>): Promise<UINode> {
+  async #read(read: (known: boolean) => Promise<Read>, zones?: string[]): Promise<UINode> {
     const page = this.#activePage;
     this.#cdp ??= page
       .context()
       .newCDPSession(page)
       .catch(() => null);
     const session = await this.#cdp;
+    if (zones !== undefined) {
+      // Zones need every closed host, so the listing comes first. When it
+      // fails, no closed host is marked: the whole screen says so instead.
+      if (session === null) {
+        zones.push('closed shadow roots not enumerable: no Chromium DevTools session');
+        return (await read(false)).value;
+      }
+      const listed = await markClosedHosts(session, this.#marked).then(
+        () => true,
+        (error: unknown) => {
+          zones.push(`closed shadow roots not enumerable: ${clipped(error instanceof Error ? error.message : String(error))}`);
+          return false;
+        },
+      );
+      return (await read(listed)).value;
+    }
     const first = await read(session !== null);
     if (!first.changed || session === null) return first.value;
     const added = await markClosedHosts(session, this.#marked).catch(() => null);
@@ -589,9 +844,42 @@ export class PlaywrightWebDriver implements Driver {
     );
   }
 
+  /**
+   * The zones no node anchors: each other page of the context still open and
+   * holding a document, whenever it was opened (a tab an earlier step opened,
+   * a named window a gesture navigated again), and each popup whose first
+   * response has not come yet (its navigation request has no frame). The
+   * page under test stays the launch page: what another page shows is not
+   * observed. A page with no document (`url()` empty: a new tab whose
+   * navigation turned into a download) shows nothing.
+   */
+  #otherPages(): string[] {
+    const out: string[] = [];
+    const page = this.#activePage;
+    for (const other of page.context().pages()) {
+      if (other === page || other.isClosed() || other.url() === '') continue;
+      out.push(`other page open: ${clipped(addressOf(other.url()))}`);
+    }
+    for (const request of this.#inflight.keys()) {
+      if (request.isNavigationRequest() && this.#pageOf(request) === null) {
+        out.push(`a page is still opening: ${clipped(addressOf(request.url()))}`);
+      }
+    }
+    return out;
+  }
+
   async act(action: Action): Promise<void> {
     const page = this.#activePage;
+    this.#stepBegins();
+    this.#acting += 1;
+    try {
+      await this.#perform(page, action);
+    } finally {
+      this.#acting -= 1;
+    }
+  }
 
+  async #perform(page: Page, action: Action): Promise<void> {
     switch (action.kind) {
       case 'navigate':
         await page.goto(new URL(action.to, this.#baseUrl).toString());
@@ -634,6 +922,12 @@ export class PlaywrightWebDriver implements Driver {
   /**
    * Wait until what the page started has finished, then a quiet window.
    *
+   * Requests are those of the page under test and of the other pages of the
+   * current step (`#recent`): a popup a gesture of the step opened is awaited
+   * from its navigation request on, before its page even exists (Chromium
+   * creates it at its first response), and its document must load as the
+   * page under test's must. A tab an earlier step opened is not awaited.
+   *
    * Settled means no request in flight and nothing started or finished for
    * `QUIET_MS` (`DOCUMENT_QUIET_MS` after a new document), counted from this
    * call at the earliest: the request event of a fetch the gesture fired may
@@ -650,13 +944,14 @@ export class PlaywrightWebDriver implements Driver {
    * Streams (`eventsource`) and the known noise in `IGNORED` are never
    * awaited.
    *
-   * Then the browser's `networkidle` is awaited too, within the same bound,
-   * as every settle did in 0.6.0: it returns at once on a page that reached
-   * it since its document loaded, and costs the bound on one that never does
-   * (a long-poll, dense polling, a request left hanging). Such a page may
-   * still be delivering the outcome of the gesture through a channel the
-   * gesture did not open — a status poll, an answer pushed through a
-   * long-poll — so no look follows a settle earlier than 0.6.0's did.
+   * Then the browser's `networkidle` is awaited too, on the page under test
+   * and within the same bound, as every settle did in 0.6.0: it returns at
+   * once on a page that reached it since its document loaded, and costs the
+   * bound on one that never does (a long-poll, dense polling, a request left
+   * hanging). Such a page may still be delivering the outcome of the
+   * gesture through a channel the gesture did not open — a status poll, an
+   * answer pushed through a long-poll — so no look follows a settle earlier
+   * than 0.6.0's did.
    */
   async settle(timeoutMs = 5000): Promise<void> {
     const page = this.#activePage;
@@ -676,8 +971,9 @@ export class PlaywrightWebDriver implements Driver {
         // request whose end Chromium never reports does not pile up.
         let pending = 0;
         for (const [request, since] of this.#inflight) {
-          if (now - since < longLived) pending += 1;
-          else if (now - since > FORGOTTEN_MS) this.#inflight.delete(request);
+          if (now - since < longLived) {
+            if (this.#awaited(this.#pageOf(request))) pending += 1;
+          } else if (now - since > FORGOTTEN_MS) this.#inflight.delete(request);
         }
         const quietSince = Math.max(this.#lastActivity, started);
         const needed = this.#freshDocument ? DOCUMENT_QUIET_MS : QUIET_MS;
@@ -689,13 +985,20 @@ export class PlaywrightWebDriver implements Driver {
     await quiet();
     const left = deadline - Date.now();
     if (left > 0) {
-      try {
-        // A document committed during the wait may still be loading: its
-        // subresources are requests, but its own parsing is not.
-        await page.waitForLoadState('load', { timeout: left });
-      } catch {
-        // Bound reached: go on, as above.
-      }
+      // A document committed during the wait may still be loading: its
+      // subresources are requests, but its own parsing is not. A popup's of
+      // the current step too; a page with no document (a download) never loads.
+      const open = page
+        .context()
+        .pages()
+        .filter((each) => !each.isClosed() && this.#awaited(each) && (each === page || each.url() !== ''));
+      await Promise.all(
+        open.map((each) =>
+          each.waitForLoadState('load', { timeout: left }).catch(() => {
+            // Bound reached, or the page closed: go on, as above.
+          }),
+        ),
+      );
       // A document that loaded meanwhile asks for its longer window.
       if (this.#freshDocument) await quiet();
     }
@@ -717,6 +1020,8 @@ export class PlaywrightWebDriver implements Driver {
   }
 
   takePendingDialogs(): number {
+    // Called once per step, after the settle that follows its gestures.
+    this.#stepEnded = true;
     const pending = this.#dialogs.length;
     this.#dialogs.length = 0;
     return pending;
@@ -730,6 +1035,9 @@ export class PlaywrightWebDriver implements Driver {
     this.#cdp = null;
     this.#marked = { hosts: new Set() };
     this.#inflight.clear();
+    this.#recent.clear();
+    this.#stepEnded = false;
+    this.#acting = 0;
     this.#freshDocument = true;
   }
 }

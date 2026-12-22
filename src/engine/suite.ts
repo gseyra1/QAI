@@ -32,6 +32,8 @@ export interface SuiteInput {
   captureArtifact?: (name: string, bytes: Uint8Array) => Promise<string>;
   /** Garde-fous réseau et console, communs à toute la suite. */
   watchdogs?: Watchdogs;
+  /** Strict mode for every scenario. See `RunInput.strict`. */
+  strict?: boolean;
 }
 
 export interface SuiteEntry {
@@ -61,6 +63,25 @@ export function warningCount(report: SuiteReport): number {
     (total, entry) =>
       total +
       (entry.report?.steps ?? []).reduce((count, step) => count + (step.warnings?.length ?? 0), 0),
+    0,
+  );
+}
+
+/** A step warning left by an `absent` check that could not see everything (see `unprovenAbsence`). */
+const UNPROVEN = /^assertion ".*": cannot prove absence: \d+ unobserved zone\(s\): /s;
+
+/**
+ * How many of the warnings `warningCount` counts come from `absent` checks
+ * over unobserved zones: a report explains them apart from the watchdogs'.
+ */
+export function unprovenAbsenceCount(report: SuiteReport): number {
+  return report.entries.reduce(
+    (total, entry) =>
+      total +
+      (entry.report?.steps ?? []).reduce(
+        (count, step) => count + (step.warnings ?? []).filter((warning) => UNPROVEN.test(warning)).length,
+        0,
+      ),
     0,
   );
 }
@@ -121,6 +142,7 @@ async function runOne(item: SuiteItem, input: SuiteInput, knownSecrets: Set<stri
       ...(input.captureArtifact !== undefined ? { captureArtifact: input.captureArtifact } : {}),
       ...(item.baseDir !== undefined ? { baseDir: item.baseDir } : {}),
       ...(input.watchdogs !== undefined ? { watchdogs: input.watchdogs } : {}),
+      ...(input.strict === true ? { strict: true } : {}),
       // La base de lancement est aussi celle des vérifications d'URL relatives.
       baseUrl: input.baseUrl,
     });

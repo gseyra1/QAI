@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Payment</title></head>
+<body>
+  <div role="alert">Payment declined</div>
+  <script>
+    console.error('Payment declined');
+    fetch('/missing').catch(() => {});
+    setTimeout(() => {
+      throw new Error('Payment page crashed');
+    });
+  </script>
+</body>
+</html>

@@ -41,13 +41,28 @@ the earliest — the request event of a fetch the click fired may still be on it
 way. After a new document (a page load, not a same-document route change) the
 window is 500 ms, the quiet period `networkidle` demanded: a freshly loaded
 application starts its requests from scripts, with gaps a shorter window could
-fall into. A document still loading is awaited (`load`). Then Playwright's
-`networkidle` is awaited within the bound, as every settle did in 0.6.0: it
-returns at once on a page that reached it since its document loaded, and costs
-the bound on one that never does. Such a page may deliver the outcome of a
-gesture through a channel the gesture did not open — an answer pushed through
-a long-poll, a status poll that turns to "failed" — so no look comes earlier
-than 0.6.0's after the same gesture. Then two animation frames.
+fall into. A document still loading is awaited (`load`). "The page" is the
+page under test and every other page of the browser context opened, or
+whose main frame started a navigation to a new document, during the current
+step, each for at most 5 s from then (a same-document route change does not
+count): a popup or a new tab a gesture of the step opened is awaited from
+its navigation request on, before Chromium even creates its page (it does so
+at the first response), and its document must load too. A tab an earlier step
+opened is no longer awaited (a page that polls, or never fires `load`, would
+hold every later settle to its bound), and neither is a new tab whose
+navigation turned into a download. The web driver takes a step to begin at
+the first gesture after the engine's `takePendingDialogs()`, which the engine
+calls once per step, once the step's gestures have settled: a look between
+two gestures of one step (a target reached through its fallback, a repair, a
+healer) does not end the step, and a step without gestures keeps awaiting the
+pages of the step before it, within their 5 s. Requests a service worker makes
+are not counted, as up to 0.6.0. Then Playwright's `networkidle` is awaited on
+the page under test, within the bound, as every settle did in 0.6.0: it
+returns at once on a page that reached it since its document loaded, and
+costs the bound on one that never does. Such a page may deliver the outcome
+of a gesture through a channel the gesture did not open — an answer pushed
+through a long-poll, a status poll that turns to "failed" — so no look comes
+earlier than 0.6.0's after the same gesture. Then two animation frames.
 
 - **Not `networkidle` alone.** Up to 0.6.0, `settle` waited for Playwright's
   `networkidle` only, which resolves at once when the page already reached it
@@ -361,6 +376,117 @@ another ancestor (a grandparent's grid track), or an element in a shadow root
 above it, leaves the box clipping: its content reads as hidden until it
 opens, as it is at that instant.
 
+## What the web driver does not observe
+
+The walk reads the light DOM of one document: the page under test, the one
+opened at launch. Three things stay out of the tree:
+
+- **the content of a shadow root**, open or closed. What a host slots from
+  its light children is read, as before; what the shadow root holds of its
+  own is not;
+- **the content of a frame**: `iframe`, `frame`, and an `object` or `embed`
+  with a source, same-origin or not;
+- **another page**: a popup or a new tab. The page under test never switches;
+  what a new tab shows is not read, even when it comes to the front;
+- **content outside `<body>`**: the walk starts at the body, so an element a
+  script appends to the document element after it is in no node.
+
+Content inside an `aria-hidden="true"` subtree is not read either, as in the
+light DOM: it is not in the accessibility tree.
+
+What the application *does* is observed across the whole context: requests,
+console errors, uncaught page errors and native dialogs of the page under
+test and of every page of the current step (a popup or a new tab a gesture
+of the step opened, even a window that opened and closed within it, or a
+named window a gesture of the step navigated again) count for the step
+during which they happen. A tab an earlier step left open is no longer
+listened to, though it stays a zone: a page that fails on a timer (a
+third-party widget retrying) must not fail later steps that never touched
+it, and its dialogs are dismissed, as 0.6.0 dismissed every dialog outside
+the page under test. A step without gestures keeps the pages of the step
+before it. Frames were already covered. A
+request the browser cancels (`net::ERR_ABORTED`) outside the page under test
+is not a failure of the application and is not recorded: a new tab whose
+navigation turned into a download, a popup that closed itself with a request
+in flight. A response the server refused, or a network error, still is. A
+dialog a popup of the step opens consumes the policy `expectDialog` armed.
+The requests a service worker makes itself are not counted, and its console
+messages reach the page under test and count, both as in 0.6.0, so
+`noFailedRequests` and `noConsoleErrors` judge what they judged in 0.6.0
+plus what the other pages of the current step did. A network or console entry from another page than
+the page under test carries that page's address in `page`.
+
+### Unobserved zones: the contract
+
+A driver that knows what it cannot read says so, so that the engine never
+proves `absent` over it. The fields are optional and additive:
+
+```ts
+interface ObserveOptions { zones?: boolean }   // the engine asks for zones on this look
+interface UINode { unobserved?: string }       // on the anchor: why its content is not read
+interface UISnapshot { unobserved?: string[] } // with no anchor: another page, a failed listing
+```
+
+- Reasons are **free text**, meant for a person; the engine lists them, never
+  parses them.
+- Report zones **only when `zones` is asked**. Without it, the tree must be
+  exactly the one read without zones: the engine asks for them only on the
+  looks of a step holding an `absent` check, and on every look of
+  `qai resolve`, because finding them may cost more than the look itself.
+- Mark an anchor **only if it could be rendered**. A zone whose anchor is
+  provably hidden shows nothing, and marking it would fail strict runs for
+  nothing. When in doubt, mark it: refusing beats passing.
+- An anchor is kept in the tree with its own `state.visible`, which zones do
+  not change. One that is neither visible nor a parent only marks its zone,
+  and so does an invisible node whose every child only marks a zone (the
+  wrapper an anchor keeps in the tree): no check, capture or `within` matches
+  them, so every check reads what it read without zones. Remove the marks
+  and those nodes, and the tree is the one read without zones.
+- Under `interactiveOnly`, **never prune or flatten a node carrying
+  `unobserved`**: `qai resolve` judges zones on the pruned tree when the
+  driver gives one, and pruning must not remove a zone. The web driver never
+  flattens an anchor, so the pruned trees differ in shape, not in what
+  matches.
+- A driver that reports nothing behaves exactly as before. The iOS driver
+  reports nothing: what it reads is the whole accessibility tree of the
+  app.
+
+What the engine does with zones is described in
+[the engine](engine.md#what-qai-does-not-observe).
+
+### What the web driver marks
+
+| Zone | Anchor | Reason |
+|---|---|---|
+| an open shadow root holding content of its own: an element other than a style or a script, text, or the fallback of a slot nothing is assigned to | the host | `open shadow root of x-tag` |
+| a closed shadow root, listed through the Chrome DevTools Protocol | the host | `closed shadow root of x-tag` |
+| a frame owner whose v0.6.0 verdict is visible, `visibility: visible`, with a non-empty box inside its borders, not wholly before the origin of the page | the owner | `frame content of iframe <address>` |
+| another page of the context, still open and holding a document, whenever it was opened (an earlier step, a named window a gesture navigated again) | none | `other page open: <address>` |
+| a popup whose navigation request has no page yet | none | `a page is still opening: <address>` |
+| an element of the document element other than its head and body, not `display: none` | none | `content outside the body element` |
+| the closed shadow roots could not be listed (no DevTools session, a protocol error) | none | `closed shadow roots not enumerable: <reason>` |
+
+A shadow host counts unless `display: none` sits on it or on an ancestor.
+Nothing else proves its content hidden: a fixed-position or top-layer element
+inside the shadow root escapes a clipping or transparent ancestor, and a
+`display: contents` host has no box and still shows its content. A frame
+shows its document inside its own box only, so the v0.6.0 verdict of the
+owner decides: hidden, transparent, zero-size, collapsed or undisplayed
+frames are not zones. An open shadow root that is empty or only slots the
+host's children (a `<slot>` and its styles) is not a zone either: everything
+it shows is read. A closed shadow root always is, whatever it holds: its
+content cannot be read.
+
+An address in a reason is its origin and path: the query and the fragment,
+where signed tokens and OAuth codes travel, are left out. A tab stays a zone
+as long as it is open: QAI never closes tabs, so after a step opens one, every
+later `absent` check warns, or fails under strict mode. A new tab whose
+navigation turned into a download holds no document and is no zone.
+
+Listing closed shadow roots walks the whole DOM through Chromium. It is done
+on the looks that ask for zones only, as it is otherwise done only when a
+visibility verdict needs it.
+
 ## Uploading a file
 
 ```json
@@ -405,10 +531,18 @@ The order is not negotiable. The dialog blocks the page from the click onwards:
 there is no instant *after* the gesture where one could still answer.
 
 With no policy armed, the driver dismisses — the previous behaviour, so that
-existing resolutions do not change meaning. A policy armed that nobody consumed
-becomes a step **warning**: the click succeeded but the expected dialog never
-appeared, which almost always means the confirmation disappeared from the
-application.
+existing resolutions do not change meaning. A dialog from any page of the
+context consumes the armed policy: a confirmation a popup asks is answered as
+one the page asks, and so is one asked once a request the click started has
+answered. Once the gestures have returned, an `alert` (which has nothing to
+accept or decline) no longer consumes it: an informational alert after a
+server's answer must not hide that the confirmation itself disappeared. A
+confirmation a timer asks more than the quiet window after the click, with no
+request in between, is still answered by the default dismissal. A policy armed
+that nobody consumed once the step's gestures have settled becomes a step
+**warning**: the click succeeded but the expected
+dialog never appeared, which almost always means the confirmation disappeared
+from the application.
 
 `expectDialog` exists for dialogs outside the page tree. On iOS an app alert
 is in the tree, so it is clicked by label instead; see the iOS section.
@@ -735,7 +869,9 @@ as the web driver: `src/driver/web/PlaywrightWebDriver.test.ts` covers
 normalization, geometry, exclusion of hidden nodes, states, resolution,
 ambiguity, fallback, observable action, refused capability,
 `src/driver/web/PlaywrightWebDriver.settle.test.ts` what `settle` waits for
-and that it always ends, and
+and that it always ends,
+`src/driver/web/PlaywrightWebDriver.observation.test.ts` what is observed
+beyond the page under test and what is marked as unobserved, and
 `src/driver/web/visibility.test.ts` what [`visible` means](#what-visible-means),
 checked against what Chromium paints on the pages of `fixtures/visibility/`.
 They are the de facto conformance test of the contract.

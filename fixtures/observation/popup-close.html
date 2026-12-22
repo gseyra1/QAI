@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign-in window</title></head>
+<body>
+  <h1>Account</h1>
+  <button id="sign-in">Sign in</button>
+  <p id="out"></p>
+  <script>
+    document.getElementById('sign-in').addEventListener('click', () => {
+      window.open('popup-close-inner.html', 'sign-in', 'width=400,height=300');
+    });
+  </script>
+</body>
+</html>
