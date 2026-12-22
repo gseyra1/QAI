@@ -8,11 +8,16 @@ name: Action (published)
 on: [push, pull_request]
 
 jobs:
-  # Le chemin réel des utilisateurs : « uses: gseyra1/QAI@main » avec la
-  # version publiée. Il attrape un action.yml qui exigerait un QAI pas encore
-  # publié. Hors contrôle requis : il peut aussi rougir quand les exemples de
-  # la branche dépassent la version publiée — c'est alors le signal de
-  # publier avant de fusionner ce qui les rend nécessaires.
+  # Le chemin réel des utilisateurs : sans « version », l'action installe
+  # depuis npm la version que déclare le package.json de sa ref, comme
+  # « uses: gseyra1/QAI@<ref> » chez eux. Il attrape un action.yml qui
+  # exigerait un QAI pas encore publié. Hors contrôle requis : il rougit aussi
+  # tant que la version déclarée n'est pas publiée, ou quand les exemples de
+  # la branche la dépassent — c'est alors le signal de publier avant de
+  # fusionner ce qui les rend nécessaires. Un changement de version se publie
+  # donc, avec son tag v<version>, avant sa fusion ou dès qu'elle a lieu :
+  # entre les deux, main déclare une version que npm n'a pas, et l'action
+  # échoue chez quiconque l'utilise par « @main ».
   published:
     runs-on: ubuntu-latest
     permissions:

@@ -3,12 +3,22 @@
 QAI breaks the build when a regression slips through — but a silent broken build helps no one. The GitHub action posts the report **where the developer works**, and updates it on each run instead of stacking comments.
 
 ```yaml
-- uses: gseyra1/QAI@main
+- uses: gseyra1/QAI@v0.5.0
   with:
     base-url: ${{ steps.deploy.outputs.preview-url }}
 ```
 
 That's it. Journeys are read from `qai.config.json`, failure captures are published as an artifact, the comment is posted or updated, and the job fails if the application regressed.
+
+## Pinning the version
+
+The ref decides which QAI runs. Without `version`, the action installs the `tilmiqai` version written in the `package.json` of its ref, and the package pins its runtime dependencies, and theirs, to exact versions: one ref, one tree. Use a release tag, `gseyra1/QAI@v<version>` as in the examples, or a commit SHA, and your job runs the same QAI until you change that line.
+
+`@main` follows the repository, and the version it declares may not be published yet: between a version bump and its release on npm, the install stops with `tilmiqai@<version>, the version this ref of the action declares, is not published yet`. Pin a release tag instead.
+
+Set `version` only to override what the ref pins, `latest` included.
+
+Older refs do not give this guarantee. Tags up to `v0.5.0` predate it and install npm's `latest`. A ref that declares 0.5.0, `main` included until the next release, installs 0.5.0, whose dependencies are still ranges (`playwright ^1.64.1`, `yaml ^2.9.0`): its tree can change between runs. The guarantee starts with the first release after 0.5.0.
 
 ## The comment
 
@@ -44,7 +54,7 @@ The engine never writes to disk: it returns bytes and a name, the caller decides
 ## Repairing from CI
 
 ```yaml
-- uses: gseyra1/QAI@main
+- uses: gseyra1/QAI@v0.5.0
   with:
     base-url: ${{ steps.deploy.outputs.preview-url }}
     heal: 'true'
@@ -70,7 +80,7 @@ Repaired resolutions are rewritten in the runner's working copy. What you do wit
 | `strict` | `false` | a repair fails the job |
 | `comment` | `true` | post the report |
 | `github-token` | `github.token` | token for posting the comment |
-| `version` | `latest` | QAI version installed from npm |
+| `version` | the action's own | QAI version installed from npm, `latest` included, instead of the one the ref pins |
 | `package` | — | npm install spec used instead of `tilmiqai@<version>` |
 
 `states` and `provider` modules are loaded as ESM (`.mts`/`.mjs`, or `"type": "module"`). The action runs Node 22; a `.ts`/`.mts` module needs 22.18 or later.
@@ -88,7 +98,7 @@ pull request's code through the action this way:
     name=$(npm pack --pack-destination "$RUNNER_TEMP" --json \
       | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8"))[0].filename')
     echo "tarball=$RUNNER_TEMP/$name" >> "$GITHUB_OUTPUT"
-- uses: gseyra1/QAI@main
+- uses: gseyra1/QAI@v0.5.0
   with:
     base-url: http://127.0.0.1:8899/
     package: ${{ steps.pack.outputs.tarball }}
@@ -96,9 +106,9 @@ pull request's code through the action this way:
 
 The spec must install a built `tilmiqai` package, or the job fails at install.
 A git URL does not qualify: `dist/` is not committed and QAI has no `prepare`
-script to build it. `version` is ignored, with a warning when it is not
-`latest`. Chromium is installed for the Playwright QAI resolves, not for
-another version your project may pin.
+script to build it. `version` is ignored, with a warning when it is set.
+Chromium is installed for the Playwright QAI resolves, not for another version
+your project may pin.
 
 `version` and `package` decide which code runs in the job, with its
 environment and token: never set them from pull-request-controlled data (a

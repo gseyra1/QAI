@@ -127,13 +127,22 @@ describe('GitHub Action install', () => {
     steps = action.runs.steps;
     // Le faux npm consigne ses arguments et pose le paquet là où un vrai
     // `npm i` le mettrait : rien avec INSTALLS=no, le paquet sans son binaire
-    // construit avec INSTALLS=unbuilt — ce que donne une URL git.
+    // construit avec INSTALLS=unbuilt — ce que donne une URL git —, un échec
+    // avec INSTALLS=fail. `npm view` répond PUBLISHED, ou échoue avec
+    // VIEW_FAILS, comme sans réseau.
     await writeFile(
       join(bin, 'npm'),
       [
         '#!/bin/bash',
+        'if [ "$1" = view ]; then',
+        '  printf "%s\\n" "$@" > "$NPM_ARGS.view"',
+        '  [ -n "$VIEW_FAILS" ] && exit 1',
+        '  printf "%s\\n" "$PUBLISHED"',
+        '  exit 0',
+        'fi',
         'printf "%s\\n" "$@" > "$NPM_ARGS"',
         '[ "$INSTALLS" = no ] && exit 0',
+        '[ "$INSTALLS" = fail ] && { echo "npm error code ETARGET" >&2; exit 1; }',
         'mkdir -p node_modules/tilmiqai/dist node_modules/.bin',
         `echo '{"name":"tilmiqai","version":"9.9.9"}' > node_modules/tilmiqai/package.json`,
         '[ "$INSTALLS" = unbuilt ] || echo > node_modules/tilmiqai/dist/cli.js',
@@ -172,14 +181,28 @@ describe('GitHub Action install', () => {
     return { stdout, npm };
   }
 
+  /**
+   * Comme sur un runner : GITHUB_ACTION_PATH désigne le dossier de l'action,
+   * ici le dépôt, et l'espace de travail porte le package.json du projet
+   * testé, qui n'a rien à dire de la version de QAI.
+   */
   async function install(values: Record<string, string>): Promise<{ stdout: string; npm: string[] }> {
     await fresh();
-    return replay('Install', { VERSION: 'latest', PACKAGE: '', ...values });
+    await writeFile(join(workspace, 'package.json'), JSON.stringify({ name: 'shop', version: '7.7.7' }));
+    return replay('Install', { VERSION: '', PACKAGE: '', GITHUB_ACTION_PATH: ROOT, ...values });
+  }
+
+  /** Un dossier d'action dont le package.json dit ce qu'on veut. */
+  async function actionDir(manifest: unknown): Promise<string> {
+    const at = await mkdtemp(join(tmpdir(), 'qai-action-path-'));
+    workspaces.push(at);
+    if (manifest !== undefined) await writeFile(join(at, 'package.json'), JSON.stringify(manifest));
+    return at;
   }
 
   it('declares a package input and maps it through the environment, never inline', () => {
     assert.equal(inputs['package']?.default, '', 'users keep the registry install by default');
-    assert.equal(inputs['version']?.default, 'latest');
+    assert.equal(inputs['version']?.default, '', 'empty: the version of the action itself');
     const env = step('Install').env;
     assert.equal(env?.['PACKAGE'], '${{ inputs.package }}');
     assert.equal(env?.['VERSION'], '${{ inputs.version }}');
@@ -188,10 +211,82 @@ describe('GitHub Action install', () => {
     }
   });
 
-  it('installs tilmiqai@latest from the registry by default, and the version asked for', async (t) => {
+  /**
+   * « latest » par défaut, gseyra1/QAI@v0.5.0 installait ce que npm publiait
+   * le jour du run : la ref ne décidait de rien. Sans version, l'action
+   * installe la sienne, lue à côté d'action.yml — jamais dans le projet.
+   */
+  it('installs the version of the action itself by default, read next to action.yml', async (t) => {
     if (process.platform === 'win32') return t.skip('the action runs bash on Linux runners');
-    assert.deepEqual((await install({})).npm.slice(-2), ['--', 'tilmiqai@latest']);
-    assert.deepEqual((await install({ VERSION: '0.3.0' })).npm.slice(-2), ['--', 'tilmiqai@0.3.0']);
+    const { version } = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')) as { version: string };
+    const own = await install({});
+    assert.deepEqual(own.npm.slice(-2), ['--', `tilmiqai@${version}`]);
+    assert.doesNotMatch(own.stdout, /::warning::/);
+    const tagged = await actionDir({ name: 'tilmiqai', version: '1.2.3-rc.1' });
+    assert.deepEqual((await install({ GITHUB_ACTION_PATH: tagged })).npm.slice(-2), ['--', 'tilmiqai@1.2.3-rc.1']);
+  });
+
+  it('still installs the version asked for, latest included, without reading the action', async (t) => {
+    if (process.platform === 'win32') return t.skip('the action runs bash on Linux runners');
+    const empty = await actionDir(undefined);
+    for (const version of ['0.3.0', 'latest']) {
+      const { npm, stdout } = await install({ VERSION: version, GITHUB_ACTION_PATH: empty });
+      assert.deepEqual(npm.slice(-2), ['--', `tilmiqai@${version}`]);
+      assert.doesNotMatch(stdout, /::warning::/);
+    }
+  });
+
+  it("fails clearly, before npm, when the action's own version cannot be read", async (t) => {
+    if (process.platform === 'win32') return t.skip('the action runs bash on Linux runners');
+    const refused = (at: string) => (error: { code?: number; stdout?: string }) => {
+      assert.equal(error.code, 1);
+      const stdout = error.stdout ?? '';
+      assert.ok(stdout.includes(`::error::cannot read the action's own version from ${at}/package.json: set the version input`), stdout);
+      return true;
+    };
+    const missing = await actionDir(undefined);
+    await assert.rejects(install({ GITHUB_ACTION_PATH: missing }), refused(missing));
+    await assert.rejects(access(join(workspace, 'npm-args')), 'npm never ran');
+    // Une action copiée dans un projet trouverait le package.json du projet :
+    // sa version n'est pas celle de QAI.
+    const vendored = await actionDir({ name: 'shop', version: '7.7.7' });
+    await assert.rejects(install({ GITHUB_ACTION_PATH: vendored }), refused(vendored));
+    const range = await actionDir({ name: 'tilmiqai', version: '^0.5.0' });
+    await assert.rejects(install({ GITHUB_ACTION_PATH: range }), refused(range));
+    await assert.rejects(install({ GITHUB_ACTION_PATH: '' }), refused(''));
+  });
+
+  /**
+   * main peut déclarer une version que npm n'a pas encore : entre la fusion
+   * d'un changement de version et sa publication. L'ETARGET brut de npm ne
+   * le dit pas ; l'action le dit, et seulement quand c'est vrai.
+   */
+  it('says when the version the action declares is not published yet', async (t) => {
+    if (process.platform === 'win32') return t.skip('the action runs bash on Linux runners');
+    const ahead = await actionDir({ name: 'tilmiqai', version: '0.6.0' });
+    const UNPUBLISHED = '::error::tilmiqai@0.6.0, the version this ref of the action declares, is not published yet';
+    const fails = (claims: boolean) => (error: { code?: number; stdout?: string }) => {
+      assert.equal(error.code, 1);
+      assert.equal((error.stdout ?? '').includes(UNPUBLISHED), claims, error.stdout);
+      return true;
+    };
+    const values = { GITHUB_ACTION_PATH: ahead, INSTALLS: 'fail' };
+    await assert.rejects(install({ ...values, PUBLISHED: '["0.5.0","0.6.0-rc.1","10.6.0"]' }), fails(true));
+    assert.deepEqual((await readFile(join(workspace, 'npm-args.view'), 'utf8')).split('\n').slice(0, -1), [
+      'view',
+      'tilmiqai',
+      'versions',
+      '--json',
+    ]);
+    // Publiée, ou registre injoignable : l'échec est autre, l'action n'invente rien.
+    await assert.rejects(install({ ...values, PUBLISHED: '["0.5.0","0.6.0"]' }), fails(false));
+    await assert.rejects(install({ ...values, VIEW_FAILS: '1' }), fails(false));
+    // Une version demandée est celle de l'utilisateur : npm parle seul.
+    await assert.rejects(install({ ...values, VERSION: '0.6.0', PUBLISHED: '[]' }), fails(false));
+    await assert.rejects(access(join(workspace, 'npm-args.view')), 'npm view never ran for an explicit version');
+    // Une installation réussie ne coûte aucun appel de plus.
+    await install({ GITHUB_ACTION_PATH: ahead });
+    await assert.rejects(access(join(workspace, 'npm-args.view')), 'npm view never ran after a successful install');
   });
 
   it('installs the package spec instead, a local tarball included, and names what ran', async (t) => {
@@ -201,13 +296,18 @@ describe('GitHub Action install', () => {
     assert.ok(npm.includes('--no-save') && npm.includes('--ignore-scripts'));
     assert.match(stdout, /QAI 9\.9\.9 from \/tmp\/build\/tilmiqai-0\.4\.1\.tgz/);
     assert.doesNotMatch(stdout, /::warning::/);
+    // package n'a pas besoin de la version de l'action : il ne la lit pas.
+    const empty = await actionDir(undefined);
+    assert.deepEqual((await install({ PACKAGE: './qai.tgz', GITHUB_ACTION_PATH: empty })).npm.slice(-2), ['--', './qai.tgz']);
   });
 
-  it('warns that an explicit version loses to package', async (t) => {
+  it('warns that an explicit version, latest included, loses to package', async (t) => {
     if (process.platform === 'win32') return t.skip('the action runs bash on Linux runners');
     const { npm, stdout } = await install({ PACKAGE: './qai.tgz', VERSION: '0.3.0' });
     assert.deepEqual(npm.slice(-2), ['--', './qai.tgz']);
     assert.match(stdout, /::warning::version \(0\.3\.0\) is ignored: package is set/);
+    const latest = await install({ PACKAGE: './qai.tgz', VERSION: 'latest' });
+    assert.match(latest.stdout, /::warning::version \(latest\) is ignored: package is set/);
   });
 
   it('keeps a hostile package value a single spec, never a flag or code', async (t) => {
@@ -276,6 +376,101 @@ describe('GitHub Action install', () => {
 });
 
 /**
+ * La ref fixe la version de QAI ; reste l'arbre sous elle. Des intervalles
+ * (« ^1.64.1 ») laisseraient npm choisir, au jour du run, le Playwright et
+ * le yaml d'une même version de QAI. Chaque dépendance d'exécution est donc
+ * épinglée, et chacune de leurs propres dépendances l'est aussi : une mise à
+ * jour qui ferait flotter un paquet de cet arbre rougit ici.
+ *
+ * Pas de npm-shrinkwrap.json à la place : npm installe chez l'utilisateur
+ * tout ce qu'il liste, devDependencies comprises, l'ignore dans une archive
+ * locale — celle de l'auto-test —, et l'élaguer demanderait un prepack que
+ * .npmrc (ignore-scripts) ne lance jamais.
+ */
+describe('Runtime dependency tree', () => {
+  interface Entry {
+    version?: string;
+    dependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+    peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+  }
+  const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+
+  /** Où Node trouve `name` depuis `from` : son node_modules, puis ceux de ses parents. */
+  function locate(packages: Record<string, Entry>, from: string, name: string): string | undefined {
+    for (let dir = from; ; ) {
+      const candidate = `${dir === '' ? '' : `${dir}/`}node_modules/${name}`;
+      if (packages[candidate] !== undefined) return candidate;
+      if (dir === '') return undefined;
+      const at = dir.lastIndexOf('/node_modules/');
+      dir = at === -1 ? '' : dir.slice(0, at);
+    }
+  }
+
+  it('pins every package QAI runs with, transitively, to the version locked', async () => {
+    const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')) as Entry;
+    const { packages } = JSON.parse(await readFile(join(ROOT, 'package-lock.json'), 'utf8')) as { packages: Record<string, Entry> };
+    assert.deepEqual(packages['']?.dependencies, pkg.dependencies, 'the lockfile describes the declared dependencies');
+
+    const pending = [
+      ...Object.entries(pkg.dependencies ?? {}).map(([name, spec]) => ({ from: '', name, spec, optional: false })),
+      ...Object.entries(pkg.optionalDependencies ?? {}).map(([name, spec]) => ({ from: '', name, spec, optional: true })),
+    ];
+    const seen = new Set<string>();
+    for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
+      const { from, name, spec, optional } = next;
+      const by = from === '' ? 'package.json' : from;
+      assert.match(spec, EXACT, `${by} lets ${name}@${spec} float`);
+      const path = locate(packages, from, name);
+      if (path === undefined && optional) continue;
+      assert.ok(path !== undefined, `${name}, required by ${by}, is not in the lockfile`);
+      const entry = packages[path] ?? {};
+      assert.equal(entry.version, spec, `${path} is not the version ${by} pins`);
+      if (seen.has(path)) continue;
+      seen.add(path);
+      // Un pair est fourni par le projet de l'utilisateur : sa version
+      // n'appartiendrait plus à QAI.
+      for (const peer of Object.keys(entry.peerDependencies ?? {})) {
+        assert.ok(entry.peerDependenciesMeta?.[peer]?.optional === true, `${path} takes ${peer} from the project`);
+      }
+      for (const [field, optional] of [['dependencies', false], ['optionalDependencies', true]] as const) {
+        for (const [dep, range] of Object.entries(entry[field] ?? {})) pending.push({ from: path, name: dep, spec: range, optional });
+      }
+    }
+    assert.ok(seen.has('node_modules/playwright') && seen.has('node_modules/yaml'), `walked ${[...seen].join(', ')}`);
+  });
+});
+
+/**
+ * Les exemples de la documentation sont copiés tels quels. « @main »
+ * déclare, entre un changement de version et sa publication, une version que
+ * npm n'a pas encore : l'installation échouait chez quiconque l'avait copié.
+ * Ils nomment le tag de la version du paquet, posé à sa publication.
+ */
+describe('Documented action ref', () => {
+  it('names the release tag of the package version in every example', async () => {
+    const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')) as {
+      version: string;
+      repository: { url: string };
+    };
+    const repo = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(pkg.repository.url)?.[1];
+    assert.ok(repo !== undefined, pkg.repository.url);
+    const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Entre guillemets ou en minuscules, GitHub résout la même action.
+    const uses = new RegExp(`uses:\\s*['"]?${escaped}@([^'"\\s]+)`, 'gi');
+    const docs = (await readdir(join(ROOT, 'docs'))).filter((file) => file.endsWith('.md')).map((file) => `docs/${file}`);
+    const refs: string[] = [];
+    for (const file of ['README.md', ...docs]) {
+      const text = await readFile(join(ROOT, file), 'utf8');
+      for (const [, ref] of text.matchAll(uses)) refs.push(`${file}: ${ref}`);
+    }
+    assert.ok(refs.length > 0, 'the documentation shows the action');
+    for (const ref of refs) assert.ok(ref.endsWith(`: v${pkg.version}`), `${ref}, not v${pkg.version}`);
+  });
+});
+
+/**
  * L'auto-test ne vaut que s'il joue le code de la branche : installer
  * « latest » ferait valider une pull request par une autre version — et,
  * tant que la version de la branche n'est pas publiée, par la précédente.
@@ -338,13 +533,13 @@ describe('Action self-test', () => {
     }
   });
 
-  it('keeps users\' path covered, the published version, without a second comment', async () => {
+  it('keeps users\' path covered, the version the ref declares, without a second comment', async () => {
     const published = await yamlOf<{ jobs: Record<string, Job> }>('.github/workflows/action-published.yml');
     const steps = published.jobs['published']?.steps ?? [];
     const action = steps.find((step) => step.uses === './');
     assert.ok(action !== undefined);
     assert.equal(action.with?.['package'], undefined, 'installs from the registry, as users do');
-    assert.equal(action.with?.['version'], undefined, 'the default, latest');
+    assert.equal(action.with?.['version'], undefined, "the default: the version in the action's package.json");
     assert.equal(action.with?.['comment'], 'false');
   });
 
