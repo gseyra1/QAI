@@ -240,8 +240,8 @@ export async function serveTiming(): Promise<TimingServer> {
     }
     if (url.pathname === '/api/send') {
       const after = Number(url.searchParams.get('after') ?? '1500');
-      // Bounded: a test never needs more, and a timer is never longer than 30 s.
-      if (!(after >= 0 && after <= 30_000)) {
+      // Bounded: a test never needs more, and a timer is never longer than 120 s (a request left hanging uses 60 s).
+      if (!(after >= 0 && after <= 120_000)) {
         json(response, 400, { error: 'after out of range' });
         return;
       }
@@ -265,7 +265,7 @@ export async function serveTiming(): Promise<TimingServer> {
 
     if (url.pathname === '/api/slow') {
       const delay = Number(url.searchParams.get('delay') ?? '0');
-      if (!(delay >= 0 && delay <= 30_000)) {
+      if (!(delay >= 0 && delay <= 120_000)) {
         json(response, 400, { error: 'delay out of range' });
         return;
       }
