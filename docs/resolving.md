@@ -96,7 +96,9 @@ screen again, so both trees follow the same
 and the text the model receives, are exactly what
 `observe({ interactiveOnly: true })` returns, on every demo page, every iOS
 source fixture, the pages of `fixtures/visibility/` and a page and a source that
-exercise each visibility rule on a plain path and on one that is not. An
+exercise each visibility rule on a plain path and on one that is not, and the
+bounds of the opacity rule's rest in the viewport (not every combination of
+every rule). An
 element carries the same id in both trees, and every capture and assertion is
 verified on both:
 
@@ -483,7 +485,8 @@ an ancestor, clip it or hide it in a way QAI does not read:
   box, a border with no image, its text, or a descendant that paints in turn —,
   through a plain path only, and only if no `overflow` box clips that
   descendant away, it lies after the page origin, no ancestor in Chromium's flat
-  tree has `opacity:0`, and its text is not transparent.
+  tree has `opacity:0` — at rest in the viewport or not —, and its text is not
+  transparent.
 
 Where a rule's path is not plain, QAI keeps 0.5.0's verdict for that rule, true
 or false: for the clipping rule, an `absolute`, `fixed` or `sticky` element
@@ -512,6 +515,12 @@ quarters of the viewport, or a staggered entrance driven by script frame by
 frame — reads as hidden until it comes: `visible` fails and `absent` passes on
 its content meanwhile. On iOS, below a zero-frame element inside a clipped one,
 a descendant outside what its non-empty ancestors show keeps 0.5.0's verdict.
+The closed-root list is asked for again on every look where a verdict differs
+from 0.5.0's, even on an unchanged page: 10 to 50 ms per `observe()` on an
+ordinary page, a third to a half more than with 0.5.0. On a page whose tree,
+through shadow roots and iframes, is deeper than about 150 levels, Chromium
+cannot list them: every look falls back to 0.5.0's verdicts nearly everywhere,
+and pays the failed list.
 
 ## The limits, plainly
 

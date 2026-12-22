@@ -350,7 +350,6 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     <div style="height:220px"><div style="width:200px;height:50px;overflow:hidden;offset-path:path('M100,100');offset-rotate:-90deg"><div role="group" aria-label="Rotated wrapper" style="display:contents"><span style="position:relative;left:160px;top:100px">Rotated away</span></div></div></div>
     <div style="zoom:0.5;width:200px;overflow:hidden"><div role="group" aria-label="Zoomed wrapper" style="display:contents"><span style="position:relative;left:300px;background:#333">Zoomed away</span></div></div>
     <div role="group" aria-label="Collapse wrapper" style="display:contents"><p style="visibility:collapse;background:#333">Collapsed paragraph</p></div>
-    <div style="opacity:0"><dialog id="leaving" style="transition:overlay 600s allow-discrete,display 600s allow-discrete"><p>Leaving dialog</p></dialog></div>
     <div role="group" aria-label="Floats"><div style="float:left">Float A</div><div style="float:left">Float B</div></div>
     <div style="clear:both"></div>
     <div role="group" aria-label="Clip x" style="height:0;overflow-x:clip"><p>Overflows downward</p><p>Second overflow</p></div>
@@ -429,6 +428,19 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
       popover.querySelector('div').showPopover();
     </script>
     <div role="group" aria-label="Revealed on scroll" style="opacity:0"><p>Below the fold</p><p>Below the fold too</p></div>
+    <div role="group" aria-label="Faded bare text" style="opacity:0"><span style="display:contents">Faded bare A</span> <span style="display:contents">Faded bare B</span><div style="height:0">Faded overflow</div></div>
+    <div style="position:fixed;top:0;left:700px;width:400px">
+      <div style="opacity:0"><dialog id="leaving" style="transition:overlay 600s allow-discrete,display 600s allow-discrete"><p>Leaving dialog</p></dialog></div>
+      <p>Reading <span style="opacity:0"><ruby>Base<rt>Resting ruby reading</rt></ruby></span></p>
+      <svg width="200" height="30"><g opacity="0"><foreignObject width="200" height="30"><div role="button" aria-label="In resting faded svg" style="width:100px;height:20px">x</div></foreignObject></g></svg>
+      <div role="group" aria-label="Taller than the viewport" style="opacity:0;height:150vh"><p>Tall A</p><p>Tall B</p></div>
+    </div>
+    <div style="position:fixed;top:100px;left:-50px;width:300px"><div role="group" aria-label="Left of the viewport" style="opacity:0"><p style="margin:0">Left A</p><p style="margin:0">Left B</p></div></div>
+    <div style="position:fixed;top:-30px;left:300px;width:300px"><div role="group" aria-label="Above the viewport" style="opacity:0"><p style="margin:0">Above A</p><p style="margin:0">Above B</p></div></div>
+    <div style="position:fixed;top:600px;left:300px;width:300px"><div role="group" aria-label="Lowest quarter" style="opacity:0"><p style="margin:0">Lowest A</p><p style="margin:0">Lowest B</p></div></div>
+    <nav style="width:0;overflow:hidden"><div role="group" aria-label="Zero width clipper" style="width:240px"><p>Clipped across</p><p>Clipped across too</p></div></nav>
+    <div role="group" aria-label="Above the origin" style="display:contents"><p style="position:relative;top:-3000px;margin:0;background:#333">Origin A</p><p style="position:relative;top:-3000px;margin:0;background:#333">Origin B</p></div>
+    <div role="group" aria-label="Slash ink" style="display:contents"><em style="color:color(srgb 0 0 0 / 0)">Slash ink A</em><em style="color:oklch(0.5 0.1 30 / 0)">Slash ink B</em></div>
     <script>
       const leaving = document.getElementById('leaving');
       leaving.showModal();
@@ -457,10 +469,15 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     Transparent: false, 'Transparent text': false, 'Transparent positioned': false,
     // Une opacité nulle qu'une animation en attente ou un défilement peut lever : le jugement de 0.5.0 en dessous.
     'Pending entrance': false, Entering: true, 'Revealed on scroll': false, 'Below the fold': true,
-    'Wider than the viewport': false, 'Wide content': true,
+    'Wider than the viewport': false, 'Wide content': true, 'Taller than the viewport': false, 'Tall A': true,
+    'Left of the viewport': false, 'Left A': true, 'Above the viewport': false, 'Above A': true,
+    'Lowest quarter': false, 'Lowest A': true,
+    // Rien n'est montré à travers un élément transparent, au repos ou non : un texte nu sans boîte, un débordement.
+    'Faded bare text': false, 'Faded bare A': false, 'Faded overflow': false,
     'Skipped content': false, 'Inline not skipped': true, 'Closed summary': true, 'Closed content': false,
     'Closed button': false, 'Open content': true, Copy: false,
     Clipper: false, Between: false, 'Inside between': false, 'Clipped sibling': false,
+    'Zero width clipper': false, 'Clipped across': false,
     // Un chemin non simple : le jugement de 0.5.0, à l'identique.
     'Escaped absolute': true, 'Escaped fixed': true, 'Popover button': true, 'Popover text': true,
     'Popover contents': false, 'Contained absolute': true, 'Contained fixed': true, 'Contained text': true,
@@ -494,17 +511,19 @@ describe('l\'arbre élagué tiré du complet, sur un vrai navigateur', () => {
     'Image button': false, 'Background image button': false, 'Field button': false,
     // Un emballage montré par un autre ; une boîte hors de ce que son rogneur laisse voir, sur chaque axe.
     'Nested contents': true, 'Shifted box': false, 'Inside box': true, 'Shifted right': false, 'Inside right': true,
+    // …ou avant l'origine de la page ; une encre transparente écrite avec la barre oblique.
+    'Above the origin': false, 'Origin A': true, 'Slash ink': false,
     // Sous un display:contents transparent, rien ne montre l'emballage.
     'Under transparent contents': false, 'Under opaque contents': true,
     // scale et transform-style ne sont pas simples.
     Scaled: false, 'Preserve 3D': false, Unscaled: true,
-    // L'opacité d'un groupe SVG n'est pas supposée : le jugement de 0.5.0.
-    'In faded svg': true,
+    // L'opacité d'un groupe SVG n'est pas supposée, même au repos : le jugement de 0.5.0.
+    'In faded svg': true, 'In resting faded svg': true,
     // Une balise écartée ne peint pas, même sous aria-hidden ; une boîte, si.
     'Hidden painted link': false, 'Hidden painted box': true,
     // La légende d'un fieldset qui rogne, une annotation ruby sous une opacité nulle : le jugement de 0.5.0.
     'Legend button': true, 'Fieldset text': false, 'Inline ruby reading': true, 'Block ruby reading': true,
-    'Own ruby reading': false,
+    'Own ruby reading': false, 'Resting ruby reading': true,
   };
 
   it('rend exactement ce qu\'élague le pilote, sur chaque règle de visibilité, simple ou non', async () => {
@@ -678,7 +697,7 @@ const IOS_BARE_ROOT = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosEle
 const iosAt = (type: string, attributes: string, box: string, children = ''): string =>
   `<XCUIElementType${type} type="XCUIElementType${type}" ${attributes} enabled="true" ${box}>${children}</XCUIElementType${type}>`;
 const at = (y: number, height: number, visible?: boolean, x = 0, width = 390): string =>
-  `${visible === undefined ? '' : `visible="${visible}" `}x="${x}" y="${y}" width="${height === 0 ? 0 : width}" height="${height}"`;
+  `${visible === undefined ? '' : `visible="${visible}" `}x="${x}" y="${y}" width="${width}" height="${height}"`;
 const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt(
   'Application',
   'name="Visibility" label="Visibility" bundleId="com.example.visibility"',
@@ -720,6 +739,12 @@ const IOS_VISIBILITY = `<?xml version="1.0" encoding="UTF-8"?><AppiumAUT>${iosAt
       iosAt('ScrollView', 'label=""', 'visible="true"', iosAt('Other', 'label=""', at(812, 0, true), iosAt('StaticText', 'label="Row 1 under a frameless scroller"', at(812, 20, true)) + iosAt('StaticText', 'label="Row 7 under a frameless scroller"', at(814, 20, false)))),
       // Rognée, mais un descendant à l'écran : il l'emporte, le jugement de 0.5.0.
       iosAt('Other', 'label=""', at(820, 0, true), iosAt('Other', 'label="Contradicted"', at(820, 20, false), iosAt('StaticText', 'label="On screen inside"', at(820, 20, true)))),
+      // Un cadre vide sous une vue rognée coupe la chaîne : hors de ce que montrent ses ancêtres, le jugement de 0.5.0.
+      iosAt('Other', 'label=""', at(500, 0, true), iosAt('Other', 'label=""', at(500, 100, false), iosAt('Other', 'label=""', at(500, 0, false), iosAt('Button', 'label="Below a zero frame in a clipped view"', at(1500, 44, false))))),
+      // Deux cadres vides l'un dans l'autre, rendus par un petit-enfant à l'écran.
+      iosAt('Other', 'label="Outer empty frame"', at(520, 0, true), iosAt('Other', 'label="Inner empty frame"', at(520, 0, true), iosAt('StaticText', 'label="Grandchild on screen"', at(520, 20, true)) + iosAt('Button', 'label="Grandchild button"', at(540, 40, true)))),
+      // Un cadre vide que XCUITest dit à l'écran ne prouve rien : il ne rend pas son parent vide.
+      iosAt('Button', 'label="Not shown by a zero frame"', at(560, 0, true), iosAt('Other', 'label=""', at(560, 0, true)) + iosAt('StaticText', 'label="Clipped beside a zero frame"', at(560, 20, false))),
       // Rendus par un descendant que l'élagage efface : une image sans libellé.
       iosAt('Button', 'label="Go through an image"', at(830, 0, true), iosAt('Image', 'label=""', 'visible="true" x="0" y="830" width="14" height="14"')),
       iosAt('StaticText', 'label="Caption through an image"', at(830, 0, true), iosAt('Image', 'label=""', 'visible="true" x="50" y="830" width="14" height="14"')),
@@ -738,6 +763,8 @@ const IOS_JUDGED: Record<string, boolean> = {
   'No frame': false, 'Under a frameless element': true, 'Clipped through a frameless element': true,
   'Row 1 under a frameless scroller': true, 'Row 7 under a frameless scroller': true,
   Contradicted: true, 'On screen inside': true, 'Go through an image': true, 'Caption through an image': true,
+  'Below a zero frame in a clipped view': true, 'Outer empty frame': true, 'Inner empty frame': true,
+  'Not shown by a zero frame': false, 'Clipped beside a zero frame': false,
 };
 
 describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {

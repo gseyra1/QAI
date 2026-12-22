@@ -58,7 +58,8 @@ Replay behavior changes: release this as 0.6.0 at least.
   form control counts only by its own background color or border, since it may
   paint nothing), that no `overflow` box clips away and that lies after the
   page origin, never through content under an ancestor of computed `opacity` 0
-  in Chromium's flat tree, nor through text whose color is transparent. An
+  in Chromium's flat tree, at rest in the viewport or not, nor through text
+  whose color is transparent. An
   element whose own `opacity` is 0 stays hidden whatever text it holds.
   Elsewhere the element keeps 0.5.0's verdict. See
   [what `visible` means](docs/driver.md#what-visible-means).
@@ -138,8 +139,10 @@ Replay behavior changes: release this as 0.6.0 at least.
   `marquee`, `object` and `embed`, whose parts a style sheet can move or hide.
   The page cannot see a closed root: whenever a verdict differs from 0.5.0's,
   the web driver asks Chromium for the list over the DevTools protocol. Without
-  it (another browser), every element that can carry a shadow root counts as a
-  host, and nearly everything keeps 0.5.0's verdict.
+  it (another browser, or a page deeper than about 150 levels through shadow
+  roots and iframes, which Chromium fails to list), every element that can
+  carry a shadow root counts as a host, and nearly everything keeps 0.5.0's
+  verdict.
 - The content of a closed `<details>` was shown to the model as visible.
 - **With the built-in drivers, captures and assertions are verified on the tree
   replay reads, too.** They were judged on the pruned tree the model is shown
@@ -153,8 +156,8 @@ Replay behavior changes: release this as 0.6.0 at least.
   as in 0.5.0.
 
 Every web verdict is checked on Chromium against what it paints: each finding
-of the three review rounds of this change and of the first three reviews of its
-prudent form, the measurement bench's traps, and a page of exotic CSS
+of the three review rounds of this change and of every review of its prudent
+form, the measurement bench's traps, and a page of exotic CSS
 (positioning, transforms, SVG, top layer, `content-visibility:auto`, shadow
 DOM, iframes) in `fixtures/visibility/`. A verdict is either 0.5.0's or the
 painted truth, never one that is both new and wrong; where a rule's path is not
@@ -183,7 +186,10 @@ host once per document. A whole `observe()`, where sending the tree dominates
 with the `display:contents` wrappers, +25 to +28 % on 1,000 cards beside one
 such wrapper, whether none, 100 or all of them sit in closed shadow roots, and
 14 to 23 % less where half of the cards are hidden, since the tree sent is
-smaller.
+smaller. On ordinary pages of 400 to 1,700 elements with one
+`display:contents` wrapper, the list alone makes each `observe()` 10 to 50 ms
+slower, a third to a half more than with 0.5.0: it is asked for again on every
+such look, even when the page has not changed.
 
 ## [0.5.0] - 2026-11-04
 

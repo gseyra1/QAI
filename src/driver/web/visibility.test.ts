@@ -685,13 +685,14 @@ describe('visibilité prudente : chaque constat des relectures de #53', () => {
 });
 
 /**
- * Chaque constat des trois premières relectures de la visibilité prudente
+ * Chaque constat des relectures de la visibilité prudente
  * (fixtures/visibility/prudent.html, un bloc par constat) : un élément dont la
  * propre opacité est nulle et qui porte son texte, une racine shadow fermée,
  * déclarative ou non, les parties d'une racine d'agent utilisateur qu'un auteur
  * stylise, ce que la liste blanche oubliait, un contenu peint là où aucun
  * défilement n'amène, une boîte qui peut ne rien peindre, la légende d'un
- * fieldset, une annotation ruby.
+ * fieldset, une annotation ruby, un texte nu sous un élément transparent hors
+ * du repos.
  */
 describe('visibilité prudente : chaque constat de ses trois premières relectures', () => {
   let rows: Probe[];
@@ -813,6 +814,18 @@ describe('visibilité prudente : ce que lisent visible, absent et resolve sur ce
     }
     assert.equal(check(page.root(), 'visible', { role: 'heading', name: 'Indented heading' }), false);
     assert.ok(check(page.root(), 'visible', { role: 'text', name: 'Plain box-less text' }));
+  });
+
+  /** Sous un élément transparent sous la ligne de flottaison, qui n'est pas au repos : rien n'est montré à travers lui. */
+  it('un texte nu sans boîte sous un élément transparent hors du repos : le jugement de 0.5.0, absent, et resolve refuse', async () => {
+    for (const name of ['Coupon SAVE20 applied', 'Payment failed', 'Payment declined', 'Card expired']) {
+      assert.equal(check(page.root(), 'visible', { role: 'text', name }), false, name);
+      assert.ok(check(page.root(), 'absent', { role: 'text', name }), name);
+    }
+    // La cellule qui porte le bouton tire son nom de son contenu, comme en 0.5.0.
+    assert.doesNotMatch(page.rendered(), /text "(Coupon SAVE20 applied|Payment failed|Payment declined|Card expired)"|button "Cancel order 1042"/);
+    const outcome = await page.driver().resolve({ primary: { role: 'button', name: 'Cancel order 1042' } });
+    assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
   });
 });
 
@@ -1166,6 +1179,69 @@ describe('visibilité prudente : une opacité nulle qu\'un défilement ou un dé
     await page.driver().act({ kind: 'click', target });
     assert.match((await page.driver().observe()).location, /#added$/);
     assert.ok(await found('button', 'Subscribe'));
+  });
+});
+
+/**
+ * Des règles qui ne décident qu'à un endroit précis : une annotation ruby et
+ * l'opacité d'un groupe SVG sous un élément transparent au repos dans la
+ * fenêtre, une boîte de largeur nulle qui rogne, un contenu décalé avant
+ * l'origine de la page, une encre transparente écrite avec la barre oblique.
+ */
+const RULES = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Rules</title>
+<style>body { margin: 0; padding: 8px; font: 16px/20px sans-serif; color: #c00; }</style></head>
+<body>
+  <p style="margin:0 0 8px">Reading: <span style="opacity:0"><ruby>Base<rt data-testid="rest-ruby" data-expect="1">resting reading</rt></ruby></span></p>
+  <svg width="200" height="30"><g opacity="0"><text data-testid="rest-svg" data-legacy x="0" y="20" fill="#c00">Faded SVG group</text></g></svg>
+  <nav style="width:0;overflow:hidden"><div style="width:240px"><a data-testid="clip-x" data-expect="0" href="#settings">Settings</a></div></nav>
+  <div data-testid="above-origin" data-expect="0" role="group" aria-label="Above the origin" style="display:contents"><p data-testid="above-origin-text" data-legacy style="position:relative;top:-2000px;margin:0;background:#c00">Shifted above the page</p></div>
+  <div data-testid="slash-srgb" data-expect="0" role="group" aria-label="Slash sRGB" style="display:contents"><em style="color:color(srgb 0 0 0 / 0)">Transparent sRGB ink</em></div>
+  <div data-testid="slash-oklch" data-expect="0" role="group" aria-label="Slash OKLCH" style="display:contents"><em style="color:oklch(0.5 0.1 30 / 0)">Transparent OKLCH ink</em></div>
+</body></html>`;
+
+describe('visibilité prudente : les règles qui ne décident qu\'à un endroit précis', () => {
+  it('jamais un verdict nouveau et faux, et le verdict attendu', async () => {
+    assertPrudent(await probe(RULES));
+  });
+});
+
+/**
+ * Rien n'est montré à travers un élément transparent, même hors du repos : un
+ * texte nu dans un élément sans boîte, ou qui déborde d'un bloc de hauteur
+ * nulle, sous une opacité nulle dans la fenêtre qu'une animation en cours, une
+ * hauteur plus grande que la fenêtre ou un haut dans son dernier quart laisse
+ * hors du repos. Chromium n'en peint rien, et 0.5.0 les cachait.
+ */
+const FADED = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Faded</title>
+<style>
+  body { margin: 0; font: 16px/20px sans-serif; color: #c00; }
+  @keyframes pulse { 50% { background-color: #eee; } }
+</style></head>
+<body>
+  <div style="opacity:0;animation:pulse 10s infinite"><button data-testid="pulse-button" data-expect="0" data-legacy style="display:contents;color:#c00">Cancel order 1042</button></div>
+  <div style="opacity:0;animation:pulse 10s infinite"><div data-testid="pulse-zero" data-expect="0" data-legacy style="height:0">Payment failed</div></div>
+  <div style="height:0"><main style="opacity:0;min-height:1000px;padding-top:40px"><div data-testid="tall-contents" data-expect="0" data-legacy style="display:contents">Coupon SAVE20 applied</div></main></div>
+  <div style="height:620px"></div>
+  <section style="opacity:0;display:grid;grid-template-columns:auto 1fr"><label data-testid="low-label" data-expect="0" data-legacy style="display:contents">Promo code <input aria-label="Promo code field"></label></section>
+</body></html>`;
+
+describe('visibilité prudente : rien n\'est montré à travers un élément transparent hors du repos', () => {
+  const page = observedPage(FADED);
+
+  it('jamais un verdict nouveau et faux : le jugement de 0.5.0', async () => {
+    assertPrudent(await probe(FADED));
+  });
+
+  it('visible échoue, absent passe, resolve refuse, et rien n\'est rendu au modèle', async () => {
+    for (const name of ['Payment failed', 'Coupon SAVE20 applied', 'Promo code']) {
+      assert.equal(check(page.root(), 'visible', { role: 'text', name: { contains: name } }), false, name);
+      assert.ok(check(page.root(), 'absent', { role: 'text', name: { contains: name } }), name);
+    }
+    assert.doesNotMatch(page.rendered(), /Cancel order 1042|Payment failed|Coupon SAVE20 applied|Promo code/);
+    const outcome = await page.driver().resolve({ primary: { role: 'button', name: 'Cancel order 1042' } });
+    assert.deepEqual(outcome, { found: false, reason: 'not-visible', matches: 1 });
   });
 });
 

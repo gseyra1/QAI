@@ -101,24 +101,25 @@ the browser paints every CSS property does not converge; an allowlist does.
   or its `visibility:hidden` (a `display:contents` wrapper, a container holding
   only floats, a parent whose child sets `visibility:visible` again, bare text
   in a box-less element) is visible when a descendant paints by these rules,
-  every element from the root down to that descendant is plain, and the
-  descendant's box (or the text's line) lies, in part at least, inside the
-  padding box of every ancestor whose `overflow` is not `visible` and after the
-  origin of the page, where a scroll can bring it. A box 0.5.0 judged visible
-  counts only if its `visibility` is `visible`, no ancestor in Chromium's flat
-  tree has a computed `opacity` of 0 (`checkVisibility()`, which also counts a
-  `display:contents` ancestor), and it certainly paints: a background color
-  that is not transparent, under its whole box (`background-clip: border-box`),
-  a visible border with no border image, bare text of its own, or a descendant
-  that paints in turn. An image, a background or border image, a `video`, a
-  `canvas`, an `iframe` or a form control count only by their own background
-  color or border, as a text field drawn with its default border does: an
-  image may fail to load or be transparent, and a field with neither paints
-  only its value. A shadow or an outline alone does not count.
-  Bare text counts only if its `color` and `-webkit-text-fill-color` are not
-  transparent. Never through a descendant that kept 0.5.0's verdict, nor
-  through content a box clips away, shifted out of it or scrolled out of
-  view.
+  every element from the root down to that descendant is plain and none of them
+  is transparent (an HTML element with a box and `opacity:0`, at rest or not:
+  bare text under it is never painted, even where a scroll may still reveal
+  it), and the descendant's box (or the text's line) lies, in part at least,
+  inside the padding box of every ancestor whose `overflow` is not `visible`
+  and after the origin of the page, where a scroll can bring it. A box 0.5.0
+  judged visible counts only if its `visibility` is `visible`, no ancestor in
+  Chromium's flat tree has a computed `opacity` of 0 (`checkVisibility()`,
+  which also counts a `display:contents` ancestor), and it certainly paints: a
+  background color that is not transparent, under its whole box
+  (`background-clip: border-box`), a visible border with no border image, bare
+  text of its own, or a descendant that paints in turn. An image, a background
+  or border image, a `video`, a `canvas`, an `iframe` or a form control count
+  only by their own background color or border, as a text field drawn with its
+  default border does: an image may fail to load or be transparent, and a field
+  with neither paints only its value. A shadow or an outline alone does not
+  count. Bare text counts only if its `color` and `-webkit-text-fill-color` are
+  not transparent. Never through a descendant that kept 0.5.0's verdict, nor
+  through content a box clips away, shifted out of it or scrolled out of view.
 
 An element is **plain** when it is an HTML element (not SVG) with `position`
 `static` or `relative` (`static` only, on a `display:contents` element; the top
@@ -178,8 +179,10 @@ None of these reads differently from 0.5.0:
   under a positioned one, a button painted by an SVG icon, a wrapper inside a
   popover or a modal, the box-less wrapper of a modal, a wrapper whose content
   is shifted or scrolled out of an `overflow` box or lies before the page
-  origin, a wrapper whose content sits under a transparent `display:contents`
-  ancestor, a wrapper whose content paints nothing QAI reads (an empty box,
+  origin, a wrapper whose content sits under a transparent ancestor, at rest in
+  the viewport or not (bare text in a box-less element, or overflowing a
+  zero-height block, included), or under a transparent `display:contents` one,
+  a wrapper whose content paints nothing QAI reads (an empty box,
   transparent text, a shadow, a pseudo-element) or may paint nothing (an image,
   loaded or not, a background or border image, a form control with neither
   background color nor border, a color clipped to the padding box or the
@@ -204,6 +207,19 @@ Not covered, as in 0.5.0: content clipped by `clip`, `clip-path`, a `mask` or a
 box of 1×1 pixel (the usual "visually hidden" class), content covered by
 another element, content scrolled out of an inner scroll container. These read
 as visible.
+
+Two costs of the closed-root list, known limits. The list is asked for again on
+every look where a verdict differs from 0.5.0's, even if the page has not
+changed, and one `display:contents` wrapper, collapsed accordion or container
+of floats is enough: measured on ordinary pages of 400 to 1,700 elements with
+one such wrapper, each `observe()` takes 10 to 50 ms longer, a third to a half
+more than with 0.5.0. And Chromium fails to list the closed roots of a page
+whose tree, counted through shadow roots and same-process iframes, is deeper
+than about 150 levels (`DOM.describeNode` hits its nesting limit): every look
+on such a page then falls back to counting every element that can carry a
+shadow root as a host, so nearly every verdict is 0.5.0's again, the collapsed
+accordion and the transparent toast at rest included, and pays the failed list
+each time.
 
 Wrong under the opacity rule, a known limit: the descendants of a transparent
 element at rest in the viewport as above read as hidden even when a reveal is

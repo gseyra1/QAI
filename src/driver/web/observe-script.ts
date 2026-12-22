@@ -488,6 +488,8 @@ export function collectTree(
     legacy: boolean;
     /** Caché, par une règle sûre. */
     hidden: boolean;
+    /** Une opacité nulle sur une boîte HTML : rien n'est montré à travers elle, au repos ou non. */
+    transparent: boolean;
     /** Ce que l'élément transmet à ses enfants : un rognage total au bout d'un chemin simple, une opacité nulle au repos. */
     clip: boolean;
     fade: boolean;
@@ -501,9 +503,14 @@ export function collectTree(
     return judged.kind;
   }
 
-  /** Simple de la racine jusqu'à l'élément inclus, sans frontière. */
+  /**
+   * Simple de la racine jusqu'à l'élément inclus, sans frontière ni élément
+   * transparent : ce que demande la règle qui montre un emballage. Le rognage
+   * lit `kind`, et cache encore sous un élément transparent.
+   */
   function plainPath(judged: Judged): boolean {
-    judged.plain ??= !judged.fenced && kind(judged) === PLAIN && (judged.up === null || plainPath(judged.up));
+    judged.plain ??=
+      !judged.fenced && !judged.transparent && kind(judged) === PLAIN && (judged.up === null || plainPath(judged.up));
     return judged.plain;
   }
 
@@ -585,13 +592,13 @@ export function collectTree(
       rect.width > 0 &&
       rect.height > 0 &&
       (style === null || (style.visibility !== 'hidden' && display !== 'none' && opacity !== 0));
-    const judged: Judged = { el, up, fenced, style, rect, legacy, hidden: false, clip: false, fade: false };
+    // Sans boîte, l'opacité ne s'applique pas ; en SVG, rien n'est supposé.
+    const transparent = opacity === 0 && display !== 'contents' && el.namespaceURI === HTML_NS;
+    const judged: Judged = { el, up, fenced, style, rect, legacy, hidden: false, transparent, clip: false, fade: false };
     const parent = fenced ? null : up;
     const clipped = parent !== null && parent.clip && kind(judged) !== OPAQUE;
     // Une annotation ruby est peinte sous l'opacité nulle d'un ancêtre en ligne.
     const faded = parent !== null && parent.fade && !inTopLayer(el, style) && display !== 'ruby-text' && el.tagName !== 'RT';
-    // Sans boîte, l'opacité ne s'applique pas ; en SVG, rien n'est supposé.
-    const transparent = opacity === 0 && display !== 'contents' && el.namespaceURI === HTML_NS;
     judged.hidden =
       clipped || faded || transparent || (legacy && typeof el.checkVisibility === 'function' && !el.checkVisibility());
     // Une boîte vide qui rogne ? Le test rapide d'abord, la liste blanche ensuite.
