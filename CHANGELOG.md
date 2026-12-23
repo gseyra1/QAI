@@ -324,6 +324,44 @@ a stray key: regenerate them.
   `toString`) crashed `qai check` when its resolution was missing, and a
   capture with such a name read a function before it was captured. Records are
   read by own property only.
+- **`qai resolve` fitted an expectation to the screen.** A check false on the
+  resulting screen went back to the model with the observed value, and the
+  revision to that value was accepted with no warning: "at least two items",
+  generated on a page showing one, was written as `countAtLeast 1`, green on
+  the broken page. Such an expectation now ends **contradicted**: declared by
+  the model, through a new `contradicted` field of the phase B response format,
+  or detected when, within a step, a refused number check is revised onto or
+  past a number the screen showed, a number the expectation states (in digits,
+  or as a capture it names) is replaced by a number it does not state, a count
+  of 2 or more that found nothing is lowered, or a refused number gives way to
+  a check without a number that no longer writes the refused number (or a
+  stated one the screen showed). A count written as a single-number text
+  (`textEquals "2"`) is judged like a number when the expectation states it,
+  and a stated number written among words (`textEquals "Cart 1"`) is judged
+  against a revision to an unstated number. Texts are not judged: a text fit
+  is a known limit, guarded by the prompt only. The step's intent is not read,
+  and number words are not parsed. The step fails at once with
+  `expectation contradicted by the screen: expected …, observed …`, nothing is
+  written for the journey, with or without `--strict`, and the command exits 1.
+  A declaration stands only on evidence: the last check refused for that
+  expectation, read again on the screen, still false there, with its target
+  found and, for `numberEquals`, a number read. A declaration with an empty
+  value, with no refused check before it, or after a check that matched
+  nothing (a search not submitted, a wrong locator) is refused and costs a
+  turn; one whose refused check holds again is sent back. A refused check that
+  shows nothing of its target is reported as "matched nothing on this screen",
+  not "false on this screen", and its retry points to the step's gestures or
+  the check's target rather than to `contradicted`.
+  `GenerateStepReport` gains `contradicted`. The resolution format is
+  unchanged, and so are the phase A response format and the system prompt. See
+  [resolving.md](docs/resolving.md#when-the-screen-contradicts-an-expectation).
+- **Any expectation could be written as `noFailedRequests` or
+  `noConsoleErrors`**, checks that hold on a screen that merely looks wrong.
+  One is now accepted silently only for an expectation that speaks of
+  requests, the network, errors, the console or failures (a short English and
+  French word list, with an error shown on screen, "no error message is
+  displayed", counted as the screen); otherwise it is accepted with a warning,
+  so `--strict` writes nothing.
 
 ## [0.6.0] - 2026-12-22
 

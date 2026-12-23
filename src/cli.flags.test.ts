@@ -553,6 +553,45 @@ describe('iOS command line', () => {
     assert.equal(written.platform, 'ios');
   });
 
+  /**
+   * An expectation false on the screen, then a check revised to what the screen
+   * showed: nothing is written, with or without --strict, and the command says
+   * why.
+   */
+  it('writes nothing and fails when the screen contradicts an expectation', async () => {
+    const provider = join(dir, 'fitting.mjs');
+    const expectation = 'at least two sign-in buttons are shown';
+    const count = (value: number) => ({ check: 'countAtLeast', target: SIGN_IN.primary, value });
+    await writeFile(
+      provider,
+      `const outputs = [
+  { actions: [{ kind: 'click', target: ${JSON.stringify(SIGN_IN)} }], assertions: { ${JSON.stringify(expectation)}: ${JSON.stringify(count(2))} } },
+  { assertions: { ${JSON.stringify(expectation)}: ${JSON.stringify(count(1))} } },
+];
+let calls = 0;
+export default {
+  name: 'fitting',
+  async complete() {
+    return { output: outputs[Math.min(calls++, outputs.length - 1)], usage: { inputTokens: 1, outputTokens: 1 } };
+  },
+};
+`,
+    );
+    const scenario = join(dir, 'contradicted', 'login.qai.yaml');
+    await mkdir(dirname(scenario), { recursive: true });
+    await writeFile(scenario, `id: login\ntitle: Sign in\nsteps:\n  - id: s1\n    do: sign in\n    expect: ${expectation}\n`);
+    const flags = ['resolve', scenario, '--platform', 'ios', '--app', 'com.example.acme', '--appium-url', fake.url, '--provider', provider];
+    const written = join(dir, 'contradicted', '.qai', 'resolutions', 'login.ios.json');
+
+    for (const extra of [[], ['--strict']]) {
+      const { code, out, err } = await cli([...flags, ...extra]);
+      assert.equal(code, 1, `${out}\n${err}`);
+      assert.match(out, /expectation contradicted by the screen: expected "at least two sign-in buttons are shown", observed: expected at least 2, observed 1/);
+      assert.match(err, /incomplete resolution: nothing was written/);
+      await assert.rejects(readFile(written, 'utf8'), { code: 'ENOENT' });
+    }
+  });
+
   it('writes nothing under --strict when a warning remains', async () => {
     const provider = join(dir, 'provider.mjs');
     const scenario = join(dir, 'strict', 'login.qai.yaml');

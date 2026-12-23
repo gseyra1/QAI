@@ -557,6 +557,11 @@ export async function main(argv: string[]): Promise<number> {
           for (const warning of step.warnings) {
             process.stdout.write(`        warning: ${warning}\n`);
           }
+          // Why the step failed: no check was written for it, the screen says
+          // otherwise. Fix the application, or the expectation.
+          for (const contradiction of step.contradicted ?? []) {
+            process.stdout.write(`        ${contradiction}\n`);
+          }
           for (const note of step.notes ?? []) {
             process.stdout.write(`        note: ${note}\n`);
           }

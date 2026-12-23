@@ -42,6 +42,8 @@ import {
   isEmptyOn,
   isVerificationOnly,
 } from '../scenario/types.ts';
+import type { Refusal } from './fit.ts';
+import { FitWatch, refusalOf, showsEvidence } from './fit.ts';
 import { checksMessage, questionMessage, retryMessage, stepMessage, systemPrompt } from './prompt.ts';
 import {
   actionIssue,
@@ -57,6 +59,7 @@ import {
   nameLiteral,
   namedCaptures,
   readsWholeText,
+  speaksOfObservations,
   tautologicalCapture,
   tautologicalCheck,
 } from './proposal.ts';
@@ -107,6 +110,12 @@ export interface GenerateStepReport {
    * s'y arrête pas.
    */
   notes?: string[];
+  /**
+   * Expectations the screen contradicts, declared by the model or detected
+   * when it revised a refused check to what the screen showed. The step is
+   * `failed`: a contradicted expectation is never written as a passing check.
+   */
+  contradicted?: string[];
 }
 
 export interface GenerateResult {
@@ -164,6 +173,7 @@ function asProposal(output: unknown): Proposal | string[] {
 
 function asChecks(output: unknown): Pick<Proposal, 'captures' | 'assertions'> | null {
   if (!isRecord(output)) return null;
+  // `contradicted` is read apart, by `declaredContradictions`.
   return {
     captures: isRecord(output['captures']) ? (output['captures'] as Record<string, CaptureSpec>) : {},
     assertions: isRecord(output['assertions'])
@@ -648,6 +658,10 @@ interface CheckOutcome {
    * ce qui sera retenu si la réponse fait pire.
    */
   questions?: true;
+  /** The checks found false on the screen, with what it showed: see `FitWatch`. */
+  refusals?: { key: string; refusal: Refusal }[];
+  /** `errors` are expectations the screen contradicts: the step ends here. */
+  contradicted?: true;
 }
 
 /**
@@ -672,6 +686,7 @@ function verifyChecks(
 ): CheckOutcome {
   const errors: string[] = [];
   const warnings: string[] = [];
+  const refusals: { key: string; refusal: Refusal }[] = [];
   const produced: Record<string, string> = {};
   const merged: Record<string, string> = { ...bag };
 
@@ -775,6 +790,14 @@ function verifyChecks(
       );
       continue;
     }
+    // Those checks are never false at generation on a screen that merely looks
+    // wrong: written for an expectation about the screen, they pass whatever it
+    // shows. A warning, so that `--strict` writes nothing.
+    if (isObservationCheck(check) && !speaksOfObservations(expectation)) {
+      warnings.push(
+        `assertion "${expectation}" is written as ${check.check}, but it says nothing of requests, errors or the console: that check passes whatever the screen shows — translate it into a check on the screen`,
+      );
+    }
     try {
       // Sur l'arbre montré seulement : acceptée, une vérification lit sur l'arbre
       // complet au moins les éléments qu'elle lit sur l'arbre montré. Sans valeur
@@ -801,7 +824,17 @@ function verifyChecks(
         });
       const result = on(screen.shown);
       if (!result.ok) {
-        errors.push(`assertion "${expectation}" false on this screen: ${result.reason}`);
+        const masked = (text: string): boolean => secrets.redact(text) !== text;
+        const refusal = refusalOf(check, result.reason, screen.shown, merged, masked);
+        // A check that found nothing is a gesture or locator problem, not a
+        // screen that contradicts the expectation: worded apart, so the retry
+        // steers to the gestures instead of inviting a declaration.
+        errors.push(
+          showsEvidence(refusal)
+            ? `assertion "${expectation}" false on this screen: ${result.reason}`
+            : `assertion "${expectation}" matched nothing on this screen: ${result.reason}`,
+        );
+        refusals.push({ key: expectation, refusal });
         continue;
       }
       // An `absent` over an unobserved zone holds only for lack of sight: kept,
@@ -834,7 +867,40 @@ function verifyChecks(
     errors: errors.map((error) => secrets.redact(error)),
     produced,
     warnings: warnings.map((warning) => secrets.redact(warning)),
+    refusals,
   };
+}
+
+/**
+ * What the model declared contradicted by the screen, for the expectations of
+ * the step; a key the scenario does not hold is refused like an invented
+ * assertion.
+ */
+function declaredContradictions(
+  output: unknown,
+  expectations: readonly string[],
+): { contradicted: { key: string; message: string }[]; errors: string[] } {
+  const declared = isRecord(output) ? output['contradicted'] : undefined;
+  if (!isRecord(declared)) return { contradicted: [], errors: [] };
+  const contradicted: { key: string; message: string }[] = [];
+  const errors: string[] = [];
+  for (const [key, shown] of Object.entries(declared)) {
+    if (!expectations.includes(key)) {
+      errors.push(`contradicted "${key}" is not an assertion of the scenario — copy the assertion text exactly as the key`);
+      continue;
+    }
+    // A declaration that states nothing observed is no evidence: a placeholder
+    // copied into every map would otherwise end a step whose check held.
+    if (typeof shown !== 'string' || shown.trim() === '') {
+      errors.push(`contradicted "${key}" says nothing of what the screen shows — say what it shows instead, or leave the key out`);
+      continue;
+    }
+    contradicted.push({
+      key,
+      message: `expectation contradicted by the screen: expected "${key}", observed: ${JSON.stringify(shown.trim())} (declared by the model)`,
+    });
+  }
+  return { contradicted, errors };
 }
 
 /** Voir `tautologicalCheck` : la cible retrouvée par la valeur même qu'elle affirme. */
@@ -1240,6 +1306,8 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
      */
     const challenged = new Set<string>();
     const expectations = expectationsOf(step);
+    /** Every check of this step found false on the screen, and what it showed. */
+    const fits = new FitWatch(Object.keys(step.capture ?? {}));
 
     /** Un tour de précision : une panne n'y coûte rien, la proposition tient déjà. */
     const refine = async (messages: ModelMessage[], responseSchema: Record<string, unknown>): Promise<unknown> => {
@@ -1471,14 +1539,29 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
       // Les captures de cette étape comptent : « contient {{reference}} » peut
       // nommer la valeur qu'on vient de lire. La réécriture est vérifiée comme
       // le reste — c'est la forme versionnée qui doit passer ici.
-      const known = { ...bag, ...verified.produced };
-      const frozen = frozenLiterals(checks.assertions, expectations, known);
+      const read = { ...bag, ...verified.produced };
+      const frozen = frozenLiterals(checks.assertions, expectations, read);
       const sources = frozenSources(checks.captures, step, bag, verified.produced);
       if (frozen.rewritten || sources.rewritten) {
         checks = { captures: sources.captures, assertions: frozen.assertions };
         verified = verify();
       }
       if (verified.errors.length === 0) secrets.addAll(envValuesIn(JSON.stringify(checks)));
+
+      // Judged against the refusals of the earlier turns, before this turn's own
+      // join them: a revision that follows the screen ends the expectation, true
+      // on the screen or not.
+      const current = { ...bag, ...verified.produced };
+      const contradicted = expectations.flatMap((key) => {
+        const check: unknown = checks.assertions[key];
+        if (!isRecord(check) || checkIssue(check, 'check') !== null) return [];
+        const fit = fits.fit(key, check as Check, { expectation: key, bag: current });
+        return fit === null ? [] : [secrets.redact(fit)];
+      });
+      for (const { key, refusal } of verified.refusals ?? []) fits.record(key, refusal);
+      if (contradicted.length > 0) {
+        return { checks, outcome: { errors: contradicted, produced: verified.produced, contradicted: true } };
+      }
 
       const notes = [...sources.notes, ...frozen.notes].map((note) => secrets.redact(note));
       const copied = guardsMask() ? copiedMask([checks.captures, Object.values(checks.assertions)]) : [];
@@ -1508,7 +1591,7 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
       if (!verificationOnly && before !== undefined) {
         for (const key of expectations) {
           const check = checks.assertions[key];
-          if (check === undefined || !holdsOn(check, before, known, checkBase)) continue;
+          if (check === undefined || !holdsOn(check, before, read, checkBase)) continue;
           pending.push({ key, question: alreadyTrueAfter(key, check), warning: staleWarning(key) });
         }
       }
@@ -1548,7 +1631,7 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
     // Une étape qui ne fait que vérifier n'a encore rien proposé : ses
     // manques initiaux sont la question posée au modèle, pas un rejet.
     let proposed = !verificationOnly;
-    while (outcome.errors.length > 0 && used < attempts) {
+    while (outcome.errors.length > 0 && used < attempts && outcome.contradicted !== true) {
       used += 1;
       if (proposed) rejections.push(...outcome.errors);
       const hadProposal = proposed;
@@ -1637,12 +1720,81 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
         continue;
       }
 
+      // The model saw the screen and says it contradicts an expectation: the
+      // step ends here on evidence (see below), whatever check came with it.
+      const declared = declaredContradictions(output, expectations);
+      if (declared.errors.length > 0) {
+        outcome = { errors: declared.errors.map((error) => secrets.redact(error)), produced: {} };
+        continue;
+      }
+      if (declared.contradicted.length > 0) {
+        // A declaration stands only on evidence: the last check refused for its
+        // key, read again on the screen now (a list can still fill after
+        // settling), must still be false there, with its target found and read.
+        // Otherwise the model gives up where its own gestures or locator
+        // produced nothing: the declaration is refused, and costs a turn.
+        const produced = outcome.produced;
+        after = await look(driver);
+        const now = after;
+        const known = { ...bag, ...produced };
+        const masked = (text: string): boolean => secrets.redact(text) !== text;
+        const unmatched = (key: string, reason?: string): string =>
+          `contradicted "${key}": nothing matched your check${reason === undefined ? '' : ` (${reason})`} — fix its locator before declaring a contradiction: a check that finds nothing shows no contradiction`;
+        const holding = declared.contradicted.flatMap(({ key }) => {
+          const last = fits.refused(key).at(-1);
+          if (last === undefined) {
+            return [`contradicted "${key}": no check of yours for it was refused yet — propose one that reads its target first`];
+          }
+          try {
+            const result = evaluateCheck(last.check, {
+              root: now.shown,
+              location: now.location,
+              bag: known,
+              secrets,
+              ...(checkBase !== undefined ? { baseUrl: checkBase } : {}),
+            });
+            if (result.ok) {
+              return [`contradicted "${key}": the check refused earlier now holds, the screen changed since — propose a check for it`];
+            }
+            return showsEvidence(refusalOf(last.check, result.reason, now.shown, known, masked)) ? [] : [unmatched(key, result.reason)];
+          } catch {
+            return [unmatched(key)];
+          }
+        });
+        if (holding.length > 0) {
+          outcome = { errors: holding.map((error) => secrets.redact(error)), produced };
+          continue;
+        }
+        outcome = {
+          errors: declared.contradicted.map(({ message }) => secrets.redact(message)),
+          produced: {},
+          contradicted: true,
+        };
+        break;
+      }
+
       after = await look(driver);
       const assessed = assess(after, candidate);
       ({ checks, outcome } = assessed);
       // La dernière proposition valide : une réponse qui tient, mais
       // interrogée à son tour, la remplace.
       if (assessed.kept !== undefined) kept = assessed.kept;
+    }
+
+    // Never written, and never replaced by a questioned proposal kept from an
+    // earlier turn: the screen contradicts what the step states.
+    if (outcome.contradicted === true) {
+      reports.push({
+        stepId: step.id,
+        intent,
+        status: 'failed',
+        attempts: used,
+        rejections,
+        warnings,
+        contradicted: outcome.errors,
+      });
+      aborted = true;
+      continue;
     }
 
     // La réponse à une question a fait pire, et plus aucun tour ne la répare :
