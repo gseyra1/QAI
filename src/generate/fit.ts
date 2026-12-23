@@ -101,7 +101,7 @@ function valueText(check: Check): string | undefined {
 
 function numbersIn(text: string): number[] {
   // A template's name is not a number the author wrote: "{{price2}}".
-  const plain = text.replace(/\{\{[^}]*\}\}/g, ' ');
+  const plain = text.replace(/\{\{[^{}]*\}\}/g, ' ');
   return (plain.match(NUMBER) ?? []).map((token) => toNumber(token)).filter((value): value is number => value !== null);
 }
 
