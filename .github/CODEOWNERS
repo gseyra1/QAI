@@ -1,0 +1,6 @@
+# Changes to these paths decide what QAI verifies or what runs in CI.
+# The owner reviews each one before merge.
+*.qai.yaml    @gseyra1
+.qai/         @gseyra1
+/.github/     @gseyra1
+/action.yml   @gseyra1

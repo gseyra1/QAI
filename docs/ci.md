@@ -67,6 +67,21 @@ The engine never writes to disk: it returns bytes and a name, the caller decides
 
 Repaired resolutions are rewritten in the runner's working copy. What you do with them is up to you: commit them to the PR branch, or publish them as an artifact. The comment flags the repair; the diff is in the rewritten file. Add `strict: 'true'` if a repair should block the merge instead of passing.
 
+## Protecting the checks
+
+A resolution is the oracle: whoever edits `.qai/resolutions/*.json` or a scenario decides what counts as green. Some edits weaken a check and stay well formed, such as a `numberEquals` on a total replaced by `visible` on its label, or an `absent` aimed at a target that never appears. QAI cannot tell such an edit from a deliberate one: it passes every validation and every replay.
+
+When coding agents or other contributors open pull requests, require a human review on these paths:
+
+```text
+# .github/CODEOWNERS
+*.qai.yaml           @your-org/qa
+.qai/                @your-org/qa
+/.github/workflows/  @your-org/qa
+```
+
+Then turn on **Require review from Code Owners** in the branch protection or ruleset of your default branch. Without it, the pull request that breaks the app can also relax the check that would have caught it.
+
 ## Options
 
 | Input | Default | Role |

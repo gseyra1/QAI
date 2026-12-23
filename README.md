@@ -79,7 +79,7 @@ npx qai resolve qa/checkout.qai.yaml --base-url http://localhost:3000 --provider
 npx qai run qa/ --base-url http://localhost:3000
 ```
 
-Commit both files. The scenario is reviewed like code; the resolution is the cache that makes repairs auditable.
+Commit both files. The scenario is reviewed like code; the resolution is the cache that makes repairs auditable. When agents open pull requests, [require a code owner review](docs/ci.md#protecting-the-checks) on both.
 
 `--provider` and `--states` modules are loaded as **ESM**: name them `.mts` or `.mjs`, or set `"type": "module"` in their `package.json` (`npm init -y` writes `"commonjs"`). A `.ts`/`.mts` module needs Node ≥ 22.18.
 
