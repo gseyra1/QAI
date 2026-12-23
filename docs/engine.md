@@ -112,9 +112,9 @@ reason adds that the target may be inside an unobserved zone, when the step
 asked for zones. `noFailedRequests` and `noConsoleErrors` have no zone on the
 web: the page under test and every page the current step opened or navigated
 are listened to. A tab an earlier step left open is not (it is a zone for
-`absent` only), so a third-party page failing on a timer does not fail later
-steps. The requests a service worker makes are not counted; its console
-messages are, as in 0.6.0.
+`absent` only), even when it reloads or redirects itself, so a third-party
+page failing on a timer does not fail later steps. The requests a service
+worker makes are not counted; its console messages are, as in 0.6.0.
 
 Another page counts as long as it is open, whichever step opened it: QAI
 never closes tabs, so once a step opens a tab (a help link, a payment window),

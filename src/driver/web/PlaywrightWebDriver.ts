@@ -257,7 +257,7 @@ export class PlaywrightWebDriver implements Driver {
   /** Pages whose own listeners are installed. */
   readonly #adopted = new WeakSet<Page>();
   /**
-   * Other pages opened, or whose main frame started a navigation to a new
+   * Other pages opened, or whose main frame a gesture navigated to a new
    * document, since the current step began (see `#stepBegins`), with the
    * time they did: the pages of the current step. `settle` awaits each for
    * at most `LONG_LIVED_MS` from that time, and only their requests, console
@@ -269,12 +269,13 @@ export class PlaywrightWebDriver implements Driver {
    */
   readonly #recent = new Map<Page, number>();
   /**
-   * The current step's gestures are done: the next gesture begins a new
-   * step. The engine calls `takePendingDialogs` exactly once per step, after
-   * the settle that follows its gestures and before its first look, so that
-   * call marks it. A look does not: the engine also looks between two
-   * gestures of one step (a target reached through its fallback, a repair, a
-   * healer's own look), and a popup an earlier gesture of the step opened
+   * The current step's gestures are done: the next resolution or gesture
+   * begins a new step. During a replay the engine calls `takePendingDialogs`
+   * at most once per step, after the settle that follows its gestures and
+   * before the looks of its assertion phase, so that call marks it (`qai
+   * resolve` never calls it, and its whole run is one step). A look does
+   * not: the engine also looks between two gestures of one step (a target
+   * reached through its fallback, a repair, a healer's own look), and a popup an earlier gesture of the step opened
    * must stay awaited and recorded. Nor does a settle: the settle that
    * confirms a negative check comes later within the same step. A step
    * without gestures keeps the pages of the step before it, each awaited
@@ -360,8 +361,11 @@ export class PlaywrightWebDriver implements Driver {
    * What only a page reports: a new document. Every page of the context is
    * adopted, popups included: a popup that loads asks for the longer quiet
    * window too. A page that closes takes its requests in flight with it:
-   * Chromium may never report their end. A page whose navigation turned into
-   * a download shows nothing and is no longer awaited.
+   * Chromium may never report their end. A new tab whose navigation turned
+   * into a download is left without a document (`url() === ''`): it makes no
+   * request, and the filters on that address keep it out of the load wait
+   * and out of the zones. A page that still shows its document and starts a
+   * download stays a page of the step.
    */
   #adopt(page: Page): void {
     if (this.#adopted.has(page)) return;
@@ -375,9 +379,6 @@ export class PlaywrightWebDriver implements Driver {
       if (!this.#awaited(page)) return;
       this.#freshDocument = true;
       this.#lastActivity = Date.now();
-    });
-    page.on('download', () => {
-      this.#recent.delete(page);
     });
     page.once('close', () => {
       this.#lastActivity = Date.now();
@@ -484,10 +485,17 @@ export class PlaywrightWebDriver implements Driver {
       started.set(request, now);
       const page = this.#pageOf(request);
       // A named window or tab that a gesture navigates again opens no new
-      // page: its main frame's navigation request makes it a page of the
-      // current step again. A same-document route change issues no request,
-      // and leaves a tab of an earlier step as it was.
-      if (page !== null && page !== this.#page && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      // page: its main frame's navigation request, started while the gesture
+      // runs, makes it a page of the current step again. A tab of an earlier
+      // step that reloads or redirects itself on its own (a meta refresh, a
+      // timer) stays as it was, and so does a same-document route change.
+      if (
+        this.#acting > 0 &&
+        page !== null &&
+        page !== this.#page &&
+        request.isNavigationRequest() &&
+        request.frame() === page.mainFrame()
+      ) {
         this.#recent.set(page, now);
       }
       if (this.#awaited(page)) this.#lastActivity = now;
@@ -735,6 +743,9 @@ export class PlaywrightWebDriver implements Driver {
   }
 
   async resolve(target: ResolvedTarget): Promise<ResolveOutcome> {
+    // Looking for the step's first target begins the step, as its first
+    // gesture does: the engine resolves, settles and retries before it acts.
+    this.#stepBegins();
     await this.#ensureCollector();
     const { locator, usedFallback, matches } = await this.#pick(target);
 

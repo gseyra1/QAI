@@ -159,6 +159,25 @@ describe('PlaywrightWebDriver: the whole context is observed', () => {
     assert.deepEqual(network.filter((entry) => entry.status === null || entry.status >= 400), []);
   });
 
+  it('keeps recording a popup that shows its document and starts a download itself', async () => {
+    const web = await open('download.html');
+    await web.settle();
+    web.drainObservations();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'link', name: 'Print receipt' } } });
+    await web.settle(10_000);
+    // The receipt asks for its status 400 ms after it loaded.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await web.settle(10_000);
+    const { network, console } = web.drainObservations();
+
+    assert.ok(
+      network.some((entry) => entry.url.endsWith('/missing') && entry.status === 404 && entry.page !== undefined),
+      JSON.stringify(network),
+    );
+    assert.ok(console.some((entry) => entry.text === 'receipt status failed'), JSON.stringify(console));
+  });
+
   it('records no failed request for a popup that closes itself with a request in flight', async () => {
     const web = await open('popup-beacon.html');
     await web.settle();
@@ -226,6 +245,81 @@ describe('PlaywrightWebDriver: the whole context is observed', () => {
     assert.deepEqual(later.network.filter((entry) => entry.page !== undefined), []);
     // It stays a zone.
     assert.ok((await web.observe({ zones: true })).unobserved?.some((zone) => zone.startsWith('other page open')));
+  });
+
+  it("records nothing from an earlier step's tab once the next step looks for its first target", async () => {
+    const web = await open('orders.html');
+    await web.settle();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'link', name: 'Status page' } } });
+    await until(
+      async () => (await web.observe({ zones: true })).unobserved ?? [],
+      (zones) => zones.some((zone) => zone.startsWith('other page open')),
+    );
+    await web.settle(1000);
+    web.takePendingDialogs();
+    web.drainObservations();
+
+    // The engine resolves a step's first target, and may settle, retry and
+    // heal, before its first gesture: the step has begun.
+    assert.equal((await web.resolve({ primary: { role: 'button', name: 'Save' } })).found, true);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    const later = web.drainObservations();
+    assert.deepEqual(later.console.filter((entry) => entry.page !== undefined), []);
+    assert.deepEqual(later.network.filter((entry) => entry.page !== undefined), []);
+  });
+
+  it("records nothing from an earlier step's tab that reloads itself", async () => {
+    const web = await open('orders.html');
+    await web.settle();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'link', name: 'Help center' } } });
+    await until(
+      async () => (await web.observe({ zones: true })).unobserved ?? [],
+      (zones) => zones.some((zone) => zone.startsWith('other page open')),
+    );
+    await web.settle(1000);
+    web.takePendingDialogs();
+    const opening = web.drainObservations();
+    assert.ok(opening.console.some((entry) => entry.text === 'help widget failed' && entry.page !== undefined));
+
+    // The next step begins; the tab reloads itself on its own timer, outside any gesture.
+    assert.equal((await web.resolve({ primary: { role: 'button', name: 'Save' } })).found, true);
+    const tab = browser?.contexts()[0]?.pages().find((page) => page.url().endsWith('/refreshing.html'));
+    assert.ok(tab !== undefined);
+    await until(
+      () => tab.evaluate(() => sessionStorage.getItem('loads')).catch(() => null),
+      (loads) => loads === '2',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    const later = web.drainObservations();
+    assert.deepEqual(later.console.filter((entry) => entry.page !== undefined), []);
+    assert.deepEqual(later.network.filter((entry) => entry.page !== undefined), []);
+  });
+
+  it('records a named window a gesture of a later step navigates again', async () => {
+    const web = await open('named.html');
+    await web.settle();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'button', name: 'Open payment' } } });
+    await until(
+      async () => (await web.observe({ zones: true })).unobserved ?? [],
+      (zones) => zones.some((zone) => zone.startsWith('other page open')),
+    );
+    await web.settle(1000);
+    web.takePendingDialogs();
+    web.drainObservations();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'button', name: 'Retry' } } });
+    await web.settle(10_000);
+
+    const { network } = web.drainObservations();
+    assert.ok(
+      network.some((entry) => entry.url.endsWith('/declined.html') && entry.page !== undefined),
+      JSON.stringify(network),
+    );
   });
 
   it('keeps awaiting and recording a popup an earlier gesture of the step opened, across a look between gestures', async () => {

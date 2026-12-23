@@ -777,8 +777,9 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
      * qu'il croit prouver, et se taire laisserait passer la régression. Read
      * once the gesture's effects have settled: a dialog that a fetch answer or
      * a popup opens comes after the click returns, and consumes the policy.
-     * Called exactly once per step, before its first look: the web driver
-     * takes it as the end of the step's gestures (see `Driver`).
+     * Called at most once per step, before the looks of its assertion phase
+     * (never for a step whose gestures failed: the scenario stops there): the
+     * web driver takes it as the end of the step's gestures (see `Driver`).
      */
     const pending = driver.takePendingDialogs?.() ?? 0;
     if (pending > 0) {

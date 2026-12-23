@@ -61,11 +61,14 @@ are pages of that step (see Changed).
   and closed within it, for `noFailedRequests`, `noConsoleErrors` and the
   watchdogs; a step without gestures keeps the pages of the step before it.
   A tab an earlier step left open is no longer listened to, nor awaited (it
-  stays a zone), so a third-party page failing on a timer does not fail later
-  steps. `settle()` waits for a popup of the current step from its navigation
-  request on, and for its document to load, but not for a tab whose
-  navigation turned into a download. A look between two gestures of one step
-  (a fallback, a repair, a healer) does not end the step. The requests a
+  stays a zone), even when it reloads or redirects itself, so a third-party
+  page failing on a timer does not fail later steps; the next step begins at
+  its first target lookup or gesture. `settle()` waits for a popup of the
+  current step from its navigation request on, and for its document to load,
+  but not for a tab whose navigation turned into a download (a popup that
+  still shows its document and starts a download stays listened to). A look
+  between two gestures of one step (a fallback, a repair, a healer) does not
+  end the step. The requests a
   service worker makes are still not counted, and its console messages still
   are, as in 0.6.0. A request the browser cancels outside the page under test (a
   download in a new tab, a popup closing with a request in flight) is not
@@ -82,7 +85,6 @@ are pages of that step (see Changed).
   to https or apex to www, but also to a sign-in page on another site), and
   the entry's. The init script ran in every frame and page; a third-party
   frame or a tab on any other origin no longer receives the values.
-
 - **The web driver's `settle()` waits for the requests the page started**,
   then for 150 ms with nothing in flight, started or finished (500 ms after a
   page load, the quiet period of `networkidle`), then, as in 0.6.0, for

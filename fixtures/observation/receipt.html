@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Receipt</title></head>
+<body>
+  <h1>Receipt</h1>
+  <script>
+    // A window that starts a download itself, then asks for a status the
+    // server refuses.
+    const link = document.createElement('a');
+    link.href = 'invoice.csv';
+    link.download = 'receipt.csv';
+    document.body.append(link);
+    link.click();
+    setTimeout(() => {
+      fetch('missing').then((answer) => {
+        if (!answer.ok) console.error('receipt status failed');
+      });
+    }, 400);
+  </script>
+</body>
+</html>
