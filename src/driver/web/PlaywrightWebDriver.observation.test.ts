@@ -299,6 +299,36 @@ describe('PlaywrightWebDriver: the whole context is observed', () => {
     assert.deepEqual(later.network.filter((entry) => entry.page !== undefined), []);
   });
 
+  it("records nothing from an earlier step's tab that reloads itself during a later navigate", async () => {
+    const web = await open('orders.html');
+    await web.settle();
+
+    await web.act({ kind: 'click', target: { primary: { role: 'link', name: 'Help center' } } });
+    await until(
+      async () => (await web.observe({ zones: true })).unobserved ?? [],
+      (zones) => zones.some((zone) => zone.startsWith('other page open')),
+    );
+    await web.settle(1000);
+    web.takePendingDialogs();
+    web.drainObservations();
+    const tab = browser?.contexts()[0]?.pages().find((page) => page.url().endsWith('/refreshing.html'));
+    assert.ok(tab !== undefined);
+    // The tab reloads itself 1.5 s after it loaded: within the navigate below.
+    assert.equal(await tab.evaluate(() => sessionStorage.getItem('loads')), '1');
+
+    // A navigate of the page under test cannot reach another window.
+    await web.act({ kind: 'navigate', to: `${server.origin}/slow/orders.html?delay=4000` });
+    await until(
+      () => tab.evaluate(() => sessionStorage.getItem('loads')).catch(() => null),
+      (loads) => loads === '2',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    const later = web.drainObservations();
+    assert.deepEqual(later.console.filter((entry) => entry.page !== undefined), []);
+    assert.deepEqual(later.network.filter((entry) => entry.page !== undefined), []);
+  });
+
   it('records a named window a gesture of a later step navigates again', async () => {
     const web = await open('named.html');
     await web.settle();

@@ -56,14 +56,19 @@ are pages of that step (see Changed).
   from absent checks that could not see everything", never as warnings of a
   watchdog set to `warn`.
 - **Popups and new tabs are listened to.** The requests, console errors and
-  uncaught errors of a popup or a tab the current step opened (or navigated
-  again, as a named window) count for that step, even a window that opened
+  uncaught errors of a popup or a tab the current step opened (or a named
+  window whose navigation started while one of its gestures ran, as a
+  `window.open` or a link in a click handler does; not one a form submitted
+  into it after the click, nor one navigated once an answer came) count for
+  that step, even a window that opened
   and closed within it, for `noFailedRequests`, `noConsoleErrors` and the
   watchdogs; a step without gestures keeps the pages of the step before it.
   A tab an earlier step left open is no longer listened to, nor awaited (it
-  stays a zone), even when it reloads or redirects itself, so a third-party
-  page failing on a timer does not fail later steps; the next step begins at
-  its first target lookup or gesture. `settle()` waits for a popup of the
+  stays a zone), even when it reloads or redirects itself outside a gesture
+  that can reach it (any gesture but `navigate`, `expectDialog` and
+  `scrollTo`), so a third-party page failing on a timer does not fail later
+  steps; the next step begins at its first target lookup or gesture, during a
+  replay and during `qai resolve`. `settle()` waits for a popup of the
   current step from its navigation request on, and for its document to load,
   but not for a tab whose navigation turned into a download (a popup that
   still shows its document and starts a download stays listened to). A look
@@ -79,7 +84,10 @@ are pages of that step (see Changed).
   that comes after the click returned (after a server's answer, from a popup)
   is answered as armed instead of dismissed. An `alert` that comes after the
   gestures returned does not consume the policy, so the warning still says
-  when the confirmation itself disappeared.
+  when the confirmation itself disappeared. `qai resolve` now also calls
+  `takePendingDialogs()` once per step, after the settle that follows the
+  step's gestures: a policy armed for one step and never consumed no longer
+  answers a later step's dialog.
 - **The state's `storage` is written only on the application's origins**:
   the base URL's, the one launch landed on (a base URL that redirects, http
   to https or apex to www, but also to a sign-in page on another site), and

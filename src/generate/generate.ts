@@ -1422,6 +1422,10 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
     }
 
     await driver.settle();
+    // As in a replay: the step's gestures end here, and a dialog policy armed
+    // for them that no dialog consumed (an alert that came after the gesture
+    // consumes none) must not answer a later step's dialog.
+    driver.takePendingDialogs?.();
     let after = await look(driver);
 
     /**

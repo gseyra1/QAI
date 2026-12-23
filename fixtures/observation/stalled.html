@@ -4,9 +4,10 @@
 <body>
   <p>Help</p>
   <script>
-    // With `?stall`: an image that never arrives, so the page never fires load.
+    // With `?stall`: an image that never arrives within a test (the test
+    // server's longest delay), so the page never fires load.
     if (location.search === '?stall') {
-      document.write('<img alt="" src="slow/blank.html?delay=600000">');
+      document.write('<img alt="" src="slow/blank.html?delay=120000">');
     }
   </script>
 </body>

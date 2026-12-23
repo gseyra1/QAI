@@ -257,8 +257,9 @@ export class PlaywrightWebDriver implements Driver {
   /** Pages whose own listeners are installed. */
   readonly #adopted = new WeakSet<Page>();
   /**
-   * Other pages opened, or whose main frame a gesture navigated to a new
-   * document, since the current step began (see `#stepBegins`), with the
+   * Other pages opened, or whose main frame started navigating to a new
+   * document while a gesture that can reach another window ran (see
+   * `#reaching`), since the current step began (see `#stepBegins`), with the
    * time they did: the pages of the current step. `settle` awaits each for
    * at most `LONG_LIVED_MS` from that time, and only their requests, console
    * messages, uncaught errors and dialogs are recorded (`#observed`). A tab
@@ -272,8 +273,8 @@ export class PlaywrightWebDriver implements Driver {
    * The current step's gestures are done: the next resolution or gesture
    * begins a new step. During a replay the engine calls `takePendingDialogs`
    * at most once per step, after the settle that follows its gestures and
-   * before the looks of its assertion phase, so that call marks it (`qai
-   * resolve` never calls it, and its whole run is one step). A look does
+   * before the looks of its assertion phase, so that call marks it; `qai
+   * resolve` calls it once per step too, after the same settle. A look does
    * not: the engine also looks between two gestures of one step (a target
    * reached through its fallback, a repair, a healer's own look), and a popup an earlier gesture of the step opened
    * must stay awaited and recorded. Nor does a settle: the settle that
@@ -284,6 +285,14 @@ export class PlaywrightWebDriver implements Driver {
   #stepEnded = false;
   /** Gestures running: a dialog that comes while none runs came after the gesture returned. */
   #acting = 0;
+  /**
+   * Gestures running that can make the page under test navigate another
+   * window: every kind but `navigate` (a `goto` of the page under test, which
+   * waits for its load), `expectDialog` and `scrollTo`. A tab an earlier step
+   * left open that reloads itself during a `navigate` must not become a page
+   * of the step.
+   */
+  #reaching = 0;
   #baseUrl = '';
   /** File des politiques armées par `expectDialog`, consommées dans l'ordre. */
   readonly #dialogs: { response: 'accept' | 'dismiss'; promptText?: string }[] = [];
@@ -411,7 +420,7 @@ export class PlaywrightWebDriver implements Driver {
     return page === null || page === this.#page || this.#recent.has(page);
   }
 
-  /** A new step begins at the first gesture after the previous step's gestures ended. */
+  /** A new step begins at the first resolution or gesture after the previous step's gestures ended. */
   #stepBegins(): void {
     if (!this.#stepEnded) return;
     this.#stepEnded = false;
@@ -486,11 +495,13 @@ export class PlaywrightWebDriver implements Driver {
       const page = this.#pageOf(request);
       // A named window or tab that a gesture navigates again opens no new
       // page: its main frame's navigation request, started while the gesture
-      // runs, makes it a page of the current step again. A tab of an earlier
-      // step that reloads or redirects itself on its own (a meta refresh, a
-      // timer) stays as it was, and so does a same-document route change.
+      // runs (see `#reaching`), makes it a page of the current step again. A
+      // navigation that starts once the gesture returned (a form submitted
+      // into it, a `window.open` after an answer) does not, nor does a reload
+      // or redirect an earlier step's tab starts outside such a gesture (a
+      // meta refresh, a timer), nor a same-document route change.
       if (
-        this.#acting > 0 &&
+        this.#reaching > 0 &&
         page !== null &&
         page !== this.#page &&
         request.isNavigationRequest() &&
@@ -882,11 +893,14 @@ export class PlaywrightWebDriver implements Driver {
   async act(action: Action): Promise<void> {
     const page = this.#activePage;
     this.#stepBegins();
+    const reaching = action.kind !== 'navigate' && action.kind !== 'expectDialog' && action.kind !== 'scrollTo';
     this.#acting += 1;
+    if (reaching) this.#reaching += 1;
     try {
       await this.#perform(page, action);
     } finally {
       this.#acting -= 1;
+      if (reaching) this.#reaching -= 1;
     }
   }
 
@@ -1031,7 +1045,8 @@ export class PlaywrightWebDriver implements Driver {
   }
 
   takePendingDialogs(): number {
-    // Called once per step, after the settle that follows its gestures.
+    // Called at most once per step, by a replay and by `qai resolve`, after
+    // the settle that follows its gestures.
     this.#stepEnded = true;
     const pending = this.#dialogs.length;
     this.#dialogs.length = 0;
@@ -1049,6 +1064,7 @@ export class PlaywrightWebDriver implements Driver {
     this.#recent.clear();
     this.#stepEnded = false;
     this.#acting = 0;
+    this.#reaching = 0;
     this.#freshDocument = true;
   }
 }

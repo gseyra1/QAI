@@ -360,10 +360,10 @@ export interface Driver {
    * d'avertir : « expectDialog armé, aucun dialogue n'est apparu » signale le
    * plus souvent que le bouton de confirmation a disparu de l'application.
    *
-   * During a replay the engine calls it at most once per step, after the
-   * settle that follows the step's gestures and before the looks of its
-   * assertion phase; never for a step whose gestures failed (the scenario
-   * stops there), and `qai resolve` never calls it. A driver may take it as
+   * The engine calls it at most once per step, during a replay and during
+   * `qai resolve`, after the settle that follows the step's gestures and
+   * before the looks of its assertion phase; never for a step whose gestures
+   * failed (the run stops there). A driver may take it as
    * the end of the step's gestures. The web driver does, to tell the
    * pages of the current step from tabs an earlier step left open; a look
    * cannot tell it, since the engine also looks between two gestures of one

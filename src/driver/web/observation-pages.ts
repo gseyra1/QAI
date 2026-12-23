@@ -11,7 +11,8 @@ import type { AddressInfo } from 'node:net';
  * Routes, the same on both origins:
  * - `/<page>.html`, `/<script>.js`: the fixture file;
  * - `/<name>.csv`: the fixture file, as an attachment (a download);
- * - `/slow/<page>.html?delay=<ms>`: the same page, answered after `delay` ms;
+ * - `/slow/<page>.html?delay=<ms>`: the same page, answered after `delay` ms,
+ *   between 0 and 120000; any other `delay` is answered at once;
  * - `/redirect?to=<address>`: a redirect to that address;
  * - anything else: 404.
  */
@@ -41,7 +42,8 @@ async function handle(url: string): Promise<Answer> {
   let delay = 0;
   if (slow) {
     const asked = Number(parsed.searchParams.get('delay') ?? '0');
-    // Bounded: a test never asks for more than a few seconds.
+    // Bounded (see the routes above): a page that must never finish within a
+    // test asks for the bound itself.
     if (asked >= 0 && asked <= 120_000) delay = asked;
   }
   const missing = { status: 404, body: 'not found', delay, type: 'text/plain' };

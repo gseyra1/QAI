@@ -43,9 +43,15 @@ window is 500 ms, the quiet period `networkidle` demanded: a freshly loaded
 application starts its requests from scripts, with gaps a shorter window could
 fall into. A document still loading is awaited (`load`). "The page" is the
 page under test and every other page of the browser context opened during
-the current step, or whose main frame a gesture of the step navigated to a new
-document, each for at most 5 s from then (a same-document route change does
-not count, nor does a reload or redirect a tab starts on its own): a popup or
+the current step, or whose main frame started navigating to a new document
+while a gesture of the step that can reach another window ran (any gesture but
+`navigate`, `expectDialog` and `scrollTo`: a `window.open` or a link in a click
+handler), each for at most 5 s from then. A same-document route change does
+not count, nor does a navigation that starts once the gesture returned (a form
+submitted into a named window, a `window.open` after an answer: that window
+stays an earlier step's tab), nor a reload or redirect a tab starts on its own
+outside such a gesture (one that happens to coincide with a click of a later
+step does count for that step): a popup or
 a new tab a gesture of the step opened is awaited from its navigation request
 on, before Chromium even creates its page (it does so
 at the first response), and its document must load too. A tab an earlier step
@@ -53,9 +59,9 @@ opened is no longer awaited (a page that polls, or never fires `load`, would
 hold every later settle to its bound), and neither is a new tab whose
 navigation turned into a download (it is left without a document). The web
 driver takes a step to begin at the first resolution or gesture after the
-engine's `takePendingDialogs()`, which the engine calls at most once per step
-during a replay, once the step's gestures have settled (`qai resolve` never
-calls it, and its whole run counts as one step): a look between
+engine's `takePendingDialogs()`, which the engine calls at most once per step,
+during a replay and during `qai resolve`, once the step's gestures have
+settled: a look between
 two gestures of one step (a target reached through its fallback, a repair, a
 healer) does not end the step, and a step without gestures keeps awaiting the
 pages of the step before it, within their 5 s. Requests a service worker makes
@@ -401,11 +407,16 @@ What the application *does* is observed across the whole context: requests,
 console errors, uncaught page errors and native dialogs of the page under
 test and of every page of the current step (a popup or a new tab a gesture
 of the step opened, even a window that opened and closed within it, or a
-named window a gesture of the step navigated again) count for the step
+named window whose main frame started navigating while a gesture of the step
+ran, as a `window.open` or a link in a click handler does) count for the step
 during which they happen. A tab an earlier step left open is no longer
 listened to, though it stays a zone, even when it reloads or redirects
-itself: a page that fails on a timer (a third-party widget retrying, a meta
-refresh) must not fail later steps that never touched it, and its dialogs
+itself outside a gesture, or when a form submitted into it or a navigation it
+starts once an answer came loads it again (its requests, console messages and
+dialogs are then not counted, as in 0.6.0): a page that fails on a timer (a
+third-party widget retrying, a meta refresh) must not fail later steps that
+never touched it, unless its reload happens to start during a click, a fill or
+another gesture that can reach it (never during a `navigate`), and its dialogs
 are dismissed, as 0.6.0 dismissed every dialog outside the page under test. A step without gestures keeps the pages of the step
 before it. Frames were already covered. A
 request the browser cancels (`net::ERR_ABORTED`) outside the page under test
@@ -536,7 +547,8 @@ there is no instant *after* the gesture where one could still answer.
 With no policy armed, the driver dismisses — the previous behaviour, so that
 existing resolutions do not change meaning. A dialog from the page under
 test or from a page of the current step (a popup or tab one of its gestures
-opened, or a named window it navigated again) consumes the armed policy; one
+opened, or a named window whose navigation started while one of its gestures
+ran; not one a form submitted into it after the click) consumes the armed policy; one
 from a tab an earlier step left open is dismissed, as 0.6.0 dismissed every
 dialog outside the page under test. A confirmation a popup asks is answered as
 one the page asks, and so is one asked once a request the click started has

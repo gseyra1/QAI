@@ -110,10 +110,15 @@ holding an `absent` check.
 Positive checks ignore zones: what is not seen fails anyway. Their failure
 reason adds that the target may be inside an unobserved zone, when the step
 asked for zones. `noFailedRequests` and `noConsoleErrors` have no zone on the
-web: the page under test and every page the current step opened or navigated
-are listened to. A tab an earlier step left open is not (it is a zone for
-`absent` only), even when it reloads or redirects itself, so a third-party
-page failing on a timer does not fail later steps. The requests a service
+web: the page under test and every page the current step opened are listened
+to, and so is a named window whose navigation started while one of the step's
+gestures ran (a `window.open` or a link in a click handler). A tab an earlier
+step left open is not (it is a zone for `absent` only), even when a form
+submitted into it or a navigation it starts once an answer came loads it
+again, and even when it reloads or redirects itself outside a gesture, so a
+third-party page failing on a timer does not fail later steps (unless its
+reload happens to start during a click or another gesture that can reach it,
+never during a `navigate`). The requests a service
 worker makes are not counted; its console messages are, as in 0.6.0.
 
 Another page counts as long as it is open, whichever step opened it: QAI
