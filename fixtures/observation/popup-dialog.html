@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Confirmation window</title></head>
+<body>
+  <h1>Order</h1>
+  <button id="delete">Delete</button>
+  <p id="out"></p>
+  <script>
+    document.getElementById('delete').addEventListener('click', () => {
+      window.open('popup-confirm.html', 'confirm', 'width=400,height=300');
+    });
+  </script>
+</body>
+</html>

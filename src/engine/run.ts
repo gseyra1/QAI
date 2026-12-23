@@ -206,6 +206,14 @@ export interface RunInput {
    * rejouer ailleurs que sur la machine qui l'a écrite.
    */
   baseUrl?: string;
+  /**
+   * Strict mode (`--strict`, or `strict` in qai.config.json): an `absent`
+   * check that sees nothing but has unobserved zones in its scope fails with
+   * `cannot prove absence: …` and is looked at again until the assertion
+   * window closes. Without it, the check passes and the step carries that
+   * text as a warning. Drivers that report no zones are unaffected.
+   */
+  strict?: boolean;
 }
 
 /** Partagé avec la génération, qui refuse au modèle ce que le rejeu refuserait. */
@@ -529,19 +537,6 @@ async function performActions(actions: Action[], context: ActionsContext): Promi
     }
   }
 
-  /**
-   * Une politique armée que personne n'a consommée signale presque toujours
-   * que le bouton de confirmation a disparu de l'application : le clic a
-   * réussi, mais sans le dialogue attendu. Le parcours ne prouve alors plus ce
-   * qu'il croit prouver, et se taire laisserait passer la régression.
-   */
-  const pending = context.driver.takePendingDialogs?.() ?? 0;
-  if (pending > 0) {
-    warnings.push(
-      `${pending} expected dialog(s) never appeared: the native confirmation may have disappeared from the application`,
-    );
-  }
-
   return { ok: true, heals, warnings };
 }
 
@@ -566,7 +561,11 @@ function attachObservations(
   // connu du registre. On masque avant que ça n'entre dans le rapport.
   const failed = observations.network
     .filter(isFailed)
-    .map((entry) => ({ ...entry, url: secrets.redact(entry.url) }));
+    .map((entry) => ({
+      ...entry,
+      url: secrets.redact(entry.url),
+      ...(entry.page !== undefined ? { page: secrets.redact(entry.page) } : {}),
+    }));
   if (failed.length > 0) report.network = failed;
 
   const errors = observations.console
@@ -772,6 +771,24 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     await driver.settle();
 
     /**
+     * Une politique armée que personne n'a consommée signale presque toujours
+     * que le bouton de confirmation a disparu de l'application : le clic a
+     * réussi, mais sans le dialogue attendu. Le parcours ne prouve alors plus ce
+     * qu'il croit prouver, et se taire laisserait passer la régression. Read
+     * once the gesture's effects have settled: a dialog that a fetch answer or
+     * a popup opens comes after the click returns, and consumes the policy.
+     * Called at most once per step, before the looks of its assertion phase
+     * (never for a step whose gestures failed: the scenario stops there): the
+     * web driver takes it as the end of the step's gestures (see `Driver`).
+     */
+    const pending = driver.takePendingDialogs?.() ?? 0;
+    if (pending > 0) {
+      outcome.warnings.push(
+        `${pending} expected dialog(s) never appeared: the native confirmation may have disappeared from the application`,
+      );
+    }
+
+    /**
      * Captures puis assertions, sur un écran donné.
      *
      * Les deux vivent dans la même passe parce qu'une assertion peut référencer
@@ -779,10 +796,10 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
      * instant, ce qui serait faux si on rejouait les unes sans les autres.
      */
     const evaluate = (
-      root: UINode,
-      location: string,
+      seen: UISnapshot,
       negativesOnly = false,
-    ): { captureErrors: string[]; failures: AssertionFailure[] } => {
+    ): { captureErrors: string[]; failures: AssertionFailure[]; warnings: string[] } => {
+      const { root, location } = seen;
       // Une capture qui échoue n'interrompt pas l'étape : c'est le plus souvent
       // le symptôme d'une assertion fausse, et masquer celle-ci priverait le
       // rapport de son information la plus utile.
@@ -819,6 +836,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       // À partir d'ici, plus aucune réparation n'est possible : une assertion
       // qui échoue est une régression de l'application, pas un test périmé.
       const failures: AssertionFailure[] = [];
+      const warnings: string[] = [];
       for (const assertion of expectationsOf(step)) {
         const check = cached.assertions?.[assertion];
         if (check === undefined) {
@@ -838,8 +856,11 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
             bag,
             secrets,
             ...(baseUrl !== undefined ? { baseUrl } : {}),
+            ...(seen.unobserved !== undefined ? { unobserved: seen.unobserved } : {}),
+            ...(input.strict === true ? { strict: true } : {}),
           });
           if (!result.ok) failures.push({ assertion, reason: result.reason });
+          else if (result.warning !== undefined) warnings.push(`assertion "${assertion}": ${result.warning}`);
         } catch (error) {
           failures.push({
             assertion,
@@ -850,7 +871,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
         }
       }
 
-      return { captureErrors, failures };
+      return { captureErrors, failures, warnings };
     };
 
     /**
@@ -937,8 +958,15 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       return found;
     };
 
-    let snapshot = await driver.observe();
-    let { captureErrors, failures } = evaluate(snapshot.root, snapshot.location);
+    /**
+     * Zones are asked for only in a step holding an `absent` check, the only
+     * check they change: finding them may cost more than the look itself.
+     * A positive check's failure mentions them when they are known.
+     */
+    const zones = expectationsOf(step).some((assertion) => cached.assertions?.[assertion]?.check === 'absent');
+    const look = (): Promise<UISnapshot> => (zones ? driver.observe({ zones: true }) : driver.observe());
+    let snapshot = await look();
+    let { captureErrors, failures, warnings: checkWarnings } = evaluate(snapshot);
     const deadline = Date.now() + assertTimeoutMs;
     // A window that is not a number (`Number` of an unset variable) acts as
     // no window, as in 0.6.0, never as an endless one.
@@ -966,8 +994,8 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
           Math.min(left() / 2, CONFIRM_MAX_MS),
         );
         await driver.settle(bound);
-        snapshot = await driver.observe();
-        ({ captureErrors, failures } = evaluate(snapshot.root, snapshot.location, true));
+        snapshot = await look();
+        ({ captureErrors, failures, warnings: checkWarnings } = evaluate(snapshot, true));
         confirmed = captureErrors.length === 0 && failures.length === 0;
         continue;
       }
@@ -975,8 +1003,8 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       await sleep(250);
       // Ré-observer rend aussi l'URL courante : une redirection qui arrive
       // après le repos réseau est ainsi vue par les vérifications d'URL.
-      snapshot = await driver.observe();
-      ({ captureErrors, failures } = evaluate(snapshot.root, snapshot.location, positivesHeld));
+      snapshot = await look();
+      ({ captureErrors, failures, warnings: checkWarnings } = evaluate(snapshot, positivesHeld));
     }
 
     /**
@@ -997,7 +1025,9 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     if (observed !== null) sinceGesture = observations;
 
     const watch = runWatchdogs(input.watchdogs, observed, secrets, platform);
-    const warnings = [...outcome.warnings, ...watch.warnings];
+    // The checks' warnings come from the look that closed the step: a zone
+    // that cleared before it (a popup that closed) leaves none.
+    const warnings = [...outcome.warnings, ...checkWarnings, ...watch.warnings];
 
     const broken = failures.length > 0 || captureErrors.length > 0 || watch.failures.length > 0;
     const report: StepReport = {

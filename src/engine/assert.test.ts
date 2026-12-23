@@ -8,6 +8,7 @@ import {
   interpolateLocator,
   readCapture,
   redact,
+  SecretRegistry,
   toNumber,
   usesEnv,
 } from './assert.ts';
@@ -475,5 +476,128 @@ describe('textContains vide', () => {
       reason: 'textContains value is empty: every text contains it, so it proves nothing',
     });
     assert.deepEqual(evaluateCheck(check, on(root, { numero: 'CMD-1' })), { ok: true });
+  });
+});
+
+describe('absent and unobserved zones', () => {
+  const zone = (reason: string, children: UINode[] = [], extra: Partial<UINode> = {}): UINode =>
+    node('group', '', children, { unobserved: reason, ...extra });
+  const alert = { check: 'absent' as const, target: { role: 'alert' as const } };
+  const inCart = { check: 'absent' as const, target: { role: 'alert' as const, within: { role: 'group' as const, name: 'Cart' } } };
+
+  function tree(): UINode {
+    return node('group', 'page', [
+      node('group', 'Cart', [node('button', 'Pay')]),
+      zone('open shadow root of x-promo'),
+    ]);
+  }
+
+  it('passes with no warning when nothing is unobserved', () => {
+    const plain = node('group', 'page', [node('button', 'Pay')]);
+    for (const strict of [false, true]) {
+      assert.deepEqual(evaluateCheck(alert, { ...on(plain), strict }), { ok: true });
+    }
+  });
+
+  it('fails under strict mode, and passes with the same text as a warning without it', () => {
+    const text = 'cannot prove absence: 1 unobserved zone(s): open shadow root of x-promo';
+    assert.deepEqual(evaluateCheck(alert, { ...on(tree()), strict: true }), { ok: false, reason: text });
+    assert.deepEqual(evaluateCheck(alert, on(tree())), { ok: true, warning: text });
+  });
+
+  it('still fails on a visible match, zones or not', () => {
+    const shown = node('group', 'page', [node('alert', 'Declined'), zone('frame content of iframe about:blank')]);
+    for (const strict of [false, true]) {
+      assert.deepEqual(evaluateCheck(alert, { ...on(shown), strict }), { ok: false, reason: '1 element(s) still present' });
+    }
+  });
+
+  it('counts only the zones inside a `within` match, the container included', () => {
+    for (const strict of [false, true]) {
+      assert.deepEqual(evaluateCheck(inCart, { ...on(tree()), strict }), { ok: true });
+    }
+    const hostIsCart = node('group', 'page', [zone('open shadow root of x-cart', [], { name: 'Cart' })]);
+    assert.match(
+      (evaluateCheck(inCart, { ...on(hostIsCart), strict: true }) as { reason: string }).reason,
+      /open shadow root of x-cart/,
+    );
+    const nested = node('group', 'page', [node('group', 'Cart', [node('group', '', [zone('closed shadow root of x-total')])])]);
+    assert.match((evaluateCheck(inCart, { ...on(nested), strict: true }) as { reason: string }).reason, /closed shadow root/);
+  });
+
+  it('counts the whole tree when `within` matches nothing', () => {
+    const lost = { check: 'absent' as const, target: { role: 'alert' as const, within: { role: 'dialog' as const } } };
+    assert.match((evaluateCheck(lost, { ...on(tree()), strict: true }) as { reason: string }).reason, /x-promo/);
+  });
+
+  it("always counts the screen's own zones", () => {
+    const plain = node('group', 'page', [node('group', 'Cart', [node('button', 'Pay')])]);
+    const result = evaluateCheck(inCart, { ...on(plain), unobserved: ['other page open: http://app.test/receipt'], strict: true });
+    assert.deepEqual(result, {
+      ok: false,
+      reason: 'cannot prove absence: 1 unobserved zone(s): other page open: http://app.test/receipt',
+    });
+  });
+
+  it('lists each distinct reason once, with its count, and at most five', () => {
+    const many = node('group', 'page', [
+      ...Array.from({ length: 3 }, () => zone('open shadow root of x-card')),
+      ...Array.from({ length: 6 }, (_, index) => zone(`frame content of iframe http://app.test/${index}`)),
+    ]);
+    const reason = (evaluateCheck(alert, { ...on(many), strict: true }) as { reason: string }).reason;
+    assert.equal(
+      reason,
+      'cannot prove absence: 9 unobserved zone(s): open shadow root of x-card (×3); frame content of iframe http://app.test/0; ' +
+        'frame content of iframe http://app.test/1; frame content of iframe http://app.test/2; frame content of iframe http://app.test/3; and 2 more',
+    );
+  });
+
+  it('masks a known secret in the warning', () => {
+    const leaky = node('group', 'page', [zone('frame content of iframe http://app.test/?token=s3cr3t-value')]);
+    const secrets = new SecretRegistry();
+    secrets.add('s3cr3t-value');
+    const result = evaluateCheck(alert, { ...on(leaky), secrets });
+    assert.equal(result.ok, true);
+    assert.doesNotMatch((result as { warning: string }).warning, /s3cr3t-value/);
+  });
+
+  it('hints, on a failing positive check, that the target may be in a zone; never on a passing one', () => {
+    const visible = { check: 'visible' as const, target: { role: 'alert' as const, name: 'Declined' } };
+    assert.deepEqual(evaluateCheck(visible, on(tree())), {
+      ok: false,
+      reason: 'no element matches the target; the target may be inside an unobserved zone: open shadow root of x-promo',
+    });
+    const pay = { check: 'visible' as const, target: { role: 'button' as const, name: 'Pay' } };
+    assert.deepEqual(evaluateCheck(pay, on(tree())), { ok: true });
+    const outside = { check: 'visible' as const, target: { role: 'alert' as const, within: { role: 'group' as const, name: 'Cart' } } };
+    assert.deepEqual(evaluateCheck(outside, on(tree())), { ok: false, reason: 'no element matches the target' });
+  });
+
+  it('never matches an anchor kept only to mark its zone', () => {
+    // Not visible, no child: a tree read without zones would not hold it.
+    const marker = zone('open shadow root of x-badge', [], { name: 'Badge', state: { visible: false } });
+    const root = node('group', 'page', [marker, node('group', 'Badge', [node('text', 'New')])]);
+    assert.deepEqual(matchNodes(root, { role: 'group', name: 'Badge' }).map((each) => each.children.length), [1]);
+    assert.deepEqual(evaluateCheck({ check: 'countAtLeast', target: { role: 'group', name: 'Badge' }, value: 2 }, on(root)), {
+      ok: false,
+      reason: 'expected at least 2, observed 1; the target may be inside an unobserved zone: open shadow root of x-badge',
+    });
+  });
+
+  it('never matches an invisible node kept only for the anchors under it', () => {
+    // Three results hidden by a regression, each holding an icon component:
+    // read without zones, each invisible item is an invisible leaf, dropped.
+    const hidden = { visible: false };
+    const item = (): UINode => node('listitem', '', [zone('open shadow root of x-icon', [], { state: hidden })], { state: hidden });
+    const root = node('group', 'page', [node('list', '', [item(), item(), item()], { state: hidden })]);
+    const count = { check: 'countAtLeast' as const, target: { role: 'listitem' as const }, value: 3 };
+    assert.deepEqual(evaluateCheck(count, on(root)), {
+      ok: false,
+      reason: 'expected at least 3, observed 0; the target may be inside an unobserved zone: open shadow root of x-icon (×3)',
+    });
+    assert.deepEqual(matchNodes(root, { role: 'list' }), []);
+    // A visible child keeps the node in any tree, zones or not.
+    const shown = node('group', 'page', [node('listitem', '', [node('text', 'Kept'), zone('open shadow root of x-icon', [], { state: hidden })], { state: hidden })]);
+    assert.equal(matchNodes(shown, { role: 'listitem' }).length, 1);
   });
 });

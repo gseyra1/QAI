@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>New tab</title></head>
+<body>
+  <h1>Checkout</h1>
+  <!-- `?delay=<ms>`: how long the new tab's document takes to answer. -->
+  <a id="pay" target="_blank">Pay</a>
+  <script>
+    const delay = new URLSearchParams(location.search).get('delay') ?? '800';
+    document.getElementById('pay').href = 'slow/popup-alert.html?delay=' + delay;
+  </script>
+</body>
+</html>

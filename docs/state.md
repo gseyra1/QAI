@@ -42,7 +42,7 @@ Node ≥ 22.18.
 |---|---|---|
 | `cookies` | set on the browser context | refused when non-empty |
 | `cookies[].secure` · `.sameSite` | attributes of the cookie | — |
-| `storage` | written to `localStorage`, before and after navigation | refused when non-empty |
+| `storage` | written to `localStorage`, before and after navigation, on documents of these origins only: the base URL's, the one launch landed on after redirects (http to https, apex to www, but also a sign-in page on another site the base URL redirects to), and the entry's; never a frame or a tab on any other origin | refused when non-empty |
 | `entry` | forced entry point | opened as a deep link |
 
 On iOS there is no cookie jar or local storage to write: a session must come

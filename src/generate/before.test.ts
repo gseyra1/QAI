@@ -1719,3 +1719,60 @@ steps:
     assert.ok(result.steps[0]?.warnings.some((w) => w.includes('cannot fail')), JSON.stringify(result.steps));
   });
 });
+
+describe('step boundaries for the driver', () => {
+  /** Logs the calls whose order sets a step's boundaries. */
+  class LoggingDriver extends StagedDriver {
+    readonly log: string[] = [];
+    override readonly capabilities: Capabilities = {
+      hover: true,
+      swipe: false,
+      navigateByUrl: true,
+      deepLink: true,
+      dialogs: true,
+    };
+
+    override async settle(): Promise<void> {
+      this.log.push('settle');
+    }
+
+    override async act(action: Action): Promise<void> {
+      await super.act(action);
+      this.log.push(action.kind);
+    }
+
+    takePendingDialogs(): number {
+      this.log.push('takePendingDialogs');
+      return 0;
+    }
+  }
+
+  it("ends each step's gestures with takePendingDialogs, so a policy armed for one step never answers the next step's dialog", async () => {
+    const driver = new LoggingDriver(shop);
+    const ARM: Action = { kind: 'expectDialog', response: 'accept' };
+    const DECLINE: Action = { kind: 'expectDialog', response: 'dismiss' };
+    const provider = new ScriptedProvider([
+      { actions: [ARM, ADD], assertions: { 'one item': ONE } },
+      { actions: [DECLINE, ADD], assertions: { 'two items': TWO } },
+    ]);
+    const scenario = parseScenario(`
+id: t
+title: t
+steps:
+  - id: s1
+    do: save
+    expect: one item
+  - id: s2
+    do: save again
+    expect: two items
+`);
+    const result = await generateResolution({ scenario, driver, provider });
+
+    assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+    const second = driver.log.lastIndexOf('expectDialog');
+    const ended = driver.log.indexOf('takePendingDialogs');
+    assert.ok(ended !== -1 && ended < second, driver.log.join(', '));
+    assert.equal(driver.log[ended - 1], 'settle', driver.log.join(', '));
+    assert.equal(driver.log.filter((call) => call === 'takePendingDialogs').length, 2, driver.log.join(', '));
+  });
+});

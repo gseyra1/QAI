@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frames and storage</title></head>
+<body>
+  <h1>Account</h1>
+  <!-- `?port=<n>`: the port of the third-party origin, served as localhost. -->
+  <iframe id="own" title="Own" src="blank.html" width="200" height="60"></iframe>
+  <iframe id="third" title="Third party" width="200" height="60"></iframe>
+  <script>
+    const port = Number(new URLSearchParams(location.search).get('port'));
+    if (Number.isInteger(port) && port > 0 && port < 65536) document.getElementById('third').src = 'http://localhost:' + port + '/blank.html';
+  </script>
+</body>
+</html>

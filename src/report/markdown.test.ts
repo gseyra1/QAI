@@ -122,6 +122,35 @@ describe('markdown report', () => {
     assert.doesNotMatch(markdown, /watchdog/);
   });
 
+  it('explains warnings from absent checks over unobserved zones apart, never as watchdog warnings', () => {
+    const markdown = formatMarkdown(
+      suite(
+        [
+          {
+            scenarioId: 'checkout',
+            resolutionPath: 'r.json',
+            report: scenario({
+              steps: [
+                {
+                  stepId: 's2',
+                  intent: 'pay',
+                  status: 'passed',
+                  failures: [],
+                  warnings: ['assertion "no error is shown": cannot prove absence: 1 unobserved zone(s): open shadow root of x-notice'],
+                  durationMs: 12,
+                },
+              ],
+            }),
+          },
+        ],
+        'passed',
+      ),
+    );
+
+    assert.match(markdown, /> 1 warning\(s\) from `absent` checks that could not see everything: scope them with `within`, or replay with `--strict` to fail them\./);
+    assert.doesNotMatch(markdown, /watchdog/);
+  });
+
   it('details a failure, with the assertion and the screenshot', () => {
     const markdown = formatMarkdown(
       suite(

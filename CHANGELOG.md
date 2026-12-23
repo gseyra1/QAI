@@ -15,8 +15,84 @@ started (a toast during a slow refetch) can be gone by the first look, where
 with `absent`, `noFailedRequests` or `noConsoleErrors` looks at those checks a
 second time, so it takes longer when it passes.
 
+On the web, `absent` no longer passes silently over what the driver does not
+read (the content of shadow roots, frames, and every other open tab or
+window): under `--strict` it fails, otherwise it passes with a warning. What popups and new tabs request,
+log or throw now counts for the step during which it happens, while they
+are pages of that step (see Changed).
+
 ### Changed
 
+- **`absent` cannot pass silently over an unobserved zone.** The web driver
+  reads the light DOM of the page under test only: not what an open or closed
+  shadow root holds of its own, not what a visible frame shows, not another
+  page, not what a script appends after `<body>`. It now marks those as
+  unobserved zones. Another tab or window counts as long as it is open,
+  whichever step or gesture opened it (a named window a later step navigates
+  again included): QAI never closes tabs, so once a step opens one, every
+  later `absent` check warns, or fails under strict mode. A new tab whose
+  navigation turned into a download is not a zone. A reason shows an
+  address as its origin and path, without the query or the fragment. When an `absent` check sees
+  nothing but a zone lies in the scope it searches (inside its `within`
+  container, or anywhere when it has no `within` or the container is not
+  found), it fails under `--strict` (or `strict` in `qai.config.json`) with
+  `cannot prove absence: N unobserved zone(s): …`, and is looked at again
+  within the assertion window, so a zone that clears lets it pass. Without
+  strict mode it passes, and the step carries the same text as a warning in
+  the text, markdown and JUnit reports. Expect strict failures on pages built
+  from web components or holding a visible iframe wherever an `absent` check
+  searches them; scope such a check with `within`. Hidden, transparent,
+  zero-size, collapsed or undisplayed frames, open shadow roots that are empty
+  or only slot the host's children, and hosts under `display: none` are not
+  zones; a closed shadow root always is, its content cannot be read. Positive checks are unchanged; their failure reason now says when
+  the target may be inside a zone.
+- **`qai resolve` shows the model the zones** (`[unobserved]` on the anchor,
+  and one summary line), and a proposed `absent` with a zone in its scope is
+  kept with a warning, so `qai resolve --strict` writes nothing. The summary
+  line tells the model to scope an `absent` check away from the zones with
+  `within`. On a page without zones, the model receives exactly what it
+  received before.
+- **The text and markdown reports explain zone warnings apart**: "warning(s)
+  from absent checks that could not see everything", never as warnings of a
+  watchdog set to `warn`.
+- **Popups and new tabs are listened to.** The requests, console errors and
+  uncaught errors of a popup or a tab the current step opened (or a named
+  window whose navigation started while one of its gestures ran, as a
+  `window.open` or a link in a click handler does; not one a form submitted
+  into it after the click, nor one navigated once an answer came) count for
+  that step, even a window that opened
+  and closed within it, for `noFailedRequests`, `noConsoleErrors` and the
+  watchdogs; a step without gestures keeps the pages of the step before it.
+  A tab an earlier step left open is no longer listened to, nor awaited (it
+  stays a zone), even when it reloads or redirects itself outside a gesture
+  that can reach it (any gesture but `navigate`, `expectDialog` and
+  `scrollTo`), so a third-party page failing on a timer does not fail later
+  steps; the next step begins at its first target lookup or gesture, during a
+  replay and during `qai resolve`. `settle()` waits for a popup of the
+  current step from its navigation request on, and for its document to load,
+  but not for a tab whose navigation turned into a download (a popup that
+  still shows its document and starts a download stays listened to). A look
+  between two gestures of one step (a fallback, a repair, a healer) does not
+  end the step. The requests a
+  service worker makes are still not counted, and its console messages still
+  are, as in 0.6.0. A request the browser cancels outside the page under test (a
+  download in a new tab, a popup closing with a request in flight) is not
+  counted as failed.
+- **A dialog a popup of the step opens consumes the policy `expectDialog` armed**,
+  instead of being dismissed. The warning "expected dialog(s) never appeared"
+  is now decided once the step's gestures have settled, so a confirmation
+  that comes after the click returned (after a server's answer, from a popup)
+  is answered as armed instead of dismissed. An `alert` that comes after the
+  gestures returned does not consume the policy, so the warning still says
+  when the confirmation itself disappeared. `qai resolve` now also calls
+  `takePendingDialogs()` once per step, after the settle that follows the
+  step's gestures: a policy armed for one step and never consumed no longer
+  answers a later step's dialog.
+- **The state's `storage` is written only on the application's origins**:
+  the base URL's, the one launch landed on (a base URL that redirects, http
+  to https or apex to www, but also to a sign-in page on another site), and
+  the entry's. The init script ran in every frame and page; a third-party
+  frame or a tab on any other origin no longer receives the values.
 - **The web driver's `settle()` waits for the requests the page started**,
   then for 150 ms with nothing in flight, started or finished (500 ms after a
   page load, the quiet period of `networkidle`), then, as in 0.6.0, for
@@ -55,8 +131,31 @@ second time, so it takes longer when it passes.
   step whose target is missing gets slower. Library users can change the bound
   with `resolveTimeoutMs` in `runScenario`.
 
+### Added
+
+- **Unobserved zones in the driver contract**, all optional:
+  `ObserveOptions.zones` (the engine asks for zones, only in a step holding an
+  `absent` check and on every look of `qai resolve`), `UINode.unobserved` (on
+  the anchor, a free-text reason) and `UISnapshot.unobserved` (zones with no
+  anchor). A driver that reports nothing behaves as before. See
+  `docs/driver.md`, "What the web driver does not observe".
+- `RunInput.strict` and `SuiteInput.strict`, for the strict `absent` above.
+- `NetworkEntry.page` and `ConsoleEntry.page`: the address of the page an
+  entry comes from, when it is not the page under test. A known secret in it
+  is masked in the report, as in `url`.
+- `ObserveOptions` is exported from the package.
+
 ### Fixed
 
+- **False green: `absent` passed over an alert in a shadow root, a frame or a
+  new tab** the driver does not read (see Changed): it now warns, or fails
+  under `--strict`.
+- **False green: a popup's failed requests and console errors were not
+  seen** by `noFailedRequests`, `noConsoleErrors` and the watchdogs.
+- **False red: a confirmation asked by a popup, or once a request the click
+  started has answered, was dismissed** although `expectDialog` had armed an
+  answer. A confirmation a timer asks later than the quiet window after the
+  click, with no request in between, is still dismissed.
 - **False green: `absent` passed before the application reacted.** After a
   click that starts a fetch, `settle()` returned at once when the page had
   already been idle since it loaded, so an error rendered by the answer came

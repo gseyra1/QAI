@@ -584,15 +584,21 @@ interface Look {
    * comme en 0.5.0, élagué seulement, et tout se juge sur cet arbre-là.
    */
   full?: UINode;
+  /** The zones of the screen as a whole (`UISnapshot.unobserved`). */
+  unobserved?: string[];
 }
 
+/**
+ * Every look of `resolve` asks for unobserved zones: the model is told what
+ * it cannot see, and a proposed `absent` with a zone in its scope is warned.
+ */
 async function look(driver: Driver): Promise<Look> {
   if (!derivesPruned(driver)) {
-    const { location, root } = await driver.observe({ interactiveOnly: true });
-    return { location, shown: root };
+    const { location, root, unobserved } = await driver.observe({ interactiveOnly: true, zones: true });
+    return { location, shown: root, ...(unobserved !== undefined ? { unobserved } : {}) };
   }
-  const { location, root } = await driver.observe();
-  return { location, shown: pruneInteractive(root), full: root };
+  const { location, root, unobserved } = await driver.observe({ zones: true });
+  return { location, shown: pruneInteractive(root), full: root, ...(unobserved !== undefined ? { unobserved } : {}) };
 }
 
 /** Les arbres d'un regard : celui du modèle, puis celui du rejeu s'il est lu. */
@@ -782,12 +788,16 @@ function verifyChecks(
           bag: merged,
           secrets,
           ...(baseUrl !== undefined ? { baseUrl } : {}),
+          ...(screen.unobserved !== undefined ? { unobserved: screen.unobserved } : {}),
         });
       const result = on(screen.shown);
       if (!result.ok) {
         errors.push(`assertion "${expectation}" false on this screen: ${result.reason}`);
         continue;
       }
+      // An `absent` over an unobserved zone holds only for lack of sight: kept,
+      // but warned, so `resolve --strict` writes nothing.
+      if (result.warning !== undefined) warnings.push(`assertion "${expectation}": ${result.warning}`);
       if (
         screen.full !== undefined &&
         'target' in check &&
@@ -1241,7 +1251,7 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
                   type: 'text',
                   text: stepMessage({
                     intent,
-                    tree: renderTree(before.shown),
+                    tree: renderTree(before.shown, before.unobserved),
                     location: before.location,
                     expectations: expectationsOf(step),
                     captures: step.capture ?? {},
@@ -1412,6 +1422,10 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
     }
 
     await driver.settle();
+    // As in a replay: the step's gestures end here, and a dialog policy armed
+    // for them that no dialog consumed (an alert that came after the gesture
+    // consumes none) must not answer a later step's dialog.
+    driver.takePendingDialogs?.();
     let after = await look(driver);
 
     /**
@@ -1537,7 +1551,7 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
             {
               type: 'text',
               text: checksMessage({
-                tree: renderTree(after.shown),
+                tree: renderTree(after.shown, after.unobserved),
                 location: after.location,
                 expectations: expectationsOf(step),
                 captures: step.capture ?? {},
@@ -1756,7 +1770,7 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
                 '',
                 'Current screen:',
                 '',
-                renderTree(after.shown),
+                renderTree(after.shown, after.unobserved),
                 '',
                 `What you proposed: ${JSON.stringify({ captures: doubted })}`,
               ].join('\n'),

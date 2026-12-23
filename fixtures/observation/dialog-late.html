@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Late confirmation</title></head>
+<body>
+  <h1>Order</h1>
+  <button id="delete">Delete</button>
+  <p id="out"></p>
+  <script>
+    // The native confirmation comes once a request the click started has answered.
+    document.getElementById('delete').addEventListener('click', () => {
+      fetch('slow/blank.html?delay=300').then(() => {
+        document.getElementById('out').textContent = confirm('Delete the order?') ? 'Deleted' : 'Kept';
+      });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Outside the body</title></head>
+<body>
+  <h1>Checkout</h1>
+  <script>
+    // A widget script appends its notice to the document element, after the body.
+    const notice = document.createElement('div');
+    notice.setAttribute('role', 'alert');
+    notice.textContent = 'Payment declined';
+    document.documentElement.append(notice);
+    // Undisplayed: shows nothing.
+    const hidden = document.createElement('div');
+    hidden.style.display = 'none';
+    document.documentElement.append(hidden);
+  </script>
+</body>
+</html>

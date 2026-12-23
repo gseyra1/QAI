@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>No confirmation</title></head>
+<body>
+  <h1>Order</h1>
+  <button id="delete">Delete</button>
+  <p id="out"></p>
+  <script>
+    // Deletes at once, with no confirmation, then informs once the server answered.
+    document.getElementById('delete').addEventListener('click', () => {
+      document.getElementById('out').textContent = 'Deleted';
+      fetch('slow/blank.html?delay=1000').then(() => alert('Order deleted'));
+    });
+  </script>
+</body>
+</html>

@@ -1327,3 +1327,104 @@ describe('runScenario — format v3', () => {
     assert.equal(report.status, 'passed', JSON.stringify(report.steps[0]?.failures));
   });
 });
+
+/** A driver whose screen holds an unobserved zone for its first `zoned` looks. */
+class ZoneDriver extends FakeDriver {
+  readonly asked: (boolean | undefined)[] = [];
+  readonly #zoned: number;
+  readonly #global: string[] | undefined;
+
+  constructor(zoned: number, global?: string[]) {
+    super(TREE);
+    this.#zoned = zoned;
+    this.#global = global;
+  }
+
+  override async observe(options?: { zones?: boolean }): Promise<UISnapshot> {
+    this.asked.push(options?.zones);
+    const snapshot = await super.observe();
+    if (options?.zones !== true || this.asked.length > this.#zoned) return snapshot;
+    const zone = node('group', '', [], { unobserved: 'open shadow root of x-notice' });
+    return {
+      ...snapshot,
+      root: { ...snapshot.root, children: [...snapshot.root.children, zone] },
+      ...(this.#global !== undefined ? { unobserved: this.#global } : {}),
+    };
+  }
+}
+
+describe('unobserved zones in replay', () => {
+  function journey(check: 'absent' | 'visible'): { scenario: Scenario; resolution: Resolution } {
+    return {
+      scenario: { id: 'z', title: 'Zones', steps: [{ id: 's1', do: 'add', expect: 'it holds' }, { id: 's2', expect: 'the price shows' }] },
+      resolution: {
+        scenario: 'z',
+        platform: 'web',
+        recordedAt: '2026-12-22T00:00:00Z',
+        steps: {
+          s1: {
+            actions: [{ kind: 'click', target: { primary: { role: 'button', name: 'Ajouter au panier' } } }],
+            assertions: { 'it holds': { check, target: { role: 'alert' } } },
+          },
+          s2: { actions: [], assertions: { 'the price shows': { check: 'visible', target: { role: 'text', name: '129,00 €' } } } },
+        },
+      },
+    };
+  }
+
+  it('asks for zones only in a step holding an absent check', async () => {
+    const driver = new ZoneDriver(Infinity);
+    await runScenario({ ...journey('absent'), driver, assertTimeoutMs: 0 });
+
+    assert.ok(driver.asked.length >= 3, JSON.stringify(driver.asked));
+    // s1's looks (first and confirming) ask; s2's does not.
+    assert.deepEqual(driver.asked.slice(0, -1).every((zones) => zones === true), true);
+    assert.equal(driver.asked.at(-1), undefined);
+  });
+
+  it('fails absent under strict mode while the zone stays', async () => {
+    const driver = new ZoneDriver(Infinity);
+    const report = await runScenario({ ...journey('absent'), driver, assertTimeoutMs: 600, strict: true });
+
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(report.steps[0]?.failures, [
+      { assertion: 'it holds', reason: 'cannot prove absence: 1 unobserved zone(s): open shadow root of x-notice' },
+    ]);
+    // Looked at again within the window: a zone may clear.
+    assert.ok(driver.asked.length > 2, JSON.stringify(driver.asked));
+  });
+
+  it('passes under strict mode once a transient zone clears', async () => {
+    const driver = new ZoneDriver(2);
+    const report = await runScenario({ ...journey('absent'), driver, assertTimeoutMs: 2000, strict: true });
+
+    assert.equal(report.status, 'passed', JSON.stringify(report.steps));
+    assert.equal(report.steps[0]?.warnings, undefined);
+  });
+
+  it('passes without strict mode, with the reason as a warning', async () => {
+    const report = await runScenario({ ...journey('absent'), driver: new ZoneDriver(Infinity, ['other page open: http://test/receipt']), assertTimeoutMs: 0 });
+
+    assert.equal(report.status, 'passed');
+    assert.deepEqual(report.steps[0]?.warnings, [
+      'assertion "it holds": cannot prove absence: 2 unobserved zone(s): open shadow root of x-notice; other page open: http://test/receipt',
+    ]);
+    assert.equal(report.steps[1]?.warnings, undefined);
+  });
+
+  it('leaves no warning when the zone cleared before the look that closed the step', async () => {
+    const report = await runScenario({ ...journey('absent'), driver: new ZoneDriver(1), assertTimeoutMs: 0 });
+
+    assert.equal(report.status, 'passed');
+    assert.equal(report.steps[0]?.warnings, undefined);
+  });
+
+  it('does not change a step without an absent check, strict or not', async () => {
+    for (const strict of [false, true]) {
+      const driver = new ZoneDriver(Infinity);
+      const report = await runScenario({ ...journey('visible'), driver, assertTimeoutMs: 0, strict });
+      assert.equal(report.steps[0]?.failures[0]?.reason, 'no element matches the target');
+      assert.ok(driver.asked.every((zones) => zones === undefined));
+    }
+  });
+});

@@ -24,7 +24,8 @@ const INTERACTIVE: ReadonlySet<Role> = new Set<Role>([
  * aucun champ ne dépend du mode : une feuille non rendue tombe, un emballage sans
  * nom, non interactif et à enfant unique s'efface devant cet enfant et lui lègue
  * son identifiant de test, un nœud sans enfant, sans nom ni rôle interactif tombe
- * (un `group` nommé aussi). Les identifiants sont attribués à chaque élément
+ * (un `group` nommé aussi) ; l'ancre d'une zone non observée (`unobserved`) est
+ * toujours gardée, jamais aplatie. Les identifiants sont attribués à chaque élément
  * parcouru, élagué ou non : un même élément porte le même sur les deux arbres. Les
  * rejouer ici sur l'arbre complet rend donc exactement l'arbre élagué du même
  * instant, ce que des tests vérifient sur chaque page de démonstration et chaque
@@ -47,14 +48,17 @@ function prunedChildren(node: UINode): UINode[] {
 
 function pruned(node: UINode): UINode | null {
   const children = prunedChildren(node);
-  if (!node.state.visible && children.length === 0) return null;
+  // The anchor of an unobserved zone is never pruned nor flattened: it is what
+  // tells the model, and `absent`, that something here is not read.
+  const zone = node.unobserved !== undefined;
+  if (!node.state.visible && children.length === 0 && !zone) return null;
 
   const only = children[0];
-  if (only !== undefined && children.length === 1 && node.name === '' && !INTERACTIVE.has(node.role)) {
+  if (only !== undefined && children.length === 1 && node.name === '' && !INTERACTIVE.has(node.role) && !zone) {
     return node.testId !== undefined && only.testId === undefined ? { ...only, testId: node.testId } : only;
   }
 
-  if (INTERACTIVE.has(node.role) || children.length > 0 || (node.name.length > 0 && node.role !== 'group')) {
+  if (zone || INTERACTIVE.has(node.role) || children.length > 0 || (node.name.length > 0 && node.role !== 'group')) {
     return { ...node, children };
   }
   return null;

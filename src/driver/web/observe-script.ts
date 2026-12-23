@@ -29,6 +29,13 @@ export function collectTree(
      * descendant ailleurs.
      */
     action?: boolean;
+    /**
+     * Mark the anchors of unobserved zones (`UINode.unobserved`): a host whose
+     * open shadow root holds content of its own, a host listed in `closed`, a
+     * frame owner. Without it, no node carries the field: the tree is exactly
+     * the one read without zones.
+     */
+    zones?: boolean;
   },
 ): UINode {
   const INTERACTIVE: ReadonlySet<Role> = new Set<Role>([
@@ -822,6 +829,81 @@ export function collectTree(
     return judged;
   }
 
+  /**
+   * Unobserved zones (`options.zones`). The walk reads `el.children` only: what
+   * a shadow root holds of its own, and what a frame shows, are in no node. A
+   * zone is reported on its anchor when the anchor could be rendered, so that
+   * the engine refuses to prove `absent` over it.
+   *
+   * - A frame owner (`iframe`, `frame`, an `object` or `embed` with a source)
+   *   shows its document inside its own box only: it counts when its v0.6.0
+   *   verdict is visible, `visibility` is `visible`, the box inside its
+   *   borders is not empty, and the box is not wholly before the origin of
+   *   the page. Hidden, transparent,
+   *   zero-size, clipped or undisplayed frames show nothing.
+   * - A shadow host counts unless `display:none` sits on it or on an ancestor.
+   *   Nothing else proves its shadow content hidden: a fixed-position or
+   *   top-layer element inside it escapes a clipping or transparent ancestor,
+   *   and a `display:contents` host has no box and still shows its content.
+   *   An open root counts only if it holds content of its own: an element
+   *   other than a style or script, text, or the fallback of a slot that has
+   *   nothing assigned. A root that only slots the host's children shows
+   *   nothing the walk does not read. A closed root (listed in `closed`, by
+   *   the driver) always counts: its content cannot be read.
+   */
+  const FRAME_OWNERS = new Set(['IFRAME', 'FRAME', 'OBJECT', 'EMBED']);
+
+  function ownContent(parent: ParentNode): boolean {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child.nodeType === 3) {
+        if ((child.textContent ?? '').trim() !== '') return true;
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const element = child as Element;
+      if (SKIP.has(element.tagName)) continue;
+      if (element.tagName === 'SLOT') {
+        if ((element as HTMLSlotElement).assignedNodes().length === 0 && ownContent(element)) return true;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function sourceOf(el: Element): string {
+    if (el.tagName === 'IFRAME' && el.hasAttribute('srcdoc')) return 'srcdoc';
+    const source = el.tagName === 'OBJECT' ? (el as HTMLObjectElement).data : (el as HTMLIFrameElement).src;
+    // Origin and path only: a query or a fragment may carry a signed token.
+    let shown = source === '' ? 'about:blank' : source;
+    try {
+      const url = new URL(shown);
+      shown = url.origin === 'null' ? `${url.protocol}${url.pathname}` : `${url.origin}${url.pathname}`;
+    } catch {
+      // Not an absolute address: shown as written.
+    }
+    return shown.length <= 200 ? shown : `${shown.slice(0, 200)}…`;
+  }
+
+  function zoneOf(judged: Judged, visible: boolean): string | undefined {
+    const { el, style, rect } = judged;
+    const tag = el.localName;
+    if (FRAME_OWNERS.has(el.tagName)) {
+      if ((el.tagName === 'OBJECT' || el.tagName === 'EMBED') && !el.getAttribute(el.tagName === 'OBJECT' ? 'data' : 'src')) {
+        return undefined;
+      }
+      if (!visible || style?.visibility !== 'visible' || el.clientWidth <= 0 || el.clientHeight <= 0 || !within(rect, PAGE)) {
+        return undefined;
+      }
+      return `frame content of ${tag} ${sourceOf(el)}`;
+    }
+    const open = el.shadowRoot;
+    const closed = open === null && options.closed?.has(el) === true;
+    if (open === null ? !closed : !ownContent(open)) return undefined;
+    for (let at: Judged | null = judged; at !== null; at = at.up) if (at.style?.display === 'none') return undefined;
+    return `${closed ? 'closed' : 'open'} shadow root of ${tag}`;
+  }
+
   function ariaFlag(el: Element, attr: string): boolean | undefined {
     const raw = el.getAttribute(attr);
     if (raw === null) return undefined;
@@ -858,7 +940,7 @@ export function collectTree(
 
   function keep(node: UINode): boolean {
     if (!options.interactiveOnly) return true;
-    if (INTERACTIVE.has(node.role)) return true;
+    if (INTERACTIVE.has(node.role) || node.unobserved !== undefined) return true;
     if (node.children.length > 0) return true;
     return node.name.length > 0 && node.role !== 'group';
   }
@@ -913,8 +995,12 @@ export function collectTree(
     const testId = el.getAttribute('data-testid');
     if (testId !== null && testId !== '') node.testId = testId;
 
+    // A zone anchor stays, visible or not: it is dropped only when it cannot be rendered.
+    const zone = options.zones === true ? zoneOf(judged, visible) : undefined;
+    if (zone !== undefined) node.unobserved = zone;
+
     if (isRoot) return { node, plain };
-    if (!visible && children.length === 0) return { node: null, plain };
+    if (!visible && children.length === 0 && zone === undefined) return { node: null, plain };
 
     // Aplatir les emballages anonymes. Un conteneur non interactif, sans nom
     // accessible et n'ayant qu'un seul enfant survivant, ne dit rien au modèle
@@ -926,7 +1012,8 @@ export function collectTree(
       only !== undefined &&
       children.length === 1 &&
       node.name === '' &&
-      !INTERACTIVE.has(node.role)
+      !INTERACTIVE.has(node.role) &&
+      zone === undefined
     ) {
       // L'identifiant de test d'un emballage aplati descend sur son unique
       // enfant : c'est le même élément aux yeux de l'auteur de la page.

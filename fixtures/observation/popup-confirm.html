@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Confirm</title></head>
+<body>
+  <p>Confirm</p>
+  <script>
+    // The native confirmation is asked by the popup, not by the page that opened it.
+    setTimeout(() => {
+      opener.document.getElementById('out').textContent = confirm('Delete the order?') ? 'Deleted' : 'Kept';
+      window.close();
+    }, 50);
+  </script>
+</body>
+</html>

@@ -1,5 +1,5 @@
 import type { SuiteReport } from '../engine/suite.ts';
-import { warningCount, watchdogsApply } from '../engine/suite.ts';
+import { unprovenAbsenceCount, warningCount, watchdogsApply } from '../engine/suite.ts';
 import type { ScenarioReport, StepReport, StepStatus } from '../engine/run.ts';
 import type { ConsistencyIssue } from '../engine/consistency.ts';
 import { formatIssue } from '../engine/consistency.ts';
@@ -138,11 +138,16 @@ export function formatSuite(report: SuiteReport): string {
   lines.push('');
   if (failures > 0) lines.push(`${failures} journey(s) failed.`);
   if (heals > 0) lines.push(`${heals} repair(s): review the resolution diffs before merging.`);
-  if (warnings > 0) {
+  const unproven = unprovenAbsenceCount(report);
+  if (unproven > 0) {
+    lines.push(`${unproven} warning(s) from absent checks that could not see everything: scope them with within, or replay with --strict to fail them.`);
+  }
+  const others = warnings - unproven;
+  if (others > 0) {
     lines.push(
       watchdogsApply(report)
-        ? `${warnings} warning(s): a watchdog set to "warn" reports without failing.`
-        : `${warnings} warning(s): reported without failing the run.`,
+        ? `${others} warning(s): a watchdog set to "warn" reports without failing.`
+        : `${others} warning(s): reported without failing the run.`,
     );
   }
   // « All green » ne doit pas couvrir un avertissement : annoncer le vert

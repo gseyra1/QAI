@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Closed shadow root</title></head>
+<body>
+  <h1>Checkout</h1>
+  <button id="pay">Pay</button>
+  <!-- The answer is rendered inside a closed shadow root: the page itself cannot read it. -->
+  <x-sealed-notice></x-sealed-notice>
+  <script>
+    customElements.define('x-sealed-notice', class extends HTMLElement {
+      #root;
+      constructor() {
+        super();
+        this.#root = this.attachShadow({ mode: 'closed' });
+      }
+      show(text) {
+        this.#root.innerHTML = '<div role="alert">' + text + '</div>';
+      }
+    });
+    document.getElementById('pay').addEventListener('click', () => {
+      document.querySelector('x-sealed-notice').show('Payment declined');
+    });
+  </script>
+</body>
+</html>

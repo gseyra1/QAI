@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Live status</title></head>
+<body>
+  <p>Live</p>
+  <script>
+    // With `?poll`: polls more often than any quiet window lasts.
+    if (location.search === '?poll') {
+      setInterval(() => fetch('slow/blank.html?delay=60').catch(() => {}), 100);
+    }
+  </script>
+</body>
+</html>

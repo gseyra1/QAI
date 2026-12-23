@@ -75,8 +75,9 @@ Options
   --out <path>          write the report to a file
   --run-url <url>       link to the CI run, inserted into the markdown
   --json                alias for --format json
-  --strict              a repair fails the command; on resolve, a warning does,
-                        and nothing is written
+  --strict              a repair fails the command, and so does an absent check
+                        that cannot see everything (unobserved zones); on
+                        resolve, a warning does, and nothing is written
   --headed              show the browser
   --version             print the QAI version
 
@@ -569,8 +570,9 @@ export async function main(argv: string[]): Promise<number> {
 
         // Sous --strict, ce qui serait seulement signalé bloque : une assertion
         // qui ne prouve peut-être rien n'entre pas dans un fichier versionné.
-        // Le drapeau seul, pas la configuration : `strict` y parle des réparations,
-        // et un fichier écrit pour la CI ne doit pas bloquer une génération à la main.
+        // The flag only, not the configuration: there `strict` speaks of replay
+        // (repairs, absent over unobserved zones), and a file written for CI
+        // must not block a resolution run by hand.
         if (values.strict === true && result.steps.some((step) => step.warnings.length > 0)) {
           process.stderr.write(`  warnings under --strict: nothing was written\n`);
           failed = true;
@@ -705,6 +707,8 @@ export async function main(argv: string[]): Promise<number> {
         : {}),
     ...(settings.assertTimeout !== undefined ? { assertTimeoutMs: settings.assertTimeout } : {}),
     ...(config.watchdogs !== undefined ? { watchdogs: config.watchdogs } : {}),
+    // An `absent` that cannot see everything fails instead of warning.
+    ...(settings.strict ? { strict: true } : {}),
     captureArtifact: artifactWriter(settings.artifacts),
   });
 

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Help</title></head>
+<body>
+  <p>Help</p>
+  <script>
+    // With `?stall`: an image that never arrives within a test (the test
+    // server's longest delay), so the page never fires load.
+    if (location.search === '?stall') {
+      document.write('<img alt="" src="slow/blank.html?delay=120000">');
+    }
+  </script>
+</body>
+</html>

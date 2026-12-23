@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Written window</title></head>
+<body>
+  <h1>Checkout</h1>
+  <button id="pay">Pay</button>
+  <button id="continue">Continue</button>
+  <p id="out"></p>
+  <script>
+    // A window opened blank, then written by script: its page exists at once.
+    document.getElementById('pay').addEventListener('click', () => {
+      const popup = window.open('', 'payment', 'width=400,height=300');
+      popup.document.write('<!doctype html><title>Payment</title><div role="alert">Payment declined</div>');
+      popup.document.close();
+    });
+    document.getElementById('continue').addEventListener('click', () => {
+      document.getElementById('out').textContent = 'Continued';
+    });
+  </script>
+</body>
+</html>

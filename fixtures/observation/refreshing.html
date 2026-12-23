@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Help center</title></head>
+<body>
+  <p>Help center</p>
+  <script>
+    // A third-party page whose widget fails on every load, and that reloads
+    // itself once, a while after it first loaded.
+    const loads = Number(sessionStorage.getItem('loads') ?? '0') + 1;
+    sessionStorage.setItem('loads', String(loads));
+    console.error('help widget failed');
+    fetch('missing').catch(() => {});
+    if (loads === 1) setTimeout(() => location.reload(), 1500);
+  </script>
+</body>
+</html>

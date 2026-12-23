@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>A zone outside the cart</title></head>
+<body>
+  <div role="group" aria-label="Cart">
+    <p>2 items</p>
+    <button>Pay</button>
+  </div>
+  <x-promo></x-promo>
+  <script>
+    customElements.define('x-promo', class extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({ mode: 'open' }).innerHTML = '<p>Spring sale</p>';
+      }
+    });
+  </script>
+</body>
+</html>

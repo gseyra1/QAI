@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Nothing unobserved</title></head>
+<body>
+  <h1>Checkout</h1>
+  <button>Pay</button>
+  <!-- Frames that cannot show anything. -->
+  <iframe title="Hidden" src="frame-alert.html" width="320" height="120" style="visibility:hidden"></iframe>
+  <iframe title="Zero" src="frame-alert.html" width="0" height="0"></iframe>
+  <iframe title="Undisplayed" src="frame-alert.html" style="display:none"></iframe>
+  <iframe title="Transparent" src="frame-alert.html" width="320" height="120" style="opacity:0"></iframe>
+  <div style="height:0;overflow:hidden"><iframe title="Collapsed" src="frame-alert.html" width="320" height="120"></iframe></div>
+  <iframe title="Before the page" src="frame-alert.html" width="320" height="120" style="position:absolute;left:-9999px;top:0"></iframe>
+  <!-- Shadow roots with nothing of their own to show. -->
+  <x-empty></x-empty>
+  <x-slots><p>Slotted text</p></x-slots>
+  <div style="display:none"><x-filled></x-filled></div>
+  <x-filled style="display:none"></x-filled>
+  <script>
+    const define = (name, html) =>
+      customElements.define(name, class extends HTMLElement {
+        constructor() {
+          super();
+          this.attachShadow({ mode: 'open' }).innerHTML = html;
+        }
+      });
+    define('x-empty', '');
+    define('x-slots', '<style>:host { display: block; }</style><slot></slot>');
+    define('x-filled', '<div role="alert">Payment declined</div>');
+  </script>
+</body>
+</html>

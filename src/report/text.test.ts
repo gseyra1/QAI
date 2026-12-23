@@ -78,6 +78,16 @@ describe('formatSuite', () => {
     assert.match(web, /1 warning\(s\): a watchdog set to "warn" reports without failing\./);
   });
 
+  it('explains warnings from absent checks over unobserved zones apart, never as watchdog warnings', () => {
+    const zone = 'assertion "no error is shown": cannot prove absence: 1 unobserved zone(s): open shadow root of x-notice';
+    const output = formatSuite(suite(scenario({ steps: [step({ stepId: 's2', warnings: [zone, '1 console error(s), including "boom"'] })] })));
+    assert.match(output, /1 warning\(s\) from absent checks that could not see everything: scope them with within, or replay with --strict to fail them\./);
+    assert.match(output, /1 warning\(s\): a watchdog set to "warn" reports without failing\./);
+
+    const only = formatSuite(suite(scenario({ steps: [step({ stepId: 's2', warnings: [zone] })] })));
+    assert.doesNotMatch(only, /watchdog/);
+  });
+
   it('cesse d\'annoncer « All green » quand l\'exécution porte un avertissement', () => {
     // Le palier `warn` sert à jauger avant de passer à `fail`. Un verdict qui
     // proclame le vert complet au-dessus d'avertissements rend cette mesure

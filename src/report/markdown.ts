@@ -1,6 +1,6 @@
 import type { StepReport } from '../engine/run.ts';
 import type { SuiteReport } from '../engine/suite.ts';
-import { warningCount, watchdogsApply } from '../engine/suite.ts';
+import { unprovenAbsenceCount, warningCount, watchdogsApply } from '../engine/suite.ts';
 import { intentLabel } from './text.ts';
 
 /**
@@ -133,11 +133,18 @@ export function formatMarkdown(report: SuiteReport, options: MarkdownOptions = {
       `> ${heals} repair(s) written to \`.qai/resolutions/\` — **review the diff before merging**.`,
     );
   }
-  if (warnings > 0) {
+  const unproven = unprovenAbsenceCount(report);
+  if (unproven > 0) {
+    lines.push(
+      `> ${unproven} warning(s) from \`absent\` checks that could not see everything: scope them with \`within\`, or replay with \`--strict\` to fail them.`,
+    );
+  }
+  const others = warnings - unproven;
+  if (others > 0) {
     lines.push(
       watchdogsApply(report)
-        ? `> ${warnings} warning(s) from watchdogs set to \`warn\`: reported, not failing. Raise them to \`fail\` once the list is empty.`
-        : `> ${warnings} warning(s): reported, not failing.`,
+        ? `> ${others} warning(s) from watchdogs set to \`warn\`: reported, not failing. Raise them to \`fail\` once the list is empty.`
+        : `> ${others} warning(s): reported, not failing.`,
     );
   }
   if (options.runUrl !== undefined && options.artifactName !== undefined) {

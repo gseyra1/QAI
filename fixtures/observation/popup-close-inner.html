@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Signing in</title></head>
+<body>
+  <p>Signing in…</p>
+  <script>
+    // Logs an error and requests a missing resource, then reports to its opener and closes.
+    console.error('Sign-in window failed');
+    fetch('/missing').catch(() => {}).finally(() => {
+      setTimeout(() => {
+        opener.document.getElementById('out').textContent = 'Signed in';
+        window.close();
+      }, 300);
+    });
+  </script>
+</body>
+</html>
