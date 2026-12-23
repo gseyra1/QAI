@@ -9,7 +9,7 @@ import type { Check, Resolution } from '../../resolution/types.ts';
 import type { Scenario } from '../../scenario/types.ts';
 import type { Action, ResolvedTarget, UINode } from '../types.ts';
 import { FakeAppium, fixture } from './fake-appium.ts';
-import { IosDriver } from './IosDriver.ts';
+import { IosDriver, IosDriverError } from './IosDriver.ts';
 
 const LOGIN = fixture('login.xml');
 const ORDERS = fixture('orders.xml');
@@ -585,6 +585,14 @@ describe('IosDriver', () => {
       await assert.rejects(
         () => driver.act({ kind: 'expectDialog', response: 'accept' }),
         /expectDialog is not supported on iOS: an app alert is part of the screen/,
+      );
+      assert.deepEqual(fake.calls, []);
+    });
+
+    it('refuses a gesture kind it does not know, before any request, instead of a TypeError', async () => {
+      await assert.rejects(
+        () => driver.act({ kind: 'longPress' } as unknown as Action),
+        (error: unknown) => error instanceof IosDriverError && error.code === 'unsupported' && /"longPress"/.test(error.message),
       );
       assert.deepEqual(fake.calls, []);
     });

@@ -245,6 +245,138 @@ describe('garde-fous de génération', () => {
     }
   });
 
+  it('refuses {{env.X}} when the intent only names a longer variable that contains it', async () => {
+    // A substring test let « QAI_USER_EMAIL » allow {{env.QAI_USER}}: the wrong
+    // value typed, then masked in every report.
+    process.env['QAI_USER'] = 'alice@example.test';
+    try {
+      const result = await generateResolution({
+        scenario: { id: 'mail', title: 'Mail', steps: [{ id: 's1', do: 'fill in the field with QAI_USER_EMAIL' }] },
+        driver: new NavigatingDriver(),
+        provider: new EnvProvider(),
+        attemptsPerStep: 2,
+      });
+
+      assert.equal(result.status, 'incomplete');
+      const rejections = result.steps[0]?.rejections ?? [];
+      assert.ok(rejections.some((r) => r.includes('{{env.QAI_USER}} — the intent does not name this variable')), JSON.stringify(rejections));
+    } finally {
+      delete process.env['QAI_USER'];
+    }
+  });
+
+  it('refuses {{env.X}} in a capture or an assertion when no text of the scenario names X', async () => {
+    process.env['QAI_BADGE'] = 'Signed in as';
+    try {
+      for (const proposal of [
+        { captures: { badge: { from: { role: 'text', name: { contains: '{{env.QAI_BADGE}}' } }, extract: 'text' } }, assertions: {} },
+        { captures: {}, assertions: { 'the banner shows': { check: 'textContains', target: { role: 'text' }, value: '{{env.QAI_BADGE}}' } } },
+      ]) {
+        const provider: ModelProvider = {
+          name: 'badge',
+          async complete(): Promise<ModelResponse> {
+            return {
+              output: { actions: [{ kind: 'click', target: { primary: { role: 'textbox' } } }], ...proposal },
+              usage: { inputTokens: 1, outputTokens: 1 },
+            };
+          },
+        };
+        const step: Scenario['steps'][number] =
+          Object.keys(proposal.captures).length > 0
+            ? { id: 's1', do: 'open the badge', capture: { badge: 'the badge number' } }
+            : { id: 's1', do: 'open the badge', expect: 'the banner shows' };
+        const result = await generateResolution({
+          scenario: { id: 'b', title: 'Badge', steps: [step] },
+          driver: new ReflectingDriver(),
+          provider,
+          attemptsPerStep: 1,
+        });
+        assert.equal(result.status, 'incomplete', JSON.stringify(proposal));
+        const rejections = result.steps[0]?.rejections ?? [];
+        assert.ok(
+          rejections.some((r) => r.includes('{{env.QAI_BADGE}} — the scenario does not name this variable')),
+          JSON.stringify(rejections),
+        );
+      }
+    } finally {
+      delete process.env['QAI_BADGE'];
+    }
+  });
+
+  it('writes {{env.X}} in an assertion when another step of the scenario names X, as QAI 0.6.0 did', async () => {
+    // « the banner shows the signed-in user » after « sign in with GEN_LOGIN »:
+    // the template is the only way to assert the masked value.
+    process.env['GEN_LOGIN'] = 'alice';
+    try {
+      const provider: ModelProvider = {
+        name: 'login',
+        async complete(request: ModelRequest): Promise<ModelResponse> {
+          const text = request.messages.map((m) => m.content.map((c) => (c.type === 'text' ? c.text : '')).join('')).join('\n');
+          const output = text.includes('the banner shows the signed-in user')
+            ? {
+                actions: [],
+                captures: {},
+                assertions: { 'the banner shows the signed-in user': { check: 'textContains', target: { role: 'text' }, value: '{{env.GEN_LOGIN}}' } },
+              }
+            : { actions: [{ kind: 'fill', target: { primary: { role: 'textbox' } }, value: '{{env.GEN_LOGIN}}' }], captures: {}, assertions: {} };
+          return { output, usage: { inputTokens: 1, outputTokens: 1 } };
+        },
+      };
+      const result = await generateResolution({
+        scenario: {
+          id: 'login',
+          title: 'Login',
+          steps: [{ id: 's1', do: 'sign in with GEN_LOGIN' }, { id: 's2', expect: 'the banner shows the signed-in user' }],
+        },
+        driver: new ReflectingDriver(),
+        provider,
+        attemptsPerStep: 1,
+      });
+      assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+      assert.deepEqual(result.resolution.steps['s2']?.assertions?.['the banner shows the signed-in user'], {
+        check: 'textContains',
+        target: { role: 'text' },
+        value: '{{env.GEN_LOGIN}}',
+      });
+    } finally {
+      delete process.env['GEN_LOGIN'];
+    }
+  });
+
+  it('refuses a file: or data: navigation on the web before acting', async () => {
+    for (const to of ['file:///etc/hosts', 'data:text/html,<h1>Order confirmed</h1>']) {
+      const result = await generateResolution({
+        scenario: { id: 'nav', title: 'Navigation', steps: [{ id: 's1', do: 'open the home page' }] },
+        driver: new NavigatingDriver(),
+        provider: new NavigateProvider(to),
+        attemptsPerStep: 2,
+      });
+      assert.equal(result.status, 'incomplete', to);
+      const rejections = result.steps[0]?.rejections ?? [];
+      assert.ok(rejections.some((r) => /scheme — on the web, only a path relative to the base URL/.test(r)), JSON.stringify(rejections));
+    }
+  });
+
+  it('refuses an empty locator, which matched the whole screen', async () => {
+    const provider: ModelProvider = {
+      name: 'empty',
+      async complete(): Promise<ModelResponse> {
+        return {
+          output: { actions: [{ kind: 'click', target: { primary: { nth: 0 } } }], captures: {}, assertions: {} },
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const result = await generateResolution({
+      scenario: { id: 'e', title: 'Empty', steps: [{ id: 's1', do: 'open the menu' }] },
+      driver: new NavigatingDriver(),
+      provider,
+      attemptsPerStep: 2,
+    });
+    assert.equal(result.status, 'incomplete');
+    assert.ok(result.steps[0]?.rejections.some((r) => r.includes('designates nothing in particular')), JSON.stringify(result.steps));
+  });
+
   it('traite une exception du fournisseur comme un rejet, sans tout abandonner', async () => {
     // Un fournisseur sans décodage contraint lève ici — JSON.parse échoue chez
     // lui — et c'est son mode de panne NORMAL. Laisser filer l'exception

@@ -22,7 +22,7 @@ import type {
 import { PlaywrightWebDriver } from '../driver/web/PlaywrightWebDriver.ts';
 import { evaluateCheck, readCapture, textOf, toNumber } from '../engine/assert.ts';
 import { node } from '../engine/fixtures.ts';
-import { matchNodes, matchOne } from '../engine/match.ts';
+import { matchNodes, matchOne, refuseRootMatch } from '../engine/match.ts';
 import { runScenario } from '../engine/run.ts';
 import type { ModelProvider, ModelRequest, ModelResponse } from '../model/types.ts';
 import type { CaptureSpec, Check } from '../resolution/types.ts';
@@ -32,6 +32,7 @@ import { generateResolution } from './conformance.ts';
 import { generateResolution as generateUnchecked } from './generate.ts';
 import { tautologicalCheck } from './proposal.ts';
 import { renderTree } from './render.ts';
+import { captureIssue, checkIssue } from '../resolution/validate.ts';
 
 /**
  * Un pilote tiers : `interactiveOnly` élague par les règles des intégrés, mais
@@ -799,8 +800,10 @@ steps:
         [['capture "note": found on your tree, but ' + READS_ANOTHER], [1, 2, 3].map(() => assertionElsewhere(KEY))],
       );
       const sent = JSON.stringify(provider.requests);
-      const shownIds = new Set(matchNodes(pruneInteractive(full), {}).map((each) => each.id));
-      const fullOnly = matchNodes(full, {}).filter((each) => !shownIds.has(each.id) && each.name !== '');
+      // Every node of each tree: a locator without a role or a name is refused.
+      const every = (root: UINode): UINode[] => [root, ...root.children.flatMap(every)];
+      const shownIds = new Set(every(pruneInteractive(full)).map((each) => each.id));
+      const fullOnly = every(full).filter((each) => !shownIds.has(each.id) && each.name !== '');
       assert.deepEqual(fullOnly.map((each) => each.name).sort(), ['Note de service CACHEE', 'Total rembourse CACHE']);
       for (const { name } of fullOnly) assert.equal(sent.includes(name), false, name);
       assert.equal(sent.includes('CACHE'), false);
@@ -909,8 +912,18 @@ describe('propriété : une acceptation implique l\'acceptation sur l\'arbre mon
       return false;
     };
     const { checks, captures } = proposals(screen);
+    // A shape the validator refuses is refused when proposed, and a locator
+    // that reaches the root of the screen raises at replay.
+    const holdsAlone = (check: Check): boolean => {
+      if (checkIssue(check, KEY) !== null) return false;
+      try {
+        return evaluateCheck(check, { root: shown, location: 'http://app.test/', bag: {} }).ok;
+      } catch {
+        return false;
+      }
+    };
     for (const check of every(checks, 500)) {
-      const accepted = await judged(JSON.stringify(check), evaluateCheck(check, { root: shown, location: 'http://app.test/', bag: {} }).ok, async (driver) => {
+      const accepted = await judged(JSON.stringify(check), holdsAlone(check), async (driver) => {
         const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
         return (await generateUnchecked({ scenario: checking, driver, provider, attemptsPerStep: 1 })).status === 'complete';
       });
@@ -923,8 +936,17 @@ describe('propriété : une acceptation implique l\'acceptation sur l\'arbre mon
       }
     }
     for (const spec of every(captures, 250)) {
-      const seen = matchOne(shown, spec.from);
-      await judged(JSON.stringify(spec), seen !== null && readCapture(seen, spec) !== null, async (driver) => {
+      const seen = captureIssue(spec, 'c') !== null ? null : matchOne(shown, spec.from);
+      // Replay's root net: the root wrapper, or a layout wrapper under it, raises.
+      const outsideRootNet = (node: UINode): boolean => {
+        try {
+          refuseRootMatch(shown, [node], spec.from, true);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      await judged(JSON.stringify(spec), seen !== null && outsideRootNet(seen) && readCapture(seen, spec) !== null, async (driver) => {
         const provider = new ScriptedProvider([{ captures: { c: spec } }]);
         return (await generateUnchecked({ scenario: reads, driver, provider, attemptsPerStep: 1 })).status === 'complete';
       });

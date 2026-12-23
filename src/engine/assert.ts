@@ -1,7 +1,8 @@
 import type { ConsoleEntry, Locator, NetworkEntry, Observations, UINode } from '../driver/types.ts';
 import type { CaptureSpec, Check, ExtractKind } from '../resolution/types.ts';
 import { hasScheme, isDegenerateUrlValue, resolveAgainstBase } from '../resolution/url.ts';
-import { matchNodes } from './match.ts';
+import { ENV_NAME, LOCATOR_KEYS, TARGET_CHECK_KINDS, universalFragment } from '../resolution/validate.ts';
+import { matchNodes, refuseRootMatch } from './match.ts';
 
 export class InterpolationError extends Error {
   /** Les noms non résolus, préfixe `env.` compris. */
@@ -26,7 +27,9 @@ export class InterpolationError extends Error {
 }
 
 const ENV_PREFIX = 'env.';
-const PLACEHOLDER = /\{\{(env\.[A-Za-z_][A-Za-z0-9_]*|\w+)\}\}/g;
+// The variable name is the validator's own (`ENV_NAME`): the env rule sees
+// every variable this pattern reads.
+const PLACEHOLDER = new RegExp(`\\{\\{(env\\.${ENV_NAME}|\\w+)\\}\\}`, 'g');
 
 /**
  * Un template puise-t-il dans l'environnement ?
@@ -102,9 +105,13 @@ export function interpolate(template: string, bag: Readonly<Record<string, strin
   // ici n'est pas toujours une chaîne malgré le type. Planter sur .replace
   // transformerait une valeur légitime en TypeError cryptique.
   const out = String(template).replace(PLACEHOLDER, (_match, name: string) => {
+    // Own entries only: a capture named `constructor` must not read
+    // `Object.prototype.constructor` before it is captured.
     const value = name.startsWith(ENV_PREFIX)
       ? process.env[name.slice(ENV_PREFIX.length)]
-      : bag[name];
+      : Object.hasOwn(bag, name)
+        ? bag[name]
+        : undefined;
     if (value === undefined) {
       missing.push(name);
       return '';
@@ -408,6 +415,12 @@ export class SecretRegistry {
  * lequel n'est connu qu'à l'exécution.
  */
 export function interpolateLocator(locator: Locator, bag: Readonly<Record<string, string>>): Locator {
+  // Copied key by key, so an unknown key would vanish here and the locator
+  // would match more than it says: it raises instead, like `matchNodes`.
+  const extra = Object.keys(locator).find((key) => !LOCATOR_KEYS.includes(key));
+  if (extra !== undefined) {
+    throw new Error(`locator has an unknown key "${extra}" (a locator only takes ${LOCATOR_KEYS.join(', ')})`);
+  }
   const out: Locator = {};
   if (locator.role !== undefined) out.role = locator.role;
   if (locator.nth !== undefined) out.nth = locator.nth;
@@ -622,8 +635,10 @@ export function isFailed(entry: NetworkEntry): boolean {
   return entry.status === null || entry.status >= 400;
 }
 
-function allowed(text: string, patterns: readonly string[] | undefined): boolean {
-  return patterns?.some((pattern) => text.includes(pattern)) === true;
+function allowed(kind: string, text: string, patterns: readonly string[] | undefined): boolean {
+  // A fragment every entry holds would tolerate everything. The loader
+  // refuses it; ignored here for a resolution built in code.
+  return patterns?.some((pattern) => !universalFragment(kind, pattern) && text.includes(pattern)) === true;
 }
 
 /**
@@ -711,7 +726,7 @@ function evaluate(check: Check, context: CheckContext): CheckResult {
     if (check.check === 'urlContains') {
       // Toute adresse contient la chaîne vide : une capture revenue vide au
       // rejeu ferait de cette vérification un vert inconditionnel.
-      if (interpolated === '') {
+      if (interpolated.trim() === '') {
         return { ok: false, reason: 'urlContains value is empty: every URL contains it, so it proves nothing' };
       }
       const shown = usesEnv(check.value) ? MASK : interpolated;
@@ -739,7 +754,7 @@ function evaluate(check: Check, context: CheckContext): CheckResult {
   if (check.check === 'noFailedRequests') {
     const failed = (context.observations?.network ?? [])
       .filter(isFailed)
-      .filter((entry) => !allowed(entry.url, check.allow));
+      .filter((entry) => !allowed(check.check, entry.url, check.allow));
     if (failed.length === 0) return { ok: true };
     const first = failed[0] as NetworkEntry;
     return {
@@ -751,7 +766,7 @@ function evaluate(check: Check, context: CheckContext): CheckResult {
   if (check.check === 'noConsoleErrors') {
     const errors = (context.observations?.console ?? [])
       .filter((entry) => entry.level === 'error')
-      .filter((entry) => !allowed(entry.text, check.allow));
+      .filter((entry) => !allowed(check.check, entry.text, check.allow));
     if (errors.length === 0) return { ok: true };
     return {
       ok: false,
@@ -759,8 +774,15 @@ function evaluate(check: Check, context: CheckContext): CheckResult {
     };
   }
 
+  // A check this engine does not know can only fail: evaluated loosely, it
+  // would reach the numeric comparison below, and could pass.
+  if (!TARGET_CHECK_KINDS.has((check as { check: unknown }).check as string)) {
+    return { ok: false, reason: `unknown check "${String((check as { check: unknown }).check)}": regenerate with "qai resolve"` };
+  }
+
   const target = interpolateLocator(check.target, bag);
   const matched = matchNodes(root, target);
+  refuseRootMatch(root, matched, target, check.check === 'visible' || check.check === 'absent' || check.check === 'countAtLeast');
 
   if (check.check === 'absent') {
     const visible = matched.filter((node) => node.state.visible);
@@ -803,7 +825,7 @@ function evaluate(check: Check, context: CheckContext): CheckResult {
     // Même garde que pour urlContains : tout texte contient la chaîne vide, et
     // une capture revenue vide au rejeu ferait de « contient {{x}} » un vert
     // inconditionnel.
-    if (expected === '') {
+    if (expected.trim() === '') {
       return { ok: false, reason: 'textContains value is empty: every text contains it, so it proves nothing' };
     }
     return matched.some((node) => textOf(node).includes(expected))

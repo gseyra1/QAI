@@ -44,3 +44,41 @@ to the model **you** configured. Known `{{env.NAME}}` values are masked first;
 [docs/model.md](docs/model.md#what-reaches-the-provider-and-what-redaction-misses)
 says what that covers and what it does not. It has no telemetry, no network calls
 of its own, and no credentials of its own.
+
+## Resolution files are input
+
+`.qai/resolutions/*.json` is versioned, so a pull request — from a person or an
+agent — can change it. QAI validates every file when it loads it, before any
+gesture, and refuses the whole file on any problem
+([docs/resolving.md](docs/resolving.md#loading-a-resolution)): an unknown
+gesture, check or locator key, a locator with neither a role nor a name, a
+check or capture locator that can match the root of the screen, a presence
+check or capture on layout wrappers only, a `countAtLeast` below 1, an `allow`
+fragment every entry holds (blank, or `/`, `http`, `https://`…), a
+`urlContains` that is blank or only a piece of the scheme (`/`, `:`, `http`,
+`https://`), a blank `textContains`, a web `navigate` to
+a scheme other than http or https (`file:`, `data:`, `javascript:`…). Under a
+base URL that is not http(s), the web driver replays only a path under the
+directory of the entry. What only the screen tells, such as a check that names
+the iOS app node, is caught when the step is replayed: it fails. Replay
+substitutes `{{env.NAME}}` in two places only, and only where the scenario
+names NAME, as a whole word: a value a gesture types (`fill`, `select`) must be
+named by that step's intent; an assertion or a capture, which compares the
+value inside the engine, by some text of the scenario (every string of it is
+judged, its literal bounds and `allow` fragments included). Anywhere else (a
+target, an address, a prompt text, a key) a template is passed on literally:
+its value is never typed, sent or compared, only learned to be masked in
+reports. `qai check` reports an unnamed one, and `qai run` refuses it before
+playing anything. So an edited resolution cannot make replay type a variable
+of your CI into a step that does not ask for it, nor compare one the scenario
+never names.
+
+What validation does not catch: a well-formed change that weakens what a step
+proves (a `textEquals` replaced by a `visible`, an `absent` on a target that
+never exists, an `allow` fragment that tolerates the request a step should
+catch), a `urlContains` that only names the application — its host, port,
+base path or bundle id: generation refuses it, but the loader does not know the
+base URL —, a navigation to another http(s) origin, and a variable the scenario
+names that is relayed through a capture reading a field the secret was typed
+into. Review resolution diffs as you review code, and protect
+`.qai/` with code owners.

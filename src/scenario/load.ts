@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 import type { Scenario, Step } from './types.ts';
-import { verifies } from './types.ts';
+import { expectationsOf, verifies } from './types.ts';
+import { RESERVED_KEYS } from '../resolution/validate.ts';
 
 export class ScenarioError extends Error {
   readonly path: string;
@@ -113,6 +114,11 @@ function parseStep(value: unknown, index: number, path: string): Step {
   if (typeof id !== 'string' || id.length === 0) {
     throw new ScenarioError(`step ${index} has no id`, path);
   }
+  // The step id keys its resolution, and a resolution refuses this key: the
+  // journey could never be resolved.
+  if (RESERVED_KEYS.has(id)) {
+    throw new ScenarioError(`step ${index}: "${id}" is a reserved id — rename the step`, path);
+  }
 
   const step: Step = { id };
 
@@ -171,6 +177,12 @@ function parseStep(value: unknown, index: number, path: string): Step {
     step.expect = expect as NonNullable<Step['expect']>;
   }
   if (isRecord(value['capture'])) step.capture = value['capture'] as Record<string, string>;
+  // An expectation keys its assertion and a capture name keys its capture in
+  // the resolution, which refuses these keys: the step could never be resolved.
+  const reserved = [...expectationsOf(step), ...Object.keys(step.capture ?? {})].find((key) => RESERVED_KEYS.has(key));
+  if (reserved !== undefined) {
+    throw new ScenarioError(`step "${id}": "${reserved}" is reserved, it cannot be an expectation or a capture name — rename it`, path);
+  }
 
   /**
    * Une étape agit, vérifie, ou les deux. Sans intention, elle ne fait que

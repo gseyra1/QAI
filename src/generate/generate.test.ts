@@ -449,3 +449,60 @@ steps:
     }
   });
 });
+
+describe('a page whose body holds only text', () => {
+  /** `/admin` answers like `res.status(403).send('Access denied')`: a body with no element. */
+  async function serveRefusal(): Promise<{ server: Server; base: string }> {
+    const server = createServer((request, response) => {
+      if (request.url === '/admin') {
+        response.writeHead(403, { 'content-type': 'text/html; charset=utf-8' });
+        response.end('Access denied');
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(request.url === '/open' ? 'Welcome' : '<!doctype html><h1>Home</h1>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` };
+  }
+
+  it('is the content itself: a check that names it is generated and replayed, and still fails on another text', async () => {
+    const { server, base } = await serveRefusal();
+    const scenario = parseScenario('id: denied\ntitle: t\nsteps:\n  - id: s1\n    do: open /admin\n    expect: the page says Access denied\n');
+    const answer = {
+      actions: [{ kind: 'navigate', to: '/admin' }],
+      assertions: { 'the page says Access denied': { check: 'visible', target: { role: 'text', name: 'Access denied' } } },
+    };
+    const provider = new ScriptedProvider([answer]);
+    const generator = new PlaywrightWebDriver(() => chromium.launch());
+    try {
+      let generated;
+      try {
+        await generator.launch({ entry: base, viewport: { width: 800, height: 600 } });
+        generated = await generateResolution({ scenario, driver: generator, provider, baseUrl: base });
+      } finally {
+        await generator.dispose();
+      }
+      assert.equal(generated.status, 'complete', JSON.stringify(generated.steps[0]?.rejections));
+      assert.equal(provider.requests.length, 1);
+
+      const resolution = parseResolution(serializeResolution(generated.resolution));
+      const replay = async (to: string) => {
+        const driver = new PlaywrightWebDriver(() => chromium.launch());
+        try {
+          await driver.launch({ entry: base, viewport: { width: 800, height: 600 } });
+          const edited = structuredClone(resolution);
+          (edited.steps['s1']?.actions?.[0] as { to: string }).to = to;
+          return await runScenario({ scenario, resolution: edited, driver, baseUrl: base, assertTimeoutMs: 0 });
+        } finally {
+          await driver.dispose();
+        }
+      };
+      assert.equal((await replay('/admin')).status, 'passed');
+      // Another page made only of text: the check reads the text, so it fails.
+      assert.equal((await replay('/open')).status, 'failed');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});

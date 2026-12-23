@@ -438,7 +438,7 @@ describe('fuite de secret de bout en bout', () => {
       const report = await runScenario({
         driver: new ReflectingDriver(),
         scenario: scenario([
-          { id: 's1', do: 'sign in', expect: 'the banner shows the wrong name' },
+          { id: 's1', do: 'sign in with QAI_LOGIN_PW', expect: 'the banner shows the wrong name' },
         ]),
         resolution: resolution({
           s1: {

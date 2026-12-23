@@ -949,7 +949,9 @@ steps:
   it('ignore un gabarit, qui ne porte aucun chiffre affiché', async () => {
     const captured = (): Screen => ({ location: 'http://app.test/', root: node('group', 'page', [button('{{env.TOKEN1}}')]) });
     const provider = new ScriptedProvider([click('{{env.TOKEN1}}')]);
-    const result = await generateResolution({ scenario, driver: new StagedDriver(captured), provider });
+    // The intent names the variable: a template it does not name is refused.
+    const named = parseScenario('id: c\ntitle: t\nsteps:\n  - id: s1\n    do: ouvrir le panier TOKEN1\n');
+    const result = await generateResolution({ scenario: named, driver: new StagedDriver(captured), provider });
     assert.equal(provider.requests.length, 1);
     assert.deepEqual(result.steps[0]?.warnings, []);
   });

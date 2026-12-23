@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import type { Resolution } from '../resolution/types.ts';
+import { parseResolution } from '../resolution/load.ts';
 import { serializeResolution } from '../resolution/save.ts';
+import { scenarioEnvIssues } from '../resolution/validate.ts';
 import type { GenerateInput, GenerateResult } from './generate.ts';
 import { generateResolution as generate } from './generate.ts';
 
@@ -40,5 +42,25 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
   if (violations !== null) {
     throw new Error(`the generated resolution violates schema/resolution.schema.json:\n${violations}`);
   }
+  const refused = loaderRefusals(input, result.resolution);
+  if (refused !== null) {
+    throw new Error(`the generated resolution would be refused when loaded:\n${refused}`);
+  }
   return result;
+}
+
+/**
+ * What the loader, `qai check` and replay would refuse in a written file, or
+ * `null`. Generation and loading share their validators; this keeps them from
+ * drifting apart in what is actually written.
+ */
+export function loaderRefusals(input: Pick<GenerateInput, 'scenario' | 'driver'>, resolution: Resolution): string | null {
+  let loaded: Resolution;
+  try {
+    loaded = parseResolution(serializeResolution(resolution));
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  const unnamed = scenarioEnvIssues(input.scenario, input.driver.platform, loaded);
+  return unnamed.length === 0 ? null : unnamed.join('\n');
 }

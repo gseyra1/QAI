@@ -140,6 +140,20 @@ applies the check. Both are pure functions, testable without a browser, and
 **shared by all platforms**. That is the structural guarantee that "the total
 equals 42" means exactly the same thing on web and mobile.
 
+A locator the engine cannot read raises rather than matching: an unknown key,
+or no role and no non-empty name anywhere in the `within` chain — ignored, both
+would match every node. A check or a capture whose locator matches the root
+wrapper of the screen — the page's `<body>` group, or the iOS app node, named
+after the app — raises too, named or not, since `visible` and `countAtLeast 1`
+would hold on any screen; so does a presence check or a capture on unnamed
+groups under a container that is that wrapper (the iOS window). A page whose
+body holds only text (`res.status(403).send('Forbidden')`) is a text node, the
+content itself: a locator that names it reads it, an unnamed one raises. An
+unknown check kind can only fail. The loader refuses the shapes it can see in
+files ([resolving.md](resolving.md#loading-a-resolution)); these are the nets
+for a resolution built in code, and for what only the screen tells (the app
+node's name).
+
 Number parsing tolerates French and English formats: `129,00 €`, `$1,234.56`
 and `1 234,56 €` compare without the scenario caring. A dot followed by three
 digits is treated as a thousands separator — the right bet for displayed
@@ -294,12 +308,20 @@ anything. It catches silent drift: a step added without regenerating the cache,
 a reworded assertion whose machine form still points at the old text, an
 orphan resolution left behind by a deleted step, a step with an intent but no
 actions, a verification-only step whose cache still carries actions, a step
-that neither acts nor verifies on that platform. `runScenario` refuses those
-last three on its own, so an embedding harness that skips the check does not
-replay stale gestures.
+that neither acts nor verifies on that platform, and a `{{env.NAME}}` the
+scenario does not name where the file uses it (`unnamed-env`, see
+[resolving.md](resolving.md#loading-a-resolution)). `runScenario` refuses a
+step with an intent but no actions, a verification-only step that carries
+actions, and a step that neither acts nor verifies, on its own, so an embedding
+harness that skips the check does not replay stale gestures. It also refuses,
+before the first gesture and with a `ResolutionError`, a resolution the loader
+would refuse and an unnamed `{{env.NAME}}`.
 
-None of these breaks at runtime — they produce false greens, which is worse.
-Run the check in CI before replay.
+A file that is not a valid resolution never reaches this check: `qai check`
+lists its problems, goes on with the other journeys, and exits 1.
+
+None of the drifts breaks at runtime — they produce false greens, which is
+worse. Run the check in CI before replay.
 
 ## The other tiers
 

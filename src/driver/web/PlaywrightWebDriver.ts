@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import type { Browser, BrowserContext, CDPSession, ConsoleMessage, Locator as PWLocator, Page, Request } from 'playwright';
 import type {
   Action,
@@ -19,6 +21,7 @@ import type {
 import { prunesLikeBuiltIns } from '../prune.ts';
 import { buildFallback, buildLocator } from './locator.ts';
 import { collectTree } from './observe-script.ts';
+import { webNavigationIssue } from '../../resolution/validate.ts';
 
 export type DriverErrorCode = 'not-launched' | 'unsupported' | 'unresolved';
 
@@ -235,6 +238,38 @@ function withTrailingSlash(entry: string): string {
   }
 }
 
+/**
+ * The directory a base that is not http(s) confines a `navigate` to, without
+ * query or hash.
+ *
+ * A build opened from disk is entered by its page (`file:///…/dist/index.html`:
+ * Chromium lists a bare directory instead of showing the app), so the scope is
+ * the directory holding that page, where its sibling pages live. An entry that
+ * names a directory, with or without the final slash, is its own scope. When
+ * the entry cannot be read as a file — another scheme, a missing path —, the
+ * narrowest reading is kept: the entry itself, as a directory. A file URL
+ * Node cannot turn into a path (one with a host, an encoded slash) makes
+ * `launch` reject here, as navigating to it would.
+ */
+async function scopeOf(entry: string): Promise<string> {
+  let url: URL;
+  try {
+    url = new URL(entry);
+  } catch {
+    return entry;
+  }
+  url.search = '';
+  url.hash = '';
+  if (url.protocol === 'file:' && !url.pathname.endsWith('/')) {
+    const isFile = await stat(fileURLToPath(url)).then(
+      (found) => found.isFile(),
+      () => false,
+    );
+    if (isFile) return new URL('./', url).href;
+  }
+  return withTrailingSlash(url.href);
+}
+
 export class PlaywrightWebDriver implements Driver {
   // `collectTree` élague comme `pruneInteractive` : la génération lit une fois.
   static {
@@ -294,6 +329,8 @@ export class PlaywrightWebDriver implements Driver {
    */
   #reaching = 0;
   #baseUrl = '';
+  /** See `scopeOf`: where a `navigate` may lead under a base that is not http(s). */
+  #scope = '';
   /** File des politiques armées par `expectDialog`, consommées dans l'ordre. */
   readonly #dialogs: { response: 'accept' | 'dismiss'; promptText?: string }[] = [];
   #network: NetworkEntry[] = [];
@@ -363,6 +400,7 @@ export class PlaywrightWebDriver implements Driver {
      * résolution relatif à cette base — en dépend.
      */
     this.#baseUrl = withTrailingSlash(target.entry);
+    this.#scope = await scopeOf(target.entry);
     await this.#page.goto(target.entry);
   }
 
@@ -906,9 +944,26 @@ export class PlaywrightWebDriver implements Driver {
 
   async #perform(page: Page, action: Action): Promise<void> {
     switch (action.kind) {
-      case 'navigate':
-        await page.goto(new URL(action.to, this.#baseUrl).toString());
+      case 'navigate': {
+        // The scheme of the written address, judged as the loader judges it:
+        // the net for a resolution built in code.
+        const refused = webNavigationIssue(action.to, 'navigate');
+        if (refused !== null) throw new DriverError(refused, 'unsupported');
+        const address = new URL(action.to, this.#baseUrl);
+        // The base URL is the user's own choice, whatever its scheme. Under a
+        // base that is not http(s) — a build opened from disk —, a path that
+        // leaves the directory of the entry (`/etc/passwd`, `../..`) would
+        // open another local file: only what stays under it is replayed.
+        const web = address.protocol === 'http:' || address.protocol === 'https:' || address.href === 'about:blank';
+        if (!web && !address.href.startsWith(this.#scope)) {
+          throw new DriverError(
+            `navigate "${action.to}" leaves the base URL ${this.#scope}: under a base that is not http(s), only a path that stays under the directory of the entry is replayed`,
+            'unsupported',
+          );
+        }
+        await page.goto(address.toString());
         return;
+      }
       case 'press':
         await page.keyboard.press(action.key);
         return;
@@ -941,6 +996,14 @@ export class PlaywrightWebDriver implements Driver {
       case 'scrollTo':
         await (await this.#locatorFor(action.target)).scrollIntoViewIfNeeded();
         return;
+      default:
+        // The type says this cannot happen; a resolution read from JSON can
+        // say otherwise. A gesture skipped in silence would let the step go
+        // on green: it raises.
+        throw new DriverError(
+          `unsupported action kind "${String((action as { kind?: unknown }).kind)}" on the web driver`,
+          'unsupported',
+        );
     }
   }
 

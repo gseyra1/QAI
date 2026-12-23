@@ -108,14 +108,22 @@ const scenario: Scenario = {
   ],
 };
 
-async function withSecret<T>(run: () => Promise<T>, value = SECRET): Promise<T> {
-  process.env['QAI_MASK_PW'] = value;
+async function withSecret<T>(run: () => Promise<T>, value = SECRET, name = 'QAI_MASK_PW'): Promise<T> {
+  process.env[name] = value;
   try {
     return await run();
   } finally {
-    delete process.env['QAI_MASK_PW'];
+    delete process.env[name];
   }
 }
+
+/**
+ * A variable the step names, so its template is valid, but that the scenario
+ * alone does not mask: without an underscore, `MASKPW` in an intent is read as
+ * a word (see `namedEnvValues`). Its value is masked only because the
+ * resolution reads it — the path these tests are about.
+ */
+const UNMASKED = 'MASKPW';
 
 describe('maskedProvider', () => {
   it('masque chaque texte, sans toucher au reste de la requête', async () => {
@@ -350,29 +358,56 @@ describe('une valeur dérivée du secret', () => {
   });
 });
 
-describe('ce que le modèle emploie sans que le scénario le nomme', () => {
+describe('what the model uses that the scenario alone does not mask', () => {
   it('apprend une variable citée dans une cible', async () => {
+    // The expectation names the variable, so the template is valid; only the
+    // accepted proposal teaches its value to the registry.
+    const key = `le bandeau affiche ${UNMASKED}`;
+    const provider = new ScriptedProvider([
+      {
+        actions: [{ kind: 'click', target: textbox }],
+        captures: {},
+        assertions: { [key]: { check: 'visible', target: { role: 'text', name: { contains: `{{env.${UNMASKED}}}` } } } },
+      },
+      { actions: [{ kind: 'click', target: textbox }], captures: {}, assertions: {} },
+    ]);
+    await withSecret(
+      () =>
+        generateResolution({
+          scenario: {
+            id: 'm',
+            title: 't',
+            steps: [{ id: 's1', do: 'continuer', expect: key }, { id: 's2', do: 'poursuivre' }],
+          },
+          driver: new ExposingDriver(SECRET),
+          provider,
+          attemptsPerStep: 1,
+        }),
+      SECRET,
+      UNMASKED,
+    );
+    assertNothingLeaked(provider.requests.slice(1));
+  });
+
+  it('refuses a variable the step does not name, and sends nothing of it', async () => {
     const provider = new ScriptedProvider([
       {
         actions: [{ kind: 'click', target: textbox }],
         captures: {},
         assertions: { K: { check: 'visible', target: { role: 'text', name: { contains: '{{env.QAI_MASK_PW}}' } } } },
       },
-      { actions: [{ kind: 'click', target: textbox }], captures: {}, assertions: {} },
     ]);
-    await withSecret(() =>
+    const result = await withSecret(() =>
       generateResolution({
-        scenario: {
-          id: 'm',
-          title: 't',
-          steps: [{ id: 's1', do: 'continuer', expect: 'K' }, { id: 's2', do: 'poursuivre' }],
-        },
-        driver: new ExposingDriver(SECRET),
+        scenario: { id: 'm', title: 't', steps: [{ id: 's1', do: 'continuer', expect: 'K' }] },
+        driver: new ExposingDriver(),
         provider,
         attemptsPerStep: 1,
       }),
     );
-    assertNothingLeaked(provider.requests.slice(1));
+    assert.equal(result.status, 'incomplete');
+    assert.ok(result.steps[0]?.rejections.some((r) => r.includes('the scenario does not name this variable')));
+    assertNothingLeaked(provider.requests);
   });
 });
 
@@ -686,14 +721,14 @@ describe('ce que la réparation envoie au fournisseur', () => {
     const report = await withSecret(() => {
       const driver = new FallbackDriver(SECRET);
       return runScenario({
-        scenario: { ...scenario, steps: [{ id: 's1', do: 'continuer' }] },
+        scenario: { ...scenario, steps: [{ id: 's1', do: `continuer avec ${UNMASKED}` }] },
         resolution: resolution({
-          s1: { actions: [{ kind: 'click', target: lost }, { kind: 'fill', target: { primary: { role: 'textbox' } }, value: '{{env.QAI_MASK_PW}}' }] },
+          s1: { actions: [{ kind: 'click', target: lost }, { kind: 'fill', target: { primary: { role: 'textbox' } }, value: `{{env.${UNMASKED}}}` }] },
         }),
         driver,
         healer: new ModelHealer({ driver, provider }),
       });
-    });
+    }, SECRET, UNMASKED);
     assert.deepEqual(report.heals[0]?.target, { primary: { role: 'textbox' } });
   });
 
@@ -702,15 +737,15 @@ describe('ce que la réparation envoie au fournisseur', () => {
     const report = await withSecret(() => {
       const driver = new LostTargetDriver();
       return runScenario({
-        scenario: { ...scenario, steps: [{ id: 's1', do: 'se connecter' }, { id: 's2', do: 'continuer' }] },
+        scenario: { ...scenario, steps: [{ id: 's1', do: `se connecter avec ${UNMASKED}` }, { id: 's2', do: 'continuer' }] },
         resolution: resolution({
-          s1: { actions: [{ kind: 'fill', target: { primary: { role: 'textbox' } }, value: '{{env.QAI_MASK_PW}}' }] },
+          s1: { actions: [{ kind: 'fill', target: { primary: { role: 'textbox' } }, value: `{{env.${UNMASKED}}}` }] },
           s2: { actions: [{ kind: 'click', target: lost }] },
         }),
         driver,
         healer: new ModelHealer({ driver, provider }),
       });
-    });
+    }, SECRET, UNMASKED);
     assert.equal(report.healCount, 1, JSON.stringify(report.steps));
     assertNothingLeaked(provider.requests);
   });
@@ -720,15 +755,15 @@ describe('ce que la réparation envoie au fournisseur', () => {
     await withSecret(() => {
       const driver = new LostTargetDriver(SECRET);
       return runScenario({
-        scenario: { ...scenario, steps: [{ id: 's1', do: 'continuer' }, { id: 's2', do: 'se connecter' }] },
+        scenario: { ...scenario, steps: [{ id: 's1', do: 'continuer' }, { id: 's2', do: `se connecter avec ${UNMASKED}` }] },
         resolution: resolution({
           s1: { actions: [{ kind: 'click', target: lost }] },
-          s2: { actions: [{ kind: 'fill', target: { primary: { role: 'textbox' } }, value: '{{env.QAI_MASK_PW}}' }] },
+          s2: { actions: [{ kind: 'fill', target: { primary: { role: 'textbox' } }, value: `{{env.${UNMASKED}}}` }] },
         }),
         driver,
         healer: new ModelHealer({ driver, provider }),
       });
-    });
+    }, SECRET, UNMASKED);
     assertNothingLeaked(provider.requests);
   });
 });

@@ -132,7 +132,7 @@ where a screen repeats the author's whole sentence. An expectation that is just
 
 A proposal that copies `[secret]` is refused, in a typed value, a name or an
 address: it would pass generation on a value that does not exist. `{{env.NAME}}`
-works in typed values only, so a step that must `navigate` to an address holding
+is read in typed values, assertions and captures only, never in an address, so a step that must `navigate` to an address holding
 a secret cannot be resolved that way: go through the form that builds it.
 
 "Known" is the whole limit. QAI can only redact what it knows to be a secret,

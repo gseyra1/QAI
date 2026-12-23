@@ -17,7 +17,7 @@ import {
 } from '../engine/assert.ts';
 import { formatIssue, platformIssue } from '../engine/consistency.ts';
 import { resolveUpload } from '../engine/files.ts';
-import { matchNodes, matchOne } from '../engine/match.ts';
+import { matchNodes, matchOne, refuseRootMatch } from '../engine/match.ts';
 import { suggestNearest } from '../engine/nearest.ts';
 import { supports } from '../engine/run.ts';
 import { maskedProvider } from '../model/masked.ts';
@@ -31,6 +31,8 @@ import {
   relativeToBase,
   screenAgnosticPrefix,
 } from '../resolution/url.ts';
+import type { EnvNamers } from '../resolution/validate.ts';
+import { actionEnvIssues, checkEnvIssues, envNamers, webNavigationIssue } from '../resolution/validate.ts';
 import type { Scenario, Step } from '../scenario/types.ts';
 import {
   appliesTo,
@@ -221,8 +223,6 @@ function boundedCaptures(
   }
   return { captures: out, answered };
 }
-
-const ENV_TEMPLATE = /\{\{env\.([A-Za-z_][A-Za-z0-9_]*)\}\}/g;
 
 /**
  * Le masque recopié dans une proposition, encodé compris.
@@ -466,22 +466,10 @@ function copiedMask(proposed: unknown): string[] {
  *
  * C'est garantissable, donc c'est garanti : on ne le confie pas à la consigne.
  */
-function verifyEnvTemplates(actions: Action[], intent: string): string[] {
-  const errors: string[] = [];
-  for (const [index, action] of actions.entries()) {
-    const value = valueOf(action);
-    if (value === null) continue;
-    ENV_TEMPLATE.lastIndex = 0;
-    for (const match of value.matchAll(ENV_TEMPLATE)) {
-      const name = match[1] as string;
-      if (!intent.includes(name)) {
-        errors.push(
-          `action ${index}: {{env.${name}}} — the intent does not name this variable, so it is not the value being asked for; read it off the screen or use the scenario's own data`,
-        );
-      }
-    }
-  }
-  return errors;
+function verifyEnvTemplates(actions: Action[], namers: EnvNamers): string[] {
+  // The rule itself lives in `src/resolution/validate.ts`: `qai check` and
+  // replay apply it to the written file, word for word.
+  return actions.flatMap((action, index) => actionEnvIssues(action, `action ${index}`, namers));
 }
 
 /**
@@ -497,6 +485,12 @@ function verifyGestures(driver: Driver, actions: Action[]): string[] {
     if (!supports(driver, action)) {
       errors.push(`action ${index}: "${action.kind}" is not supported on ${driver.platform} — use another gesture`);
       continue;
+    }
+    // The loader refuses these schemes on the web: refused here before acting,
+    // a `file:` address is never opened, so never shown to the model.
+    if (action.kind === 'navigate' && driver.platform === 'web') {
+      const scheme = webNavigationIssue(action.to, `action ${index}`);
+      if (scheme !== null) errors.push(scheme);
     }
     // Hors du web, il n'y a pas de base : un chemin relatif ne désigne rien.
     if (action.kind === 'navigate' && driver.platform !== 'web' && !isBaselessNavigation(action.to)) {
@@ -674,6 +668,7 @@ function verifyChecks(
   secrets: SecretRegistry,
   baseUrl: string | undefined,
   observable: boolean,
+  namers: EnvNamers,
 ): CheckOutcome {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -691,6 +686,11 @@ function verifyChecks(
       errors.push(malformed);
       continue;
     }
+    const unnamedHere = checkEnvIssues(spec, `capture "${name}"`, namers);
+    if (unnamedHere.length > 0) {
+      errors.push(...unnamedHere);
+      continue;
+    }
     try {
       const from = interpolateLocator(spec.from, merged);
       const node = matchOne(screen.shown, from);
@@ -698,6 +698,10 @@ function verifyChecks(
         errors.push(`capture "${name}": target not found or ambiguous on this screen`);
         continue;
       }
+      // Replay refuses a capture that reads the root of the screen: the model
+      // is told now rather than writing a capture that always fails.
+      refuseRootMatch(screen.shown, [node], from, true);
+      if (screen.full !== undefined) refuseRootMatch(screen.full, [matchOne(screen.full, from)].filter((found) => found !== null), from, true);
       const value = readCapture(node, spec);
       if (value === null) {
         errors.push(
@@ -756,6 +760,11 @@ function verifyChecks(
     const malformed = checkIssue(check, `assertion "${expectation}"`);
     if (malformed !== null) {
       errors.push(malformed);
+      continue;
+    }
+    const unnamedHere = checkEnvIssues(check, `assertion "${expectation}"`, namers);
+    if (unnamedHere.length > 0) {
+      errors.push(...unnamedHere);
       continue;
     }
     // Un pilote qui n'observe ni réseau ni console rendrait ces vérifications
@@ -1160,6 +1169,7 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
 
   for (const step of scenario.steps) {
     const intent = intentFor(step, platform);
+    const namers = envNamers(scenario, step, platform);
     /**
      * Sans intention, rien à demander au modèle côté gestes : la phase A est
      * sautée, et la résolution n'aura AUCUNE action. C'est garanti ici, pas
@@ -1298,7 +1308,7 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
           ? candidate
           : [
               ...(guardsMask() ? copiedMask(candidate.actions) : []),
-              ...verifyEnvTemplates(candidate.actions, intent),
+              ...verifyEnvTemplates(candidate.actions, namers),
               ...verifyGestures(driver, candidate.actions),
               ...(await verifyActions(driver, candidate.actions)),
             ];
@@ -1456,7 +1466,7 @@ export async function generateResolution(input: GenerateInput): Promise<Generate
         ...hostBoundChecks(portable.assertions, checkBase),
       ];
       const verify = (): CheckOutcome =>
-        verifyChecks(screen, bag, checks, step, secrets, checkBase, observable);
+        verifyChecks(screen, bag, checks, step, secrets, checkBase, observable, namers);
       let verified = verify();
       // Les captures de cette étape comptent : « contient {{reference}} » peut
       // nommer la valeur qu'on vient de lire. La réécriture est vérifiée comme

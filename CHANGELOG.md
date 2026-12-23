@@ -21,6 +21,78 @@ window): under `--strict` it fails, otherwise it passes with a warning. What pop
 log or throw now counts for the step during which it happens, while they
 are pages of that step (see Changed).
 
+A resolution file that is malformed, or out of QAI's vocabulary, no longer
+replays: it is refused when it loads (see Changed). Files QAI 0.5.x and 0.6.0
+write still load and replay, except eight shapes those versions could write —
+five refused at load, the two `{{env.NAME}}` cases by `qai check` and `qai
+run`, and the last one only when its step is replayed —, listed in
+[resolving.md](docs/resolving.md#files-written-by-earlier-versions) with the
+fix for each:
+
+- a locator with neither a role nor a non-empty name (`{}`, `{ "nth": 5 }`),
+  or a check or capture locator that can match the root of the screen
+  (`{ "role": "group" }` with no name, no `within` and no `nth` past 0):
+  `visible` and `countAtLeast 1` held on any screen. A `textContains` on such
+  a locator could still prove something; it is refused too. Regenerate with
+  `qai resolve`;
+- a `visible`, `absent` or `countAtLeast` check, or a capture, whose locator
+  holds only unnamed groups (`{ "role": "group", "nth": 1 }`): a layout
+  wrapper that an error page has too. Regenerate with `qai resolve`;
+- on the web, a `navigate` to `file:`, `data:` or any scheme but http(s):
+  it never reached the application. Regenerate with `qai resolve`;
+- an `allow` fragment every entry holds — blank, or for `noFailedRequests` a
+  piece of the scheme such as `/`, `http` or `https://` —: the check could not
+  fail. Remove it, or name the path it tolerates;
+- a `urlContains` that every address holds (`/`, `:`, `http`, `https://`,
+  blank), or a `textContains` whose value is blank: true on any screen.
+  Regenerate with `qai resolve`;
+- a typed `{{env.NAME}}` whose NAME the step's intent holds only inside a
+  longer word (`QAI_API_KEY` for `API_KEY`). Name the variable in the step's
+  `do:`;
+- an `{{env.NAME}}` that no text of the scenario names, in an assertion or a
+  capture. Name the variable in the scenario: in a `do:` or a capture
+  description the cache is kept; in an expectation, which keys its assertion,
+  run `qai resolve`;
+- a check or capture that matches the root wrapper of the screen by its name
+  (on iOS, the app node: `{ "role": "group", "name": "<App>" }`), or a
+  `visible`, `absent` or `countAtLeast` check or a capture on unnamed groups
+  under it (`{ "role": "group", "within": { "name": "<App>" } }`, the
+  window), or an unnamed locator matching a page whose body holds only text
+  (`{ "role": "text" }`): the file loads and passes `qai check`, since only
+  the screen tells, then the step fails at replay. Regenerate with `qai
+  resolve`.
+
+`qai run` plays no journey while one file of the suite is refused or
+inconsistent, as it already did for an inconsistency: run `qai check` before
+upgrading QAI in CI. Older resolutions, such as those QAI 0.3.x wrote (its
+generation checked only gesture kinds), can be refused for these shapes or for
+a stray key: regenerate them.
+
+### Security
+
+- **A resolution can no longer make replay read a variable the scenario does
+  not name.** Replay reads `{{env.NAME}}` in typed values (`fill`, `select`)
+  and in assertions and captures, and an edited resolution could make it type
+  a CI secret into the page under test. A typed value is now valid only when
+  the step's intent on the platform names NAME as a whole word; an assertion
+  or a capture, which compares the value inside the engine and never sends it,
+  when some text of the scenario does. A template anywhere else (a target, an
+  address, a prompt text, a key) is passed on literally, as before, and is not
+  judged. `qai check` reports an unnamed one (`unnamed-env`), and `qai run`
+  refuses it before playing anything. An assertion the scenario no longer
+  holds is not judged: replay never reads it. Generation applies the same
+  functions (`actionEnvIssues`, `checkEnvIssues`), now to assertions and
+  captures too.
+- **A web `navigate` to a scheme other than http or https is refused**, at
+  generation, at load and in the web driver: `file:` read a local file, and
+  during `qai resolve` showed it to the model; `data:` replayed green without
+  touching the application. A path relative to the base URL and `about:blank`
+  are accepted; an http(s) address on another origin is not judged here. Under
+  a base URL that is not http(s), such as a build opened from disk
+  (`file:///…/dist/index.html`), the web driver replays only a path that stays
+  under the directory of the entry, its sibling pages included: `/etc/passwd`
+  or `../..` opened another local file.
+
 ### Changed
 
 - **`absent` cannot pass silently over an unobserved zone.** The web driver
@@ -131,6 +203,63 @@ are pages of that step (see Changed).
   step whose target is missing gets slower. Library users can change the bound
   with `resolveTimeoutMs` in `runScenario`.
 
+- **Invalid resolution files are refused at load**, by `qai run`, `qai check`,
+  `loadResolution` and `parseResolution`, with the validators generation
+  applies to the model (now in `src/resolution/validate.ts`). The whole file is
+  refused, every problem listed with its step and field path, followed by the
+  fix (correct the field, or re-run `qai resolve`); `qai check` lists them with
+  the other inconsistencies, goes on with the next journey, and exits 1.
+  Refused:
+  - an unknown gesture kind (`"clik"` was a silent no-op), an unknown check
+    kind, an unknown locator key (`{ "rol": "listitem" }` matched every node),
+    and any key a gesture, check, capture, target, step or the document does
+    not take;
+  - a locator with neither a role nor a non-empty name anywhere in its
+    `within` chain: `visible {}` matched the root, so it was always true;
+  - a check or capture locator that can match the root of the screen: the page
+    on the web is an unnamed group and the app on iOS a group named after the
+    app, so `visible { "role": "group" }` was true on a page showing only an
+    error;
+  - a `visible`, `absent` or `countAtLeast` check, or a capture, on unnamed
+    groups only (`{ "role": "group", "nth": 1 }` is the first wrapper under
+    the page, of an error page as well, and the window on iOS);
+  - `countAtLeast` with anything but an integer of at least 1 (`0`, `"0"`,
+    `-3`), a `value` on `visible` or `absent`, an `allow` fragment every entry
+    holds on `noFailedRequests` or `noConsoleErrors` (blank, or `/`, `http`,
+    `https://`… for an address: it tolerated everything), a `urlContains`
+    that is blank or only a piece of the scheme (`/`, `:`, `http`,
+    `https://`), a blank `textContains`;
+  - on the web, a `navigate` whose scheme is not http or https (see Security);
+  - `__proto__` as a step id, a capture name or an assertion key: the step
+    vanished from every enumeration, `qai check` included. A scenario step id,
+    expectation or capture name `__proto__` is refused too;
+  - a `within` chain deeper than 32 levels, a non-list `actions`, a field of
+    the wrong type.
+  `ResolutionError` gains `issues`, the list of problems. Document-level
+  messages (`missing steps field`…) keep their text, now followed by the fix.
+  The schema states the locator and `countAtLeast` rules too.
+- **`IssueKind` widened**: `checkConsistency` can return `unnamed-env`, which
+  `formatIssue` formats. Code that switches exhaustively on `IssueKind` must
+  handle it.
+- **`runScenario` validates the resolution it is given** as the loader does,
+  and throws a `ResolutionError` (path `<inline>`, with `issues`) before the
+  first gesture on any problem, or on an unnamed `{{env.NAME}}`. A harness that builds a resolution in code gets
+  the same refusals as a file.
+- **Defense in depth, for a resolution built in code and for what only the
+  screen tells.** The web and iOS drivers throw on a gesture kind they do not
+  know instead of skipping it or failing with a `TypeError`; the engine's
+  `supports()` is an allowlist; an unknown check kind can only fail; an
+  unknown locator key, or a locator with neither a role nor a non-empty name,
+  raises instead of matching every node; a check or capture that matches the
+  root wrapper of the screen (the page's `<body>` group, or the iOS app node)
+  raises, named or not, and so does a presence check or a capture on unnamed
+  groups under a container that is that wrapper; a page whose body holds only
+  text is its own content, so a locator that names it reads it, and an unnamed
+  one raises; an `allow` fragment every entry holds tolerates nothing; a blank
+  `textContains` or `urlContains` value, once interpolated, fails. Generation
+  applies the root net to captures too. A file that reaches these nets loads,
+  then its step fails at replay (see the upgrade list above).
+
 ### Added
 
 - **Unobserved zones in the driver contract**, all optional:
@@ -182,6 +311,19 @@ are pages of that step (see Changed).
   never reaches network idle: 0 was passed to Playwright, which reads it as
   "no limit". A bound that is not a number now counts as 0, and an
   `assertTimeoutMs` that is not a number as no window, as in 0.6.0.
+
+- **The rule "the intent names the variable" matched substrings**:
+  "QAI_API_KEY" in an intent allowed `{{env.API_KEY}}`. It matches whole
+  words.
+- **Generation accepted an empty locator** (`{}`, `{ "nth": 0 }`), which
+  matched the whole screen, a check on the root of the screen, and a presence
+  check on a layout wrapper. All are refused, and the refusal steers the model
+  to the element that shows what the step states, by its role and its visible
+  name.
+- **A scenario step whose id `Object.prototype` holds** (`constructor`,
+  `toString`) crashed `qai check` when its resolution was missing, and a
+  capture with such a name read a function before it was captured. Records are
+  read by own property only.
 
 ## [0.6.0] - 2026-12-22
 
