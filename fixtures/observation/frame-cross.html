@@ -4,11 +4,12 @@
 <body>
   <h1>Checkout</h1>
   <button id="pay">Pay</button>
-  <!-- `?other=<origin>`: the origin that serves the frame. -->
+  <!-- `?port=<n>`: the port of the origin that serves the frame, as localhost. -->
   <iframe title="Payment" width="320" height="120"></iframe>
   <script>
     const frame = document.querySelector('iframe');
-    frame.src = new URLSearchParams(location.search).get('other') + '/frame-alert.html';
+    const port = Number(new URLSearchParams(location.search).get('port'));
+    if (Number.isInteger(port) && port > 0 && port < 65536) frame.src = 'http://localhost:' + port + '/frame-alert.html';
     document.getElementById('pay').addEventListener('click', () => {
       frame.contentWindow.postMessage('declined', '*');
     });

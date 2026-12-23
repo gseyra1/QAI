@@ -1029,7 +1029,7 @@ describe('the pruned tree derived from the full one, with unobserved zones', () 
   it('on every page of fixtures/observation', { timeout: 120_000 }, async () => {
     const pages = (await readdir('fixtures/observation')).filter((name) => name.endsWith('.html')).sort();
     for (const name of pages) {
-      await compare(`${observation.origin}/${name}?other=${observation.other}`, name);
+      await compare(`${observation.origin}/${name}?port=${new URL(observation.other).port}`, name);
     }
   });
 

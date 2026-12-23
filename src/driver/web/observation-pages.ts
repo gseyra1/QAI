@@ -38,7 +38,12 @@ async function handle(url: string): Promise<Answer> {
   const parsed = new URL(url, 'http://fixture');
   const slow = parsed.pathname.startsWith('/slow/');
   const name = (slow ? parsed.pathname.slice('/slow'.length) : parsed.pathname).slice(1);
-  const delay = slow ? Number(parsed.searchParams.get('delay') ?? '0') : 0;
+  let delay = 0;
+  if (slow) {
+    const asked = Number(parsed.searchParams.get('delay') ?? '0');
+    // Bounded: a test never asks for more than a few seconds.
+    if (asked >= 0 && asked <= 120_000) delay = asked;
+  }
   const missing = { status: 404, body: 'not found', delay, type: 'text/plain' };
   const to = parsed.searchParams.get('to');
   if (parsed.pathname === '/redirect' && to !== null) return { status: 302, body: '', delay: 0, type: 'text/plain', location: to };

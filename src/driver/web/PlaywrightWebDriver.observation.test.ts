@@ -361,7 +361,7 @@ describe('PlaywrightWebDriver: the whole context is observed', () => {
   });
 
   it("writes the state's storage only on the application's own origin, never in a third-party frame", async () => {
-    const web = await open(`storage.html?other=${server.other}`);
+    const web = await open(`storage.html?port=${new URL(server.other).port}`);
     await web.settle();
     await web.applyState({ storage: { session_token: 'token-value' } });
     await web.settle();
@@ -469,7 +469,7 @@ describe('PlaywrightWebDriver: the whole context is observed', () => {
   it('reads with zones exactly the tree it reads without, plus the marks', async () => {
     const pages = (await readdir('fixtures/observation')).filter((name) => name.endsWith('.html')).sort();
     for (const name of pages) {
-      const page = name.includes('-cross') || name === 'storage.html' ? `${name}?other=${server.other}` : name;
+      const page = name.includes('-cross') || name === 'storage.html' ? `${name}?port=${new URL(server.other).port}` : name;
       const web = await open(page);
       await web.settle();
       const plain = (await web.observe()).root;

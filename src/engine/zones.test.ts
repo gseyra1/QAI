@@ -133,7 +133,7 @@ describe('unobserved zones: absent is never a silent green', () => {
     { name: 'a same-origin frame', page: () => 'frame-same.html', action: PAY_BUTTON, zone: /frame content of iframe http:\/\/127\.0\.0\.1:\d+\/frame-alert\.html/ },
     {
       name: 'a cross-origin frame',
-      page: () => `frame-cross.html?other=${server.other}`,
+      page: () => `frame-cross.html?port=${new URL(server.other).port}`,
       action: PAY_BUTTON,
       zone: /frame content of iframe http:\/\/localhost:\d+\/frame-alert\.html/,
     },

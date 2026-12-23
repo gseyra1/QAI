@@ -6,6 +6,8 @@
   <script>
     // The parent page asks, by a message, for the answer to be shown here.
     addEventListener('message', (event) => {
+      // Only the checkout page, served on the loopback address, may ask.
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(event.origin)) return;
       if (event.data !== 'declined') return;
       const alert = document.createElement('div');
       alert.setAttribute('role', 'alert');
