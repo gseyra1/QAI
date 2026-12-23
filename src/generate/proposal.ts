@@ -543,3 +543,62 @@ export function readsWholeText(spec: CaptureSpec, read: string, source: string):
   if (!SPACELESS.test(read)) return false;
   return [...SEGMENTS.segment(read)].filter((segment) => segment.isWordLike).length >= 3;
 }
+
+/**
+ * Words that say an expectation is about what the application did rather than
+ * what it shows: requests, the network, errors, the console, failures. English
+ * and French, compared without case or accents.
+ *
+ * Deliberately short and generic: it decides whether `noFailedRequests` or
+ * `noConsoleErrors` can be what an expectation means. Those checks are never
+ * false at generation on a screen that merely looks wrong, so "the cart shows 1
+ * item" written as `noConsoleErrors` would pass on a broken page. A language
+ * the list does not cover gets a warning, never a refusal: under `--strict`
+ * nothing is written, which is the safe side.
+ */
+// Matched from the start of a word: "errors", "erreurs", "échoue", "requêtes".
+const OBSERVATION_STEMS = [
+  // English
+  'request', 'network', 'error', 'console', 'fail', 'crash', 'fetch', 'xhr', 'timeout', 'time out', 'status code',
+  // French
+  'requete', 'reseau', 'erreur', 'echec', 'echou', 'plantage',
+];
+
+// Matched as whole words only: "api", not "rapide"; "casse", not "casserole";
+// "panne", not "panneau"; "break", not "breakfast".
+const OBSERVATION_WORDS = [
+  // English
+  'api', 'apis', 'call', 'calls', 'break', 'breaks', 'broke', 'broken', 'exception', 'exceptions', 'bug', 'bugs',
+  'javascript', 'js', 'devtools', 'server', 'servers',
+  // French
+  'appel', 'appels', 'panne', 'pannes', 'plante', 'plantent', 'casse', 'cassent', 'cassee', 'casses', 'cassees',
+  'bogue', 'bogues', 'serveur', 'serveurs',
+];
+
+// Screen phrases that hold an observation word by chance.
+const SCREEN_PHRASES = /call[\s-]to[\s-]action|social networks?|reseaux sociaux|reseau social/g;
+
+// What the user sees: with an error word and no technical one, the expectation
+// is about an error shown on screen ("no error message is displayed"), which
+// `noConsoleErrors` never reads.
+const SCREEN_STEMS = ['message', 'banner', 'bandeau', 'toast', 'popup', 'pop-up', 'alert', 'affich', 'display', 'shown', 'visible', 'screen', 'ecran'];
+const TECHNICAL_STEMS = ['request', 'requete', 'network', 'reseau', 'console', 'fetch', 'xhr', 'devtools', 'javascript'];
+const TECHNICAL_WORDS = ['api', 'apis', 'js', 'call', 'calls', 'appel', 'appels', 'server', 'servers', 'serveur', 'serveurs'];
+
+const START = '(?<![\\p{L}\\p{N}])';
+const END = '(?![\\p{L}\\p{N}])';
+
+const OBSERVATION_TOPIC = new RegExp(`${START}(?:${OBSERVATION_STEMS.join('|')}|(?:${OBSERVATION_WORDS.join('|')})${END})`, 'u');
+const SCREEN_TOPIC = new RegExp(`${START}(?:${SCREEN_STEMS.join('|')})`, 'u');
+const TECHNICAL_TOPIC = new RegExp(`${START}(?:${TECHNICAL_STEMS.join('|')}|(?:${TECHNICAL_WORDS.join('|')})${END})`, 'u');
+
+function folded(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+/** Does the expectation plausibly speak of requests, the network, errors, the console or failures? */
+export function speaksOfObservations(expectation: string): boolean {
+  const text = folded(expectation).replace(SCREEN_PHRASES, ' ');
+  if (!OBSERVATION_TOPIC.test(text)) return false;
+  return !SCREEN_TOPIC.test(text) || TECHNICAL_TOPIC.test(text);
+}

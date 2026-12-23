@@ -167,6 +167,40 @@ export function stepMessage(input: StepPromptInput): string {
 }
 
 /**
+ * Only in the turns that show the resulting screen and offer the field: phase A
+ * has not seen the screen the assertions bear on, and its format has no
+ * `contradicted`.
+ */
+const CONTRADICTED_RULE =
+  'If this screen contradicts an assertion (fewer items, another number or text than it states), never fit the check to it (no lower count, no observed value, no weaker check): put it under "contradicted" with what the screen shows, and give it no check; only after a check of yours for it found its element and was refused. A value you guessed, which the assertion does not state, may be corrected.';
+
+/**
+ * A refusal that reports what the screen showed invites copying it: told
+ * "observed 1", the model rewrote "at least two" as `countAtLeast 1`. Said once
+ * per message, only when a check was found false on the screen (the first
+ * phase B message already holds `CONTRADICTED_RULE`). A value the model guessed
+ * is another matter: phase A writes values before the gesture.
+ */
+const CONTRADICTED_HINT =
+  'For an assertion false on this screen: fix its target if it reads the wrong element. Never replace a number or a quoted text it states with the one observed: if the screen contradicts it, put it under "contradicted". A value you guessed, which it does not state, may be corrected.';
+
+function falseOnScreen(errors: readonly string[]): boolean {
+  return errors.some((error) => error.includes('false on this screen'));
+}
+
+/**
+ * A check that matched nothing proves nothing about the screen: most often the
+ * step's gestures did not produce the screen it promises yet (a search typed
+ * but not submitted), or the target is wrong. Said once per message.
+ */
+const NOTHING_MATCHED_HINT =
+  'For an assertion that matched nothing on this screen: first fix its target. If the screen shows the gestures did not produce what the step promises (a form not submitted, a page not opened), the gestures are at fault, not the application: fix them where gestures are proposed. A check that finds nothing shows no contradiction.';
+
+function matchedNothing(errors: readonly string[]): boolean {
+  return errors.some((error) => error.includes('matched nothing on this screen'));
+}
+
+/**
  * Le retour d'erreur est ce qui rend la boucle fiable : chaque proposition est
  * confrontée à l'application réelle, et l'échec revient au modèle formulé dans
  * le vocabulaire qu'il vient d'employer.
@@ -175,6 +209,8 @@ export function retryMessage(errors: string[], tree?: string): string {
   const parts = ['Your proposal was rejected:'];
   for (const error of errors) parts.push(`- ${error}`);
   parts.push('', 'Fix it and propose again.');
+  if (falseOnScreen(errors)) parts.push(CONTRADICTED_HINT);
+  if (matchedNothing(errors)) parts.push(NOTHING_MATCHED_HINT);
   if (tree !== undefined) parts.push('', 'Current screen:', '', tree);
   return parts.join('\n');
 }
@@ -226,6 +262,7 @@ export function checksMessage(input: {
   if (input.expectations.length > 0) {
     parts.push('', 'Assertions to translate, true on this screen:');
     for (const expectation of input.expectations) parts.push(`- ${expectation}`);
+    parts.push(CONTRADICTED_RULE);
   }
   const available = Object.entries(input.availableCaptures);
   if (available.length > 0) {

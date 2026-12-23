@@ -54,6 +54,133 @@ Invented assertions are also refused. The model may only emit keys present in
 the scenario, copied exactly — otherwise the file fills up with checks nobody
 asked for.
 
+## When the screen contradicts an expectation
+
+"True on the resulting screen" has a flip side: an expectation that is false
+there must not be rewritten until it passes. A refused check goes back to the
+model with what the screen showed ("expected at least 2, observed 1"), and
+nothing used to stop the answer `countAtLeast 1`: true on the screen, written,
+and green on the broken application from then on. So an expectation can end
+**contradicted**, and a contradicted expectation is never written as a passing
+check.
+
+It ends that way in two cases:
+
+- **The model declares it.** The phase B response format has a `contradicted`
+  field: key = the expectation, copied exactly; value = what the screen shows
+  instead. The first phase B message, the one that shows the resulting screen,
+  tells the model never to fit a check to what it sees (no lower count, no
+  observed value, no weaker check) and to use that field, only after a check
+  of its own for that expectation found its element and was refused, while a
+  value it guessed and the expectation does not state may be corrected. A refusal
+  reporting a check false on the screen repeats it, once per message. A refused
+  check that shows nothing of its target (no element found, no number read, or
+  a check with no target, such as a URL check) is worded "matched nothing on
+  this screen" instead: its retry points to the step's gestures or the check's
+  target rather than to `contradicted`, once per message. The
+  system prompt and the phase A format say nothing of it: phase A has not seen
+  the screen the assertions bear on yet. A key the scenario does not hold, or
+  a declaration that says nothing of what the screen shows (an empty value),
+  is refused and costs a turn. So is a declaration without evidence: it stands
+  only on the last check refused for that expectation earlier in the step,
+  read again on the screen at that moment, still false there, with its target
+  found (a count with at least one match, a `numberEquals` that read a
+  number). A check that matched nothing says the step's gestures or the
+  locator produced nothing, not that the application is wrong: "nothing
+  matched your check", and the model must fix it first. A declaration with no
+  refused check before it (a verification-only step answering with one at
+  once) is sent back to propose a check, and a screen still filling after
+  settling sends it back too ("the check refused earlier now holds").
+- **A revision follows the screen.** Within one step, every check found false
+  on the screen is kept, per expectation, with what the screen showed. A later
+  check for the same expectation is judged against them, whether or not it
+  holds.
+
+  A number is **stated** when the expectation writes it in digits, as a number
+  of its own (the 1 of "user1" or "H1" does not count), or when it is the value
+  of a capture the expectation names, or the revision is a template naming
+  one. The step's intent is not read: it describes the gesture ("add 1 more
+  chair"), and its small numbers are the very values a fit lands on. Compared
+  numbers are the threshold of `countAtLeast`, the operand of `numberEquals`,
+  and a `textEquals` or `textContains` value that is a single number (`"2"`,
+  a count written as text).
+
+  | Refused check | Revision ending the expectation as contradicted |
+  |---|---|
+  | `countAtLeast` or `numberEquals` whose target was found, with a number read | a compared number, not stated, on an observed one, or past it (on the other side from the refused number): `countAtLeast 2` refused with 1 observed, then `countAtLeast 1` |
+  | any number check whose number is stated, found or not | a compared number that is not stated: "the badge shows 5", `numberEquals "5"` on a wrong element, then `numberEquals "3"` |
+  | `countAtLeast` of 2 or more that found nothing | a lower compared number, not stated: the list phase A guessed blind was not the one on screen, and the lower number is taken for what the one on screen holds (what the revised target holds is not checked) |
+  | a number check that stated its number, counted 2 or more, or found its target and read anything but a stated number (another number, or no digit at all: "No unread", "—") | a check that compares no number (`visible`, `absent`, a text…), unless its value or its target's names still write the refused number, or a stated number the screen showed, and no unstated number the screen showed ("Showing 1 of 2" does not keep "at least 2", and "Order 1042" in the container's name does not keep "order 1042 lists at least 2 items"); a template counts by what it reads (`"{{customer}}"` writes no number) |
+  | `textEquals` or `textContains` whose value shows one stated number among words (`"Cart 1"`, `"2 items"`, `"130 €"`), found or not | a compared number, or the one number of a text value, that is not stated: "the cart indicator shows 1 item", `textEquals "Cart 1"` refused on "Cart 2", then `textEquals "Cart 2"` or `numberEquals "2"` |
+
+  A number refused in a text check is judged only when the expectation states
+  it: "the total is shown" written `textEquals "130"`, corrected to the "129"
+  on screen, is an ordinary corrected guess. Texts themselves are not judged
+  (see the known limits). A refusal that found no element says the locator
+  was wrong, and fixing it is legitimate when nothing above applies (a count
+  of 1 that found nothing can become `visible`). A refused `{{capture}}` the
+  expectation names, read at an earlier step, says the capture and the screen
+  disagree, not the expectation: the literal written in its place keeps its
+  own warning (see below). A capture read at the same step has no such
+  warning, but can be fixed there, keeping the template; nor has a capture the
+  expectation does not name. Both are judged like a literal.
+
+`qai resolve` prints, under the step:
+
+```
+expectation contradicted by the screen: expected "le panier contient au moins deux articles", observed: expected at least 2, observed 1; then countAtLeast 2 became countAtLeast 1, following the screen rather than the expectation, so nothing is written for it (if the first check was only a wrong guess, state the expected value in the expectation, in digits)
+```
+
+or, for a declaration, `observed: "<what the model saw>" (declared by the
+model)`. The step fails at once, with no further attempt, like any step that
+cannot be resolved: the remaining steps are skipped, nothing is written for
+the journey, with or without `--strict`, and the command exits 1. A questioned
+proposal kept from an earlier turn does not replace it. `GenerateStepReport`
+carries the messages in `contradicted`. Fix the application, the
+expectation, or an earlier step whose gestures did not do what its intent says
+(see its warnings, such as "already true before").
+
+Known limits:
+
+- Number words are not parsed, in any language: "deux", "two" or "several"
+  state no digit, so a revision to the number they spell ends the expectation
+  as contradicted. That fails safe.
+- A first number guessed wrong, on an expectation that states no digit, is
+  final once its target is found: the only revisions that hold on the screen
+  are the observed number or a check without a number, and both end the
+  expectation ("the cart badge shows the number of items": `numberEquals "1"`
+  refused with 2 observed, then `numberEquals "2"`). So is a count of 2 or more
+  that found nothing on a plural expectation ("the results are listed"), when
+  it gives way to `visible`, or is lowered on the right list even though that
+  list holds more. The message then blames the screen while only the
+  guess was wrong: it says to state the value in digits. This fails safe.
+- "Past the observed number" compares with what the refused check read, even
+  when the revision targets another element: a number guessed on the wrong
+  element, then the right number on the right one, can end the expectation
+  when it lies on the other side. Only when the expectation states no digit.
+- An unrelated digit of the expectation that equals the observed value
+  ("step 2 of the wizard shows at least three options", 2 observed) makes the
+  fit look stated, and lets it through.
+- A number written as text and spelled in words by the expectation ("the badge
+  shows two", `textEquals "2"` then `"1"`) is not judged: a text check's number
+  counts only when the expectation states it.
+- Text fits are not detected: a text the expectation states, quoted or not
+  ('the status reads "Paid"'), replaced by the one observed ("Pending"), or
+  dropped for a check without it, is accepted. So is a text check whose stated
+  number is written among words ("Cart 1") giving way to a check that compares
+  no number (`visible`, a text with no digit). Phase A writes texts before the
+  gesture, without seeing what it produces, and correcting a guessed text is
+  ordinary: telling it from a fit on words alone proved unreliable. The prompt
+  is the only guard there: it tells the model never to replace a quoted text
+  the expectation states, and to declare the contradiction instead.
+- URL checks are not judged. A check that is wrong on its first proposal, with
+  no refusal before it (a verification-only step answered `countAtLeast 1` on
+  a list of one), is not detected: the prompt is the only guard there. Nor is a
+  count kept but moved to a target that matches more (a list's items, then
+  every text of the page): telling it from a locator fixed for good is not
+  certain. On a step with a gesture, such a check that already held before the
+  gesture is still questioned, then warned about.
+
 ## Why two phases
 
 Actions change application state; captures and assertions only exist
@@ -268,6 +395,41 @@ It is a question, not a rejection: when the answer is refused, the questioned
 proposal is kept, with the warning, and the attempts left go to repairing the
 checks. An accepted answer is final, because its gestures are played: it can only
 fail the step if the model made them worse.
+
+**A network or console check must be about the network or the console.**
+`noFailedRequests` and `noConsoleErrors` are never false at generation on a
+screen that merely looks wrong, so "the cart shows 1 item" written as
+`noConsoleErrors` passes whatever the page shows. Such a check is accepted
+silently only for an expectation whose text speaks of requests, the network,
+errors, the console or failures, compared without case or accents; otherwise
+it is accepted with a warning, so `--strict` writes nothing:
+
+- from the start of a word: in English request, network, error, console,
+  fail, crash, fetch, xhr, timeout, status code; in French requête, réseau,
+  erreur, échec, échou- (échoue, échoué…), plantage;
+- as whole words only, so that "panneau", "breakfast", "rapide" or
+  "casserole" do not count: in English api, call(s), break(s), broke(n),
+  exception(s), bug(s), javascript, js, devtools, server(s); in French
+  appel(s), panne(s), plante(nt), casse (casse, cassent, cassée…), bogue(s),
+  serveur(s);
+- "call to action", "social networks" and "réseaux sociaux" are screen
+  phrases, not observation words;
+- an expectation with an observation word (error, failure, crash, break…)
+  and, anywhere in it, a screen word (message, banner, bandeau, toast, popup,
+  alert, affiché, display, shown, visible, screen, écran) but no technical
+  word (console, request, network, api, fetch, xhr, call, server,
+  javascript…) speaks of the screen, which `noConsoleErrors` never reads: "no
+  error message is displayed" gets the warning, and so does "nothing breaks
+  when the popup is displayed".
+
+Otherwise the step gets a warning, so `--strict` writes nothing. Another
+language, or another wording ("no 500", "keine Fehler"), gets the warning too:
+the list is short on purpose, and the warning is the safe side. The other way
+round, a screen expectation that happens to hold one of these words ("the
+server name is shown", "the call button is shown", "the timeout field shows
+30") is accepted silently, as every expectation was in 0.6.0. An `allow`
+fragment that every entry holds is refused separately (see the shape rules
+below).
 
 **A capture the expectation names is not frozen as a literal.** "the loan list
 contains the reference "{{reference}}"" came back as `textContains "EMP-4418"`:

@@ -168,7 +168,17 @@ function assertions(platform: Platform): Record<string, unknown> {
 export function checksProposalSchema(platform: Platform = 'web'): Record<string, unknown> {
   return {
     type: 'object',
-    properties: { captures: captures(), assertions: assertions(platform) },
+    properties: {
+      captures: captures(),
+      assertions: assertions(platform),
+      // Only here: this turn is the one that shows the screen the assertions
+      // bear on. Kept to one line, as the schema is paid on every call.
+      contradicted: {
+        type: 'object',
+        description: 'key = exact text of an assertion this screen contradicts, value = what it shows instead',
+        additionalProperties: { type: 'string' },
+      },
+    },
     additionalProperties: false,
   };
 }
