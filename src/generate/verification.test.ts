@@ -888,6 +888,20 @@ steps:
     assert.doesNotMatch(JSON.stringify(ios.responseSchema), /relative to its root|relative to the application root/);
   });
 
+  /**
+   * Une recherche saisie sans Entrée laisse l'écran d'avant, et la phase B, qui
+   * ne propose plus de gestes, n'a plus qu'à affaiblir l'attente ou à échouer.
+   * Le pilote iOS joue Entrée comme le web : la règle vaut partout.
+   */
+  it('dit partout qu\'une saisie ne soumet rien', async () => {
+    for (const platform of ['web', 'ios'] as const) {
+      const request = await requestFor(platform);
+      assert.match(request.system ?? '', /Typing is not submitting/);
+      assert.match(request.system ?? '', /\{ "kind": "press", "key": "Enter" \} right after the fill/);
+      assert.ok(kinds(request).includes('press'));
+    }
+  });
+
   it('propose swipe, que le pilote qui ne sait pas glisser refuse à la vérification', async () => {
     assert.ok(kinds(await requestFor('ios')).includes('swipe'));
 
