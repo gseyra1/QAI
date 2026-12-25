@@ -632,9 +632,12 @@ function runWatchdogs(
   // A fragment every entry holds would tolerate them all and leave a
   // watchdog that reads "fail" unable to fail. The configuration loader
   // refuses it; ignored here for a `Watchdogs` object built in code, as the
-  // `allow` of a step's own check is.
+  // `allow` of a step's own check is. So is an item that is not a text: it
+  // names nothing, and must not stop the run either.
   const tolerated = (kind: 'noFailedRequests' | 'noConsoleErrors', text: string): boolean =>
-    watchdogs.allow?.some((pattern) => !universalFragment(kind, pattern) && text.includes(pattern)) === true;
+    watchdogs.allow?.some(
+      (pattern) => typeof pattern === 'string' && !universalFragment(kind, pattern) && text.includes(pattern),
+    ) === true;
 
   const requests = watchdogs.requestFailures ?? 'off';
   if (requests !== 'off') {

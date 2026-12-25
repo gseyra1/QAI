@@ -302,7 +302,7 @@ function duplicateKey(text: string): { key: string; within: string } | null {
     else if (character === '}' || character === ']') open.pop();
     else if (character === '"') {
       let end = i + 1;
-      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
       const literal = text.slice(i, end + 1);
       i = end;
       let next = end + 1;

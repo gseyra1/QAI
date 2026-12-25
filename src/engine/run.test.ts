@@ -1166,6 +1166,15 @@ describe('runScenario', () => {
       assert.equal(blank.status, 'failed');
       assert.match(blank.steps[0]?.error ?? '', /console error\(s\)/);
 
+      // An item that is not a text, in an object built in plain JavaScript,
+      // names nothing: it tolerates nothing, and does not stop the run.
+      const untyped = await parcours(new ObservingDriver(TREE, CASSE), undefined, {
+        ...both,
+        allow: [42, null, /eleves/, {}] as unknown as string[],
+      });
+      assert.equal(untyped.status, 'failed');
+      assert.match(untyped.steps[0]?.error ?? '', /failed request\(s\)/);
+
       // What names something is still tolerated, next to one that names nothing.
       const named = await parcours(new ObservingDriver(TREE, CASSE), undefined, {
         ...both,
