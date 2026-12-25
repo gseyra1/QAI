@@ -444,9 +444,12 @@ const ERROR_JOINERS =
  * a control character splits is masked in the text without those characters,
  * the way the reports render it.
  */
-export function redactError(message: unknown, secrets: SecretRegistry): string {
+export function redactError(thrown: unknown, secrets: SecretRegistry): string {
   let text: string;
   try {
+    // Read here, under the guard: a `message` getter can throw, and quote in
+    // its own error what it was building.
+    const message = thrown instanceof Error ? thrown.message : thrown;
     text = typeof message === 'string' ? message : String(message);
   } catch {
     return 'an error whose message cannot be read';

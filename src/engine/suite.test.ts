@@ -506,6 +506,39 @@ describe('the error of a journey that could not start', () => {
     assertMasked(report, TOKEN, 'resolution');
   });
 
+  it('keeps the report of a suite whose error builds its message in a getter that throws', async () => {
+    // An error class that builds its message from a response body: the body
+    // is not JSON, and the parser's own error quotes it, password included.
+    class SeedError extends Error {
+      readonly body: string;
+      constructor(body: string) {
+        super();
+        this.body = body;
+      }
+      override get message(): string {
+        return `seeding failed: ${String((JSON.parse(this.body) as { detail?: unknown }).detail)}`;
+      }
+      override set message(_value: string) {}
+    }
+    const report = await runSuite({
+      items: [journey('login', 'sign in with QAI_PASS')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: {
+        async prepare() {
+          throw new SeedError(PASSWORD);
+        },
+      },
+      workers: 1,
+    });
+
+    assert.equal(report.entries[0]?.error, 'an error whose message cannot be read');
+    assert.equal(report.status, 'failed');
+    for (const rendered of [JSON.stringify(report), formatSuite(report), formatMarkdown(report), formatJUnit(report)]) {
+      assert.ok(!rendered.includes(PASSWORD));
+    }
+  });
+
   it("masks a value learned by an earlier journey in a later journey's error", async () => {
     // One worker, so the journeys run in the order of the items: the second
     // one names no variable, and its error repeats what the first one named.

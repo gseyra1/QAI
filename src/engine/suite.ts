@@ -209,7 +209,7 @@ async function runOne(item: SuiteItem, input: SuiteInput, knownSecrets: Set<stri
     // The entry goes as it is to every report: text, markdown, JUnit, JSON.
     // What an error class sets as `message` may be a list or an object:
     // `redactError` reads it as text, and never throws.
-    entry.error = redactError(error instanceof Error ? error.message : error, secrets);
+    entry.error = redactError(error, secrets);
   } finally {
     await driver.dispose();
   }
