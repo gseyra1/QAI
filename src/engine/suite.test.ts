@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
-import { chromium } from 'playwright';
+import { chromium, type Browser } from 'playwright';
 import type { Driver } from '../driver/types.ts';
 import { PlaywrightWebDriver } from '../driver/web/PlaywrightWebDriver.ts';
 import { ModelHealer } from '../heal/ModelHealer.ts';
@@ -326,6 +326,59 @@ describe('exécution d\'une suite', () => {
 
     assert.equal(report.status, 'failed');
     assert.ok(report.entries.every((entry) => entry.error !== undefined));
+  });
+
+  /**
+   * A browser that dies in the middle of a journey: every call to its driver
+   * throws from there on. The journey ends red on the step it was playing,
+   * with the steps played before it, and the suite goes on. The rejection
+   * used to cross the journey, whose entry was left with the error alone.
+   */
+  it('keeps the journey report when the browser dies in the middle of a journey, and runs the others', async () => {
+    let created = 0;
+    const report = await runSuite({
+      items,
+      baseUrl,
+      states: new DemoStates(),
+      workers: 1,
+      createDriver: () => {
+        created += 1;
+        if (created > 1) return createDriver();
+
+        // The first journey's browser is closed under its driver, at its third target lookup.
+        let browser: Browser | undefined;
+        const driver = new PlaywrightWebDriver(async () => (browser = await chromium.launch()));
+        const resolve = driver.resolve.bind(driver);
+        let lookups = 0;
+        driver.resolve = async (target) => {
+          lookups += 1;
+          if (lookups === 3) await browser?.close();
+          return resolve(target);
+        };
+        return driver;
+      },
+    });
+
+    assert.equal(created, 2);
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.entries.map((entry) => [entry.scenarioId, entry.error, entry.report?.status]),
+      [
+        ['checkout-guest', undefined, 'failed'],
+        ['compte-connecte', undefined, 'passed'],
+      ],
+    );
+
+    const steps = report.entries[0]?.report?.steps ?? [];
+    const failed = steps.findIndex((step) => step.status === 'failed');
+    assert.ok(failed > 0, 'steps were played before the browser died');
+    assert.deepEqual(
+      steps.map((step) => step.status),
+      steps.map((_step, index) => (index < failed ? 'passed' : index === failed ? 'failed' : 'skipped')),
+    );
+    assert.equal(steps.length, items[0]?.scenario.steps.length);
+    assert.match(steps[failed]?.error ?? '', /^the step could not be completed: .*closed/);
+    assert.deepEqual(steps[failed]?.failures, []);
   });
 });
 

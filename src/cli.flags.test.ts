@@ -588,6 +588,81 @@ describe('iOS command line', () => {
   });
 
   /**
+   * An Appium session that ends in the middle of a journey: every read of
+   * the screen is refused from there on. The step being played fails with
+   * what the driver says, and the journey keeps the step played before it.
+   * The exit code was already 1: the journey was listed with an error and no
+   * step.
+   */
+  it('exits 1 with the step shown failed when the session is lost in the middle of a journey', async () => {
+    const lost = join(dir, 'lost');
+    await mkdir(join(lost, '.qai', 'resolutions'), { recursive: true });
+    await writeFile(
+      join(lost, 'login.qai.yaml'),
+      'id: login\ntitle: Sign in\nsteps:\n  - id: s1\n    do: sign in\n  - id: s2\n    do: sign in again\n  - id: s3\n    do: sign in once more\n',
+    );
+    await writeFile(
+      join(lost, '.qai', 'resolutions', 'login.ios.json'),
+      JSON.stringify({
+        scenario: 'login',
+        platform: 'ios',
+        recordedAt: '2026-10-02T00:00:00.000Z',
+        steps: Object.fromEntries(['s1', 's2', 's3'].map((id) => [id, { actions: [{ kind: 'click', target: SIGN_IN }] }])),
+      }),
+    );
+    const flags = ['--platform', 'ios', '--app', 'com.example.acme', '--appium-url', fake.url];
+    // The session ends once the second tap is made.
+    const endSession = (): void => {
+      fake.on('GET', /\/source$/, (_call, server) =>
+        server.commands().filter((command) => /\/click$/.test(command)).length < 2
+          ? undefined
+          : { status: 404, value: { error: 'invalid session id', message: 'A session is either terminated or not started', stacktrace: '' } },
+      );
+    };
+
+    endSession();
+    const json = await cli(['run', join(lost, 'login.qai.yaml'), ...flags, '--json']);
+    assert.equal(json.code, 1, json.out);
+    const report = JSON.parse(json.out) as {
+      status: string;
+      entries: { error?: string; report: { status: string; steps: { stepId: string; status: string; error?: string }[] } | null }[];
+    };
+    assert.equal(report.status, 'failed');
+    assert.equal(report.entries[0]?.error, undefined);
+    assert.equal(report.entries[0]?.report?.status, 'failed');
+    assert.deepEqual(
+      report.entries[0]?.report?.steps.map((step) => [step.stepId, step.status]),
+      [
+        ['s1', 'passed'],
+        ['s2', 'failed'],
+        ['s3', 'skipped'],
+      ],
+    );
+    assert.match(
+      report.entries[0]?.report?.steps[1]?.error ?? '',
+      /^the step could not be completed: .*A session is either terminated or not started/,
+    );
+    assert.equal(fake.commands().filter((command) => /\/click$/.test(command)).length, 2, 'the third step is not played');
+    assert.equal(fake.commands().at(-1), 'DELETE ', 'the session is still closed');
+
+    fake.reset();
+    endSession();
+    const text = await cli(['run', join(lost, 'login.qai.yaml'), ...flags]);
+    assert.equal(text.code, 1, text.out);
+    assert.match(text.out, /FAILED/);
+    assert.match(text.out, /the step could not be completed: /);
+    assert.doesNotMatch(text.out, /ERROR/);
+
+    fake.reset();
+    endSession();
+    const junit = await cli(['run', join(lost, 'login.qai.yaml'), ...flags, '--format', 'junit']);
+    assert.equal(junit.code, 1, junit.out);
+    assert.equal(junit.out.match(/<testcase /g)?.length, 3, 'one test case per step');
+    assert.match(junit.out, /<failure message="the step could not be completed: [^"]*" type="assertion">/);
+    assert.doesNotMatch(junit.out, /type="error"/);
+  });
+
+  /**
    * Un parcours web d'une suite mixte, lancée sur iOS, sautait toutes ses
    * étapes et sortait vert. Il est écarté en le disant, et ne compte jamais
    * comme réussi ; une sélection qui n'en garde aucun échoue.

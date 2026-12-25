@@ -425,25 +425,26 @@ function describeThrown(thrown: unknown): string {
 }
 
 /**
- * What a healer threw, fit for a step's error: redacted, on one line,
- * bounded, never empty.
+ * What was thrown, fit for a step's error: redacted, on one line, bounded,
+ * never empty. `subject` names what failed, in the wording that stands for a
+ * message that cannot be shown. Never throws.
  *
  * Redacted BEFORE it is cut: a secret cut in two would leave a prefix that no
  * later redaction recognises. And once more on the line, since removing the
  * control characters can join what they kept apart.
  */
-function repairError(error: unknown, secrets: SecretRegistry): string {
+function thrownLine(error: unknown, secrets: SecretRegistry, subject: string): string {
   let line = '';
   try {
     const text = describeThrown(error);
     if (text.length > REPAIR_ERROR_READ) {
-      return `the healer failed with a message of ${text.length} characters, too long to be redacted and shown`;
+      return `${subject} failed with a message of ${text.length} characters, too long to be redacted and shown`;
     }
     line = secrets.redact(secrets.redact(text).replace(/[\s\p{Cc}]+/gu, ' ').trim());
   } catch {
     // A message that cannot be read or converted: the fixed wording below.
   }
-  if (line === '') return 'the healer failed without a readable message';
+  if (line === '') return `${subject} failed without a readable message`;
 
   let end = 0;
   for (let points = 0; end < line.length && points < REPAIR_ERROR_LENGTH; points += 1) {
@@ -458,6 +459,11 @@ function repairError(error: unknown, secrets: SecretRegistry): string {
     }
   }
   return end < line.length ? `${line.slice(0, end)}…` : line;
+}
+
+/** What a healer threw, fit for a step's error. */
+function repairError(error: unknown, secrets: SecretRegistry): string {
+  return thrownLine(error, secrets, 'the healer');
 }
 
 /**
@@ -918,7 +924,43 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
    */
   let sinceGesture: Observations = NO_OBSERVATIONS;
 
-  for (const step of scenario.steps) {
+  /**
+   * What the step being played had already read when it could not be
+   * completed: the observations it drained inside its assertion window and
+   * the warnings of its gestures. Reset before each step.
+   */
+  let stepSoFar: { observed: Observations; warnings: string[] } = { observed: NO_OBSERVATIONS, warnings: [] };
+
+  /**
+   * Attaches what the driver's buffer still holds, after what the step had
+   * already drained (`before`), to the report of a step that failed. Never
+   * throws: the driver may be what just broke, and a diagnostic that cannot
+   * be read must not take the step's report with it.
+   */
+  const attachDrained = (report: StepReport, before: Observations = NO_OBSERVATIONS): void => {
+    let more: Observations | undefined;
+    try {
+      more = driver.drainObservations?.();
+    } catch {
+      // Nothing more to read: what the step had drained is still attached.
+    }
+    try {
+      attachObservations(
+        report,
+        more === undefined && before === NO_OBSERVATIONS
+          ? undefined
+          : {
+              network: [...before.network, ...(more?.network ?? [])],
+              console: [...before.console, ...(more?.console ?? [])],
+            },
+        secrets,
+      );
+    } catch {
+      // No diagnostic: the report says what failed without it.
+    }
+  };
+
+  const playStep = async (step: Scenario['steps'][number]): Promise<void> => {
     const intent = intentFor(step, platform);
     const stepStarted = Date.now();
 
@@ -951,20 +993,20 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       };
       // Une action qui échoue est précisément le moment où le réseau explique
       // souvent tout : la cible n'est pas apparue parce que l'appel a rendu 500.
-      attachObservations(report, driver.drainObservations?.(), secrets);
+      attachDrained(report);
       steps.push(report);
       aborted = true;
     };
 
     if (aborted || !appliesTo(step, platform)) {
       steps.push({ stepId: step.id, intent, status: 'skipped', failures: [], durationMs: 0 });
-      continue;
+      return;
     }
 
     const cached = ownEntry(resolution.steps, step.id);
     if (cached === undefined) {
       await fail('no cached resolution for this step');
-      continue;
+      return;
     }
 
     /**
@@ -976,7 +1018,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     const shape = actionsIssue(step, platform, cached.actions.length);
     if (shape !== null) {
       await fail(formatIssue(shape));
-      continue;
+      return;
     }
 
     context.stepId = step.id;
@@ -988,8 +1030,9 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       // Le message peut porter un nom d'écran (suggestNearest) ou une note de
       // réparation venue du modèle : un secret déjà connu y est masqué.
       await fail(secrets.redact(outcome.error));
-      continue;
+      return;
     }
+    stepSoFar.warnings = outcome.warnings;
 
     const settleStarted = Date.now();
     await driver.settle();
@@ -1143,6 +1186,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       const more = driver.drainObservations?.();
       if (more === undefined || observed === null) return;
       observed = { network: [...observed.network, ...more.network], console: [...observed.console, ...more.console] };
+      stepSoFar.observed = observed;
     };
     /**
      * What observation checks read: the step's own observations, plus, for a
@@ -1288,6 +1332,55 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     steps.push(report);
 
     if (broken) aborted = true;
+  };
+
+  /**
+   * A step ends with a report, whatever happens while it is played. An
+   * exception thrown there (the driver crashed or lost its connection during
+   * a lookup, a settle or a look; an error of the engine itself) is the
+   * failure of that step, not of the run: letting it through rejected
+   * `runScenario`, and the steps already played, their warnings and the
+   * repairs already made were lost with the journey's report. What is refused
+   * before the first step still throws, above: it describes no step.
+   *
+   * No screenshot is attempted: the driver just failed. A repair made in that
+   * step is dropped from `heals` with it; it stays counted in `healCount`,
+   * like any repair tried in a journey that failed, which writes none.
+   */
+  for (const step of scenario.steps) {
+    const began = Date.now();
+    const reported = steps.length;
+    const appliedBefore = applied.length;
+    stepSoFar = { observed: NO_OBSERVATIONS, warnings: [] };
+    try {
+      await playStep(step);
+    } catch (error) {
+      // The fixed wording is not redacted: consumers match it, and a value
+      // used by the journey may be one of its words. The message is.
+      const failure = `the step could not be completed: ${thrownLine(error, secrets, 'the driver or the engine')}`;
+      const own = steps[reported];
+      if (own === undefined) {
+        applied.length = appliedBefore;
+        const report: StepReport = {
+          stepId: step.id,
+          intent: intentFor(step, platform),
+          status: 'failed',
+          failures: [],
+          error: failure,
+          durationMs: Date.now() - began,
+        };
+        const { warnings } = stepSoFar;
+        if (warnings.length > 0) report.warnings = warnings.map((warning) => secrets.redact(warning));
+        attachDrained(report, stepSoFar.observed);
+        steps.push(report);
+      } else {
+        // The step had reported itself before the error: it is not reported
+        // twice, and whatever it said of itself, it did not complete.
+        own.status = 'failed';
+        own.error = own.error === undefined ? failure : `${own.error}; ${failure}`;
+      }
+      aborted = true;
+    }
   }
 
   const failed = steps.some((step) => step.status === 'failed');

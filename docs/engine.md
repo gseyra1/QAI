@@ -414,6 +414,64 @@ journey works but the cache changed, and that change awaits human review.
 After a failure, the remaining steps are marked `skipped` rather than executed:
 application state has diverged; continuing would only produce noise.
 
+### When a step cannot be completed
+
+A driver talks to a browser or a device that can crash, or drop its
+connection, at any call. An exception thrown while a step is played — by the
+driver during a target lookup, a settle or a look, or by the engine itself —
+is the failure of that step, not of the run:
+
+- the step is `failed`, with no assertion failure and the error
+  `the step could not be completed: <the error's message>`;
+- the steps played before it keep their reports and their warnings, and the
+  repairs they made stay in `heals`: reported, not written, since
+  `qai run --heal` writes only a journey that ends healed (see
+  [repairing.md](repairing.md#a-repair-is-written-only-when-the-journey-ends-healed)).
+  A repair made in the step that could not be completed is dropped with it:
+  it is not in `heals`, and it is counted in `healCount` like any repair
+  tried in a journey that failed;
+- the steps after it are `skipped`: none of them calls the driver;
+- `runScenario` resolves to that report. No screenshot is attempted, since
+  the driver just failed. The step carries the failed requests and console
+  errors it had already read (a step with a negative check reads them inside
+  its assertion window), then those the driver's buffer still holds when they
+  can still be read, all redacted, and the warnings of its gestures.
+
+A gesture that throws was already the error of its step, in the driver's own
+words and without that prefix: it still is.
+
+The message is made fit for a report as a healer's is (see
+[repairing.md](repairing.md#when-the-healer-or-its-provider-fails)): redacted
+with the secrets of the run, put on one line, cut to 300 characters and never
+inside a `[secret]` mask. The fixed wording `the step could not be
+completed:` is never redacted, so a consumer can match it even when a value
+of the journey is one of its words. A message over 256 KiB is not shown, and
+the error gives its length. An error whose message is empty is reported by its
+name, its `code` and the first message found among the errors it holds or in
+its cause; when nothing can be read, the error ends with
+`the driver or the engine failed without a readable message`.
+
+Nothing is retried, and a driver call that never returns is not bounded here.
+
+What happens before the first step describes no step, and is still the error
+of the journey, which has no report (`report: null` and `error` in a
+`SuiteEntry`): a resolution `runScenario` refuses, which it throws, and in a
+suite a `launch()` that fails, a state that cannot be prepared or applied.
+A `dispose()` that throws still rejects `runSuite`, as in 0.6.0: the
+built-in drivers close a lost browser or session without throwing, and a
+driver of your own should do the same.
+
+For a driver that fails in the middle of a journey, 0.6.0 let the exception
+cross the journey:
+
+| | 0.6.0 | now |
+|---|---|---|
+| Exit code of `qai run` | 1 | 1 |
+| `--json`, and `SuiteEntry` | `report: null`, the message in `error` | `report` set, no `error`, the message in the failed step's `error` |
+| `--format junit` | one test case for the journey, `<failure type="error">` | one test case per step, `<failure type="assertion">` on the failed one |
+| Text and markdown | `ERROR`, `execution error` | `FAILED`, `failed`, with the step that failed |
+| `runScenario` (Node API) | rejects with the driver's error | resolves to a failed report |
+
 ## The consistency check
 
 `checkConsistency()` compares a scenario and its resolution before running
