@@ -241,6 +241,13 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
+  // Before the configuration too, for the same reason: the usage reads no
+  // setting, and a refused file is when it is asked for.
+  if (values.help === true) {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+
   const [command, ...scenarioArgs] = positionals;
   const { config } = await loadConfig(values.config);
 
@@ -267,11 +274,6 @@ export async function main(argv: string[]): Promise<number> {
   };
 
   const requested = scenarioArgs.length > 0 ? scenarioArgs : (config.scenarios ?? []);
-
-  if (values.help === true) {
-    process.stdout.write(USAGE);
-    return 0;
-  }
 
   // Un réglage numérique illisible doit arrêter la commande, pas se dissoudre :
   // « --workers abc » produisait une suite verte à zéro parcours, et

@@ -5,6 +5,24 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 
 ## [Unreleased]
 
+**Before upgrading: `qai.config.json` is now read strictly.** A key QAI does
+not know, a value of the wrong type or a number out of range stops `qai run`,
+`qai check` and `qai resolve` with exit code 1, before a scenario is loaded.
+0.6.0 and earlier dropped such a key and went on. The message names the file,
+the key, and the nearest known key:
+`qai.config.json: unknown key "stict" — did you mean "strict"? (allowed: …)`,
+`qai.config.json: maxCost must be a number > 0, got a string`. Fix or remove
+the key it names and run again: one key is reported per run, and `qai check`
+reads the file without a browser or a model. The stop is the whole change: the
+command exits 1 and plays nothing, it never turns a run green. What a dropped
+key did before could: `"stict": true` or `"strict": "true"` left strict mode
+off, so a repair, or an `absent` check over an unobserved zone, passed where
+the file asked for a failure; `"maxCost": "0.50"` left the run without its
+spend cap; a misspelled `watchdogs` left both watchdogs off. Expect the run
+that follows the fix to apply the setting for the first time, and to fail
+where it bites. The examples of [configuration.md](docs/configuration.md) as
+0.6.0 published them load unchanged (see Changed).
+
 Some replay verdicts differ from 0.6.0: the web replay now waits for what a
 gesture started before judging, so checks that passed before the application
 reacted now fail, and a target mounted shortly after a gesture is now found
@@ -112,6 +130,27 @@ a stray key: regenerate them.
 
 ### Changed
 
+- **`qai.config.json` is read strictly.** An unknown top-level key is refused,
+  with the nearest known key when it is under three edits away, case aside
+  (`baseURL` → `baseUrl`, `watchdog` → `watchdogs`). Every value is read by
+  type and refused otherwise: a non-empty string for `baseUrl`, `states`,
+  `provider`, `artifacts`, `app`, `device`, `appiumUrl` and `platformVersion`;
+  a non-empty string or an array of non-empty strings for `scenarios` and
+  `tags` (items were not looked at: `[42]` loaded); `true` or `false` for
+  `strict`; and for the numbers the bounds of their flags, now worded for the
+  file — `workers` and `attempts` an integer ≥ 1, `maxCost` a number > 0,
+  `assertTimeout` a number of milliseconds ≥ 0 — where a value out of range
+  was reported as `--workers requires…`, a flag the command line did not
+  hold. `null`, an empty string and `1e999` are refused like any other
+  mistyped value. `$schema` is accepted as a string and not read. A mistyped
+  value is described (`got a string`), never printed. `watchdogs`, `platform`
+  and `capabilities` were already strict and keep their messages; an unknown
+  `watchdogs` key now also suggests the nearest one. The keys of
+  `capabilities` stay open, minus those QAI sets: they are Appium's.
+  `loadConfig`, exported by the package, throws the same errors: an
+  integrator that fed it a file with extra keys of its own must move them out.
+  `qai --help` now answers before the file is read, as `--version` did. See
+  [configuration.md](docs/configuration.md#rules).
 - **`absent` cannot pass silently over an unobserved zone.** The web driver
   reads the light DOM of the page under test only: not what an open or closed
   shadow root holds of its own, not what a visible frame shows, not another

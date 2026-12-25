@@ -204,7 +204,7 @@ See [docs/model.md](docs/model.md) and [examples/provider-example.ts](examples/p
 }
 ```
 
-Paths resolve **relative to the config file**, not the working directory. CLI flags always win. See [docs/configuration.md](docs/configuration.md).
+Paths resolve **relative to the config file**, not the working directory. CLI flags always win. The file is read strictly: an unknown key or a mistyped value stops the command, naming the key. See [docs/configuration.md](docs/configuration.md).
 
 ## TypeScript
 

@@ -1,9 +1,56 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { loadConfig } from './config.ts';
+import { fileURLToPath } from 'node:url';
+import { CONFIG_KEYS, loadConfig } from './config.ts';
+
+/** The complete ```json objects of a Markdown file; fragments of one are left out. */
+async function jsonExamples(file: string): Promise<Record<string, unknown>[]> {
+  const text = await readFile(fileURLToPath(new URL(file, import.meta.url)), 'utf8');
+  const examples: Record<string, unknown>[] = [];
+  for (const [, block] of text.matchAll(/```json\n([\s\S]*?)```/g)) {
+    try {
+      const parsed: unknown = JSON.parse(block as string);
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        examples.push(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // A fragment (`"watchdogs": { … }`), not a whole file.
+    }
+  }
+  return examples;
+}
+
+/**
+ * The two examples of docs/configuration.md as 0.6.0 published them. A file
+ * copied from that page must keep loading, whatever the page says today.
+ */
+const PUBLISHED_IN_0_6_0 = [
+  `{
+  "scenarios": ["qa/"],
+  "tags": [],
+  "baseUrl": "http://localhost:3000",
+  "states": "./qa/states.mts",
+  "provider": "./qa/provider.mts",
+  "workers": 4,
+  "maxCost": 2,
+  "attempts": 5,
+  "assertTimeout": 5000,
+  "artifacts": ".qai/artifacts",
+  "strict": false,
+  "watchdogs": { "consoleErrors": "off", "requestFailures": "off", "allow": [] }
+}`,
+  `{
+  "platform": "ios",
+  "app": "com.example.app",
+  "device": "iPhone 16",
+  "appiumUrl": "http://127.0.0.1:4723",
+  "platformVersion": "18.2",
+  "capabilities": { "appium:noReset": true, "appium:newCommandTimeout": 300 }
+}`,
+];
 
 describe('configuration file', () => {
   let dir: string;
@@ -48,14 +95,170 @@ describe('configuration file', () => {
     assert.deepEqual((await loadConfig(unique)).config.tags, ['critical-path']);
   });
 
-  it('ignores fields of unexpected type instead of propagating them', async () => {
+  /**
+   * A mistyped value used to be dropped: `"maxCost": "0.50"` left the run
+   * without a spend cap and `"strict": "true"` without strict mode, both
+   * written in a file everyone had reviewed.
+   */
+  it('rejects a field of unexpected type, naming it', async () => {
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ workers: 'quatre' }, /types\.json: workers must be an integer ≥ 1, got a string$/],
+      [{ baseUrl: 42 }, /types\.json: baseUrl must be a non-empty string, got a number$/],
+      [{ strict: 'true' }, /types\.json: strict must be true or false, got a string$/],
+      [{ maxCost: '0.50' }, /types\.json: maxCost must be a number > 0, got a string$/],
+      [{ scenarios: [42] }, /types\.json: scenarios\[0\] must be a non-empty string, got a number$/],
+      [{ tags: [1] }, /types\.json: tags\[0\] must be a non-empty string, got a number$/],
+      [{ tags: ['smoke', ''] }, /types\.json: tags\[1\] must be a non-empty string, got an empty string$/],
+      [{ scenarios: { dir: 'qa/' } }, /types\.json: scenarios must be a non-empty string or an array of non-empty strings, got an object$/],
+      [{ scenarios: '' }, /types\.json: scenarios must be .*, got an empty string$/],
+      [{ states: '  ' }, /types\.json: states must be a non-empty string, got an empty string$/],
+      [{ maxCost: null }, /types\.json: maxCost must be a number > 0, got null$/],
+      [{ strict: 1 }, /types\.json: strict must be true or false, got a number$/],
+      [{ attempts: true }, /types\.json: attempts must be an integer ≥ 1, got a boolean$/],
+      [{ artifacts: ['.qai'] }, /types\.json: artifacts must be a non-empty string, got an array$/],
+      [{ $schema: 42 }, /types\.json: \$schema must be a non-empty string, got a number$/],
+    ];
     const path = join(dir, 'types.json');
-    await writeFile(path, JSON.stringify({ workers: 'quatre', baseUrl: 42, strict: true }));
-    const { config } = await loadConfig(path);
+    for (const [document, expected] of cases) {
+      await writeFile(path, JSON.stringify(document));
+      await assert.rejects(() => loadConfig(path), expected, JSON.stringify(document));
+    }
+  });
 
-    assert.equal(config.workers, undefined);
-    assert.equal(config.baseUrl, undefined);
-    assert.equal(config.strict, true);
+  /** The value may be a secret written under the wrong key: the message says what it is, never what it holds. */
+  it('does not print the mistyped value', async () => {
+    const path = join(dir, 'secret.json');
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ workers: 'sk-not-a-number' }, /workers must be/],
+      [{ provider: { apiKey: 'sk-in-an-object' } }, /provider must be/],
+      [{ tags: ['smoke', { token: 'sk-in-a-list' }] }, /tags\[1\] must be/],
+    ];
+    for (const [document, expected] of cases) {
+      await writeFile(path, JSON.stringify(document));
+      await assert.rejects(
+        () => loadConfig(path),
+        (error: Error) => expected.test(error.message) && !error.message.includes('sk-'),
+        JSON.stringify(Object.keys(document)),
+      );
+    }
+  });
+
+  /**
+   * The case that matters: `"stict": true` was read without a word, so a
+   * project ran without the strict mode its file asked for.
+   */
+  it('rejects an unknown key and suggests the nearest one', async () => {
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ stict: true }, /typo\.json: unknown key "stict" — did you mean "strict"\? \(allowed: /],
+      [{ baseURL: 'http://localhost:3000' }, /typo\.json: unknown key "baseURL" — did you mean "baseUrl"\?/],
+      [{ watchdog: { requestFailures: 'fail' } }, /typo\.json: unknown key "watchdog" — did you mean "watchdogs"\?/],
+      // The probe that used to load: one typo and two mistyped values.
+      [{ stict: true, maxCost: '0.50', strict: 'true' }, /unknown key "stict" — did you mean "strict"\?/],
+      // A valid file with one dead key is refused as a whole.
+      [{ baseUrl: 'http://localhost:3000', strict: true, retries: 3 }, /unknown key "retries" \(allowed: /],
+    ];
+    const path = join(dir, 'typo.json');
+    for (const [document, expected] of cases) {
+      await writeFile(path, JSON.stringify(document));
+      await assert.rejects(() => loadConfig(path), expected, JSON.stringify(document));
+    }
+
+    await writeFile(path, JSON.stringify({ stict: true }));
+    await assert.rejects(
+      () => loadConfig(path),
+      (error: Error) => CONFIG_KEYS.every((key) => error.message.includes(key)),
+      'the message lists every allowed key',
+    );
+  });
+
+  /**
+   * Same bounds as the flags, in the words of the file: `--workers requires…`
+   * would send the reader to a command line that holds no such flag.
+   */
+  it('rejects a number out of range, naming the key and not a flag', async () => {
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ workers: 0 }, /range\.json: workers must be an integer ≥ 1, got 0$/],
+      [{ workers: 2.5 }, /range\.json: workers must be an integer ≥ 1, got 2\.5$/],
+      [{ maxCost: 0 }, /range\.json: maxCost must be a number > 0, got 0$/],
+      [{ maxCost: -1 }, /range\.json: maxCost must be a number > 0, got -1$/],
+      [{ attempts: 0 }, /range\.json: attempts must be an integer ≥ 1, got 0$/],
+      [{ assertTimeout: -5 }, /range\.json: assertTimeout must be a number of milliseconds ≥ 0, got -5$/],
+    ];
+    const path = join(dir, 'range.json');
+    for (const [document, expected] of cases) {
+      await writeFile(path, JSON.stringify(document));
+      await assert.rejects(
+        () => loadConfig(path),
+        (error: Error) => expected.test(error.message) && !error.message.includes('--'),
+        JSON.stringify(document),
+      );
+    }
+
+    // JSON reads 1e999 as Infinity: no cap at all, under the name of one.
+    await writeFile(path, '{ "maxCost": 1e999 }');
+    await assert.rejects(() => loadConfig(path), /maxCost must be a number > 0, got Infinity$/);
+  });
+
+  it('reads the numbers at the edge of their range', async () => {
+    const path = join(dir, 'edge.json');
+    const edge = { workers: 1, maxCost: 0.01, attempts: 1, assertTimeout: 0 };
+    await writeFile(path, JSON.stringify(edge));
+    assert.deepEqual((await loadConfig(path)).config, edge);
+  });
+
+  it('accepts $schema, and does not read it as a setting', async () => {
+    const path = join(dir, 'schema.json');
+    await writeFile(path, JSON.stringify({ $schema: './qai.config.schema.json', strict: true }));
+    assert.deepEqual((await loadConfig(path)).config, { strict: true });
+  });
+
+  /**
+   * The page and the loader cannot drift apart: every example of the page
+   * loads, every key it shows is read, and every key the loader allows is
+   * shown. The examples 0.6.0 published load too.
+   */
+  it('accepts every documented key', async () => {
+    const documented = await jsonExamples('../docs/configuration.md');
+    assert.ok(documented.length >= 2, 'the web and the iOS examples of docs/configuration.md');
+    const published = PUBLISHED_IN_0_6_0.map((text) => JSON.parse(text) as Record<string, unknown>);
+    const readme = (await jsonExamples('../README.md')).filter((example) => 'scenarios' in example);
+    assert.equal(readme.length, 1, 'the configuration example of README.md');
+
+    const path = join(dir, 'documented.json');
+    for (const example of [...documented, ...published, ...readme]) {
+      await writeFile(path, JSON.stringify(example));
+      const { config } = await loadConfig(path);
+      for (const key of Object.keys(example)) {
+        if (key === '$schema') continue;
+        assert.notEqual(config[key as keyof typeof config], undefined, `${key} is allowed but not read`);
+      }
+    }
+
+    const shown = new Set(['$schema', ...documented.flatMap((example) => Object.keys(example))]);
+    assert.deepEqual([...shown].sort(), [...CONFIG_KEYS].sort(), 'docs/configuration.md shows exactly CONFIG_KEYS');
+  });
+
+  /** The compiler checks one direction (a key of the type that is not allowed); this checks both. */
+  it('allows exactly the keys of QaiConfig, plus $schema', async () => {
+    const source = await readFile(fileURLToPath(new URL('./config.ts', import.meta.url)), 'utf8');
+    const body = /export interface QaiConfig \{\n([\s\S]*?)\n\}/.exec(source)?.[1];
+    assert.ok(body !== undefined, 'the QaiConfig interface of src/config.ts');
+    const declared = [...body.matchAll(/^ {2}(\w+)\??:/gm)].map((match) => match[1]);
+    assert.deepEqual(['$schema', ...declared].sort(), [...CONFIG_KEYS].sort());
+  });
+
+  /**
+   * The nested blocks keep their own rule. `watchdogs` has a closed set of
+   * keys; `capabilities` is Appium's vocabulary, open by nature, minus the
+   * keys QAI sets itself.
+   */
+  it('rejects an unknown key nested in watchdogs, and suggests the nearest one', async () => {
+    const path = join(dir, 'nested.json');
+    await writeFile(path, JSON.stringify({ watchdogs: { consoleError: 'fail' } }));
+    await assert.rejects(
+      () => loadConfig(path),
+      /nested\.json: unknown watchdogs key "consoleError" — did you mean "consoleErrors"\? \(expected: /,
+    );
   });
 
   /**

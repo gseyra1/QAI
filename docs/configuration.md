@@ -127,10 +127,64 @@ set `"type": "module"` in their `package.json`. A `.ts`/`.mts` module needs
 Node ≥ 22.18. A module that fails to load as ESM stops the command with this
 hint.
 
-**An unknown key is silently ignored.** `assertTimeout` only exists since
-0.1.0: set in a project running an older version, it produces no error and no
-effect. Check the version before concluding a setting does nothing.
+**The file is read strictly.** An unknown key, a value of the wrong type or a
+number out of range stops the command — `run`, `check` and `resolve` alike —
+before a scenario is loaded. The message names the file, the key and, for a
+typo, the key that was probably meant:
+
+```text
+qa/qai.config.json: unknown key "stict" — did you mean "strict"? (allowed: $schema, scenarios, tags, …)
+qa/qai.config.json: maxCost must be a number > 0, got a string
+qa/qai.config.json: workers must be an integer ≥ 1, got 0
+```
+
+Read in silence, as it was up to 0.6.0, `"stict": true` left strict mode off
+and `"maxCost": "0.50"` left the run without its spend cap, in a file everyone
+had reviewed. A setting that is written is a setting that is on, or the
+command does not start. The message says what a mistyped value is, never what
+it holds: it may be a secret written under the wrong key.
+
+| Key | Value |
+| --- | --- |
+| `scenarios`, `tags` | a non-empty string, or an array of non-empty strings (the array may be empty) |
+| `baseUrl`, `states`, `provider`, `artifacts`, `app`, `device`, `appiumUrl`, `platformVersion` | a non-empty string |
+| `workers`, `attempts` | an integer ≥ 1 |
+| `maxCost` | a number > 0 |
+| `assertTimeout` | a number of milliseconds ≥ 0 |
+| `strict` | `true` or `false` |
+| `platform` | `"web"` or `"ios"` |
+| `watchdogs` | an object holding `consoleErrors`, `requestFailures` (`"off"`, `"warn"` or `"fail"`) and `allow` (an array of strings); any other key is refused |
+| `capabilities` | an object of Appium capabilities: the vocabulary is Appium's, so its keys are not checked, except those QAI sets itself |
+| `$schema` | a string, for the editor; QAI does not read it |
+
+The numbers have the bounds of their flags: a value means the same thing in
+the file and on the command line. `null` is not "unset": remove the key.
+
+**A key belongs to a version.** A key added by a later QAI is refused by an
+earlier one that reads strictly, and was ignored without a word by 0.6.0 and
+before: pin the version the file is written for, in `package.json` or in the
+action's ref.
 
 **A file that exists but is invalid fails the command.** Ignoring it would run
-the suite with settings nobody chose — a mistyped field is dropped
-individually, but broken JSON stops everything.
+the suite with settings nobody chose. That holds for a file found by walking
+upward as for one named by `--config`, and for broken JSON as for one key.
+Only `--version`, `--help` and `install-browser` answer without reading it.
+
+**From code, `loadConfig` reads the same way.** An integrator calling
+`loadConfig()` from `tilmiqai` gets the same refusals, as an `Error` whose
+message starts with the path of the file.
+
+## Adding a key
+
+For contributors. A configuration key is three things, added in the same
+change or not at all:
+
+1. its name in `CONFIG_KEYS`, and its type in `QaiConfig` (`src/config.ts`);
+2. a typed reader in `parse()` that throws naming the file and the key —
+   never a value kept "if it has the right type";
+3. its row in the table above, and its line in the example at the top of this
+   page.
+
+The tests of `src/config.test.ts` hold the three together: the examples of
+this page are loaded from this file, every key they show must be read, every
+allowed key must be shown, and `CONFIG_KEYS` must be the keys of `QaiConfig`.
