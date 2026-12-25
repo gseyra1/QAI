@@ -249,6 +249,43 @@ a stray key: regenerate them.
   (`file:///…/dist/index.html`), the web driver replays only a path that stays
   under the directory of the entry, its sibling pages included: `/etc/passwd`
   or `../..` opened another local file.
+- **An environment value a scenario names is masked in the error of a journey
+  that could not start, and in the line a command ends on.** What the driver's
+  `launch` or a state provider's `prepare` threw was kept as it came: a
+  seeding API that answers `login failed for <password>` put the password
+  behind `sign in with QAI_PASS` in clear in the text report and the CI log,
+  the pull request comment, the JUnit artifact and the JSON report. `qai
+  resolve`, which ends on such an error, printed it on stderr. The values a
+  journey names were only learned once it was playing, after the launch and
+  the state. They are now known from the moment the journey is picked up,
+  whether or not it starts: those its steps name on the platform, every
+  `{{env.NAME}}` of the resolution on replay, and what the journeys picked up
+  before it learned in the same command. The entry of the report holds
+  `[secret]`, so every format does, and `qai` masks the message of the
+  exception it ends on with what the command learned. A message that is not
+  a string, such as the list an error class copies from the body of a
+  response, is read as text first, and a value split by a control character
+  the markdown report drops is masked as the report shows it. Every error
+  message masked this way is redacted whole: as soon as the command knows one
+  value, a message longer than 262 144 characters is not shown, whether or not
+  it holds that value, and its length is reported in its place. No exit code
+  changes but one: a journey that could not start because of an error whose
+  `message` was `undefined` (an error class that declares `message` as a
+  field, for instance) was counted as passed, and now fails with the text
+  `undefined`. An error whose message cannot be read as text at all, which
+  used to end `qai run` before any report was written, is now reported as the
+  failed journey's error; the exit code stays 1. From code,
+  `runSuite` takes an optional `knownSecrets` set, to share what a suite
+  learns with the caller that prints its errors; an entry of two characters
+  or fewer a caller seeds it with is dropped. If a state provider of yours
+  can repeat a credential in its errors and those ran in CI, treat the value
+  as exposed and rotate it. What stays out of
+  reach is a secret QAI was never told about: a value named only by a journey
+  not picked up yet, or only in `given` or `title`, an error the states or
+  provider module raises while it loads, a model provider's API key repeated
+  in the provider's own error message, a token a state provider reads from
+  the environment on its own
+  ([model.md](docs/model.md#what-reaches-the-provider-and-what-redaction-misses)).
 - **The markdown report no longer lets a value rewrite the pull request
   comment.** A journey id, an intent, a step error, an assertion and its
   reason, a repair note written by a model, a warning, a screenshot name, a

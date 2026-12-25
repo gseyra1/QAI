@@ -312,6 +312,9 @@ function maskSpans(text: string, secrets: Iterable<string>, keep: readonly strin
   const forms = [...secrets];
   for (const view of readings(text)) {
     for (const secret of forms) {
+      // An empty needle is found at every position, forever: a set a caller
+      // seeds by hand may hold one.
+      if (secret === '') continue;
       for (let at = view.text.indexOf(secret); at >= 0; at = view.text.indexOf(secret, at + 1)) {
         spans.push([view.starts[at] as number, view.ends[at + secret.length - 1] as number]);
       }
@@ -405,6 +408,61 @@ export class SecretRegistry {
   get size(): number {
     return this.#values.size;
   }
+}
+
+/**
+ * In UTF-16 units: the longest error message `redactError` redacts and shows.
+ * A message is redacted whole, and redacting costs time and memory in
+ * proportion to the text: a few megabytes take gigabytes, and the process
+ * down with every journey's report. The bound a healer's error already has.
+ */
+const ERROR_READ = 256 * 1024;
+
+/**
+ * What a report drops when it renders a message: a terminal sequence, and the
+ * controls the markdown formatter removes (every C0 control but the line
+ * feed, DEL, C1, the bidirectional marks). Dropping them joins what they kept
+ * apart, so `hunter2-\u0000s3cret` reads as the value once rendered.
+ */
+const ERROR_JOINERS =
+  /\u001B\[[0-9;?]*[ -/]*[@-~]|[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * The message of an error raised outside a step (a launch, a state provider,
+ * a command that ends on an exception), with the values `secrets` knows
+ * masked. Always a string, never a throw.
+ *
+ * `message` is what the error carries, typed or not: an error class may set
+ * it to the parsed body of a response, a list or an object. It is read as a
+ * template literal reads it (`String`), and a value that cannot even be
+ * converted gives a fixed sentence.
+ *
+ * With nothing to mask the text is returned as it is, whatever its length.
+ * As soon as `secrets` knows one value, a message longer than the bound is not
+ * shown at all, whether or not it holds that value, rather than cut first: a
+ * secret cut in two would leave a prefix that no redaction recognises. A value
+ * a control character splits is masked in the text without those characters,
+ * the way the reports render it.
+ */
+export function redactError(thrown: unknown, secrets: SecretRegistry): string {
+  let text: string;
+  try {
+    // Read here, under the guard: a `message` getter can throw, and quote in
+    // its own error what it was building.
+    const message = thrown instanceof Error ? thrown.message : thrown;
+    text = typeof message === 'string' ? message : String(message);
+  } catch {
+    return 'an error whose message cannot be read';
+  }
+  if (secrets.size === 0) return text;
+  if (text.length > ERROR_READ) {
+    return `an error message of ${text.length} characters, too long to be redacted and shown`;
+  }
+  const once = secrets.redact(text);
+  const joined = once.replace(ERROR_JOINERS, '');
+  if (joined === once) return once;
+  const twice = secrets.redact(joined);
+  return twice === joined ? once : twice;
 }
 
 /**

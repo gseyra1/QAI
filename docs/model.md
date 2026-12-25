@@ -147,10 +147,38 @@ and it knows that by origin:
 - **Across journeys**: within one command, a value learned by a journey stays
   masked in the next ones, in the order they ran.
 
+An error raised around a journey rather than in one of its steps is masked
+with the same values: what the driver's `launch` or a state provider's
+`prepare` throws, which the report shows as the error of a journey that could
+not start, and the line a command prints when it ends on an exception. The
+journey's own values are known from the moment it is picked up, before its
+launch and whether or not it starts: those its steps name (the intent on the
+played platform, the expectations, the captures; `given` and `title` are not
+read), and every `{{env.NAME}}` of its resolution on replay. The journeys
+picked up after it are masked with them too. What only a journey not picked
+up yet names is not known; neither is anything when the states or provider
+module fails while it loads, before any journey: that error is printed as it
+was thrown. A message that is not a string (an error class may set it to the
+parsed body of a response) is read as text first; one that cannot be read as
+text is reported as such. A value split by a control character a report drops
+is masked as the report would show it. Every error message masked this way is
+redacted whole: as soon as the command knows one value, a message longer than
+262 144 characters is not shown, whether or not it holds that value, and its
+length is given instead.
+
 A token the application exposes on its own, never routed through the
 environment, stays out of reach. So does anything the screen shows of its own
 accord, such as a customer's name in test data: use data you can send to your
 provider, or a provider you host.
+
+So does a secret QAI was never told about. A provider's API key is read by
+your provider module, not named by any scenario: when the provider's SDK or
+its gateway repeats the key, or a request header, in its own error message,
+that message reaches the rejection `qai resolve` prints, the step error of a
+failed repair, or the last line of the command as it was thrown. The same goes
+for a seeding token a state provider reads from the environment on its own.
+Catch those errors in your module and throw a message that carries no
+credential.
 
 The registry searches the text as it stands and as it reads once decoded, up to
 three URL encodings and JSON escapes, with spaces reduced the way observation
