@@ -165,3 +165,68 @@ describe('exécution d\'une suite', () => {
     assert.ok(report.entries.every((entry) => entry.error !== undefined));
   });
 });
+
+/**
+ * A caller pairs `entries[i]` with `items[i]`: that is how a repair is written
+ * to the file of the journey it repaired. So the order of the entries is the
+ * order of the items, whichever journey finishes first.
+ */
+describe('runSuite entry order', () => {
+  it('keeps the order of its items when a later journey finishes before an earlier one', async () => {
+    // No browser: each journey stops while its state is prepared. The first
+    // one is held there until the two others are over and their driver is
+    // disposed, so it is the last to finish, on any machine.
+    let disposed = 0;
+    let release: () => void = () => {};
+    const othersDone = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const createDriver = (): Driver =>
+      ({
+        launch: async () => {},
+        applyState: async () => {},
+        dispose: async () => {
+          disposed += 1;
+          // Released on a later turn of the loop: the entry of the journey
+          // being disposed is settled before the first one resumes.
+          if (disposed === 2) setImmediate(release);
+        },
+      }) as unknown as Driver;
+
+    const finished: string[] = [];
+    const states: StateProvider = {
+      async prepare(request) {
+        const state = request.given.state ?? '';
+        if (state === 'first') await othersDone;
+        finished.push(state);
+        throw new Error(`stopped at ${state}`);
+      },
+    };
+
+    // One scenario id in three directories: only the path tells the journeys apart.
+    const journey = (folder: string, state: string): SuiteItem => ({
+      scenario: { id: 'x', title: 'Journey', given: { state }, steps: [{ id: 'act', do: 'press the button' }] },
+      resolution: {
+        version: 2,
+        scenario: 'x',
+        platform: 'web',
+        recordedAt: '2026-01-01T00:00:00Z',
+        steps: { act: { actions: [], healedAt: null } },
+      },
+      resolutionPath: `${folder}/x.web.json`,
+    });
+    const ordered = [journey('a', 'first'), journey('b', 'second'), journey('c', 'third')];
+
+    const report = await runSuite({ items: ordered, baseUrl: 'http://127.0.0.1:1/', createDriver, states, workers: 2 });
+
+    assert.deepEqual(finished, ['second', 'third', 'first']);
+    assert.deepEqual(
+      report.entries.map((entry) => [entry.resolutionPath, entry.error]),
+      [
+        ['a/x.web.json', 'stopped at first'],
+        ['b/x.web.json', 'stopped at second'],
+        ['c/x.web.json', 'stopped at third'],
+      ],
+    );
+  });
+});

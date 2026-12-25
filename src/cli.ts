@@ -751,6 +751,8 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   // Which files a repair rewrites, and with what, is decided in one place.
+  // `runSuite` returns one entry per item, in the order of its items, so no
+  // repair is skipped today: the report below is a guard, should that change.
   const repairs = repairsToWrite(items, report.entries, OBSERVATION_VERSION);
   for (const write of repairs.writes) {
     await saveResolutionUnder(write.path, write.resolution, write.observation);

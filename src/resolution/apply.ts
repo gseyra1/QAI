@@ -62,9 +62,11 @@ export interface RepairWrite {
  * never to another one's. An entry is paired with its item by position
  * (`runSuite` keeps the order of its items), not by scenario id: two journeys
  * can carry the same id in two directories, and looking the item up by id
- * rewrote the second one's file with the first one's steps. An entry that does
- * not line up with its item, by resolution path and by scenario id, writes
- * nothing: its path is returned in `skipped`, for the caller to report.
+ * rewrote the second one's file from the first one's resolution. An entry
+ * with repairs that does not line up with its item, by resolution path and by
+ * scenario id, writes nothing: its path is returned in `skipped`, for the
+ * caller to report. An entry without repairs has nothing to write and is
+ * never skipped, lined up or not.
  *
  * Writing the repaired resolution is what turns a repair into a diff read in
  * review rather than an invisible adjustment. It carries this engine's

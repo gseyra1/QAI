@@ -8,30 +8,47 @@ import type { Resolution } from './types.ts';
 const AT = '2026-07-29T10:00:00Z';
 const ENGINE = 5;
 
-function resolution(staleName: string, observation?: number): Resolution {
+/**
+ * What a journey holds besides its stale button, by the directory it lives in:
+ * a record date, a first action and a check that no repair touches. They are
+ * what tells whose resolution a write was made from.
+ */
+const OWN = {
+  a: { recordedAt: '2026-01-01T00:00:00Z', page: '/drafts', expectation: 'the draft can be saved', shown: 'Drafts' },
+  b: { recordedAt: '2026-02-02T00:00:00Z', page: '/outbox', expectation: 'the message can be sent', shown: 'Outbox' },
+  c: { recordedAt: '2026-03-03T00:00:00Z', page: '/archive', expectation: 'the archive is listed', shown: 'Archive' },
+} as const;
+
+type Folder = keyof typeof OWN;
+
+/** The resolution of the journey in `folder`, clicking `buttonName`; `healed` adds what a repair leaves. */
+function resolution(folder: Folder, buttonName: string, observation?: number, healed?: { note: string }): Resolution {
+  const own = OWN[folder];
   return {
     version: 2,
     ...(observation !== undefined ? { observation } : {}),
     scenario: 'x',
     platform: 'web',
-    recordedAt: '2026-01-01T00:00:00Z',
+    recordedAt: own.recordedAt,
     steps: {
       act: {
         actions: [
-          { kind: 'navigate', to: '/' },
-          { kind: 'click', target: { primary: { role: 'button', name: staleName } } },
+          { kind: 'navigate', to: own.page },
+          { kind: 'click', target: { primary: { role: 'button', name: buttonName } } },
         ],
-        healedAt: null,
+        assertions: { [own.expectation]: { check: 'visible', target: { role: 'heading', name: own.shown } } },
+        healedAt: healed === undefined ? null : AT,
+        ...(healed !== undefined ? { healNote: healed.note } : {}),
       },
     },
   };
 }
 
-function item(path: string, staleName: string, observation?: number, id = 'x'): SuiteItem {
+function item(folder: Folder, staleName: string, observation?: number, id = 'x'): SuiteItem {
   return {
-    scenario: { id, title: 'Journey', steps: [{ id: 'act', do: 'press the button' }] },
-    resolution: resolution(staleName, observation),
-    resolutionPath: path,
+    scenario: { id, title: 'Journey', steps: [{ id: 'act', do: 'press the button', expect: OWN[folder].expectation }] },
+    resolution: resolution(folder, staleName, observation),
+    resolutionPath: `${folder}/x.web.json`,
   };
 }
 
@@ -64,44 +81,53 @@ function entry(path: string, heals: AppliedHeal[], status: ScenarioReport['statu
   };
 }
 
-function clickedName(written: Resolution): unknown {
-  const action = written.steps['act']?.actions[1];
-  return action?.kind === 'click' ? action.target.primary.name : undefined;
-}
-
 describe('repairsToWrite', () => {
   it('writes each repaired journey from its own resolution, even when two journeys share an id', () => {
-    const items = [item('a/x.web.json', 'Old save'), item('b/x.web.json', 'Old send')];
+    const items = [item('a', 'Old save'), item('b', 'Old send')];
     const entries = [entry('a/x.web.json', [heal('Save draft')]), entry('b/x.web.json', [heal('Send message')])];
 
     const { writes, skipped } = repairsToWrite(items, entries, ENGINE, AT);
 
     assert.deepEqual(skipped, []);
-    assert.deepEqual(writes.map((write) => write.path), ['a/x.web.json', 'b/x.web.json']);
-    assert.deepEqual(writes.map((write) => clickedName(write.resolution)), ['Save draft', 'Send message']);
-    assert.deepEqual(writes.map((write) => write.resolution.steps['act']?.healNote), [
-      'renamed to Save draft',
-      'renamed to Send message',
+    // Each write is the whole resolution of its own journey (its record date,
+    // its first action, its check) with only the repaired target changed.
+    assert.deepEqual(writes, [
+      {
+        path: 'a/x.web.json',
+        resolution: resolution('a', 'Save draft', undefined, { note: 'renamed to Save draft' }),
+        observation: ENGINE,
+      },
+      {
+        path: 'b/x.web.json',
+        resolution: resolution('b', 'Send message', undefined, { note: 'renamed to Send message' }),
+        observation: ENGINE,
+      },
     ]);
-    assert.deepEqual(writes.map((write) => write.resolution.steps['act']?.healedAt), [AT, AT]);
+    assert.deepEqual(writes[1]?.resolution.steps['act']?.actions[0], { kind: 'navigate', to: '/outbox' });
+    assert.deepEqual(Object.keys(writes[1]?.resolution.steps['act']?.assertions ?? {}), ['the message can be sent']);
     // The input stays what was loaded: a write is a new resolution.
-    assert.equal(clickedName(items[1]!.resolution), 'Old send');
+    assert.deepEqual(items[1]!.resolution, resolution('b', 'Old send'));
   });
 
   it('writes from the second journey only, when the first one needed no repair', () => {
-    const items = [item('a/x.web.json', 'Save draft'), item('b/x.web.json', 'Old send')];
+    const items = [item('a', 'Save draft'), item('b', 'Old send')];
     const entries = [entry('a/x.web.json', [], 'passed'), entry('b/x.web.json', [heal('Send message')])];
 
     const { writes, skipped } = repairsToWrite(items, entries, ENGINE, AT);
 
     assert.deepEqual(skipped, []);
-    assert.equal(writes.length, 1);
-    assert.equal(writes[0]?.path, 'b/x.web.json');
-    assert.equal(clickedName(writes[0]!.resolution), 'Send message');
+    assert.deepEqual(writes, [
+      {
+        path: 'b/x.web.json',
+        resolution: resolution('b', 'Send message', undefined, { note: 'renamed to Send message' }),
+        observation: ENGINE,
+      },
+    ]);
+    assert.deepEqual(writes[0]?.resolution.steps['act']?.actions[0], { kind: 'navigate', to: '/outbox' });
   });
 
   it('writes nothing when an entry does not line up with its item', () => {
-    const items = [item('a/x.web.json', 'Old save'), item('b/x.web.json', 'Old send')];
+    const items = [item('a', 'Old save'), item('b', 'Old send')];
 
     // Out of order: each entry faces the other journey's item.
     const swapped = [entry('b/x.web.json', [heal('Send message')]), entry('a/x.web.json', [heal('Save draft')])];
@@ -126,7 +152,7 @@ describe('repairsToWrite', () => {
   });
 
   it('does not skip an entry that has nothing to write', () => {
-    const items = [item('a/x.web.json', 'Save draft')];
+    const items = [item('a', 'Save draft')];
     const entries: SuiteEntry[] = [
       entry('elsewhere/x.web.json', [], 'passed'),
       { scenarioId: 'x', resolutionPath: 'b/x.web.json', report: null, error: 'the browser did not start' },
@@ -137,9 +163,9 @@ describe('repairsToWrite', () => {
 
   it("writes this engine's observation only when the journey ends healed", () => {
     const items = [
-      item('a/x.web.json', 'Old save', 2),
-      item('b/x.web.json', 'Old send', 2),
-      item('c/x.web.json', 'Old send'),
+      item('a', 'Old save', 2),
+      item('b', 'Old send', 2),
+      item('c', 'Old send'),
     ];
     const entries = [
       entry('a/x.web.json', [heal('Save draft')], 'healed'),
