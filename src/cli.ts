@@ -211,8 +211,7 @@ export async function main(argv: string[]): Promise<number> {
   try {
     return await runCommand(argv, learned);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(redactError(message, new SecretRegistry([], learned)));
+    throw new Error(redactError(error instanceof Error ? error.message : error, new SecretRegistry([], learned)));
   }
 }
 

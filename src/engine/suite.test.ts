@@ -420,8 +420,8 @@ describe('the error of a journey that could not start', () => {
   });
 
   // No browser: a journey stops at its launch or while its state is prepared.
-  const double = (launch: () => Promise<void> = async () => {}): (() => Driver) => () =>
-    ({ platform: 'web', launch, applyState: async () => {}, dispose: async () => {} }) as unknown as Driver;
+  const double = (launch: () => Promise<void> = async () => {}, platform = 'web'): (() => Driver) => () =>
+    ({ platform, launch, applyState: async () => {}, dispose: async () => {} }) as unknown as Driver;
 
   const journey = (id: string, intent: string, actions: unknown[] = []): SuiteItem => ({
     scenario: { id, title: 'Journey', given: { state: id }, steps: [{ id: 'act', do: intent }] },
@@ -573,5 +573,138 @@ describe('the error of a journey that could not start', () => {
       report.entries.map((entry) => entry.error),
       [`no session left for ${PASSWORD}`, long],
     );
+  });
+
+  /** A state provider that throws what each journey's `given.state` maps to. */
+  const throwing = (errors: Record<string, () => unknown>): StateProvider => ({
+    async prepare(request) {
+      throw (errors[request.given.state ?? ''] ?? (() => new Error('no such state')))();
+    },
+  });
+
+  it('masks a named value in an error whose message is a list, as the body of a response may set it', async () => {
+    const report = await runSuite({
+      items: [journey('login', 'sign in with QAI_PASS')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: throwing({
+        login: () => Object.assign(new Error('seeding failed'), { message: [`login failed for ${PASSWORD}`] }),
+      }),
+      workers: 1,
+    });
+
+    assert.equal(report.entries[0]?.error, 'login failed for [secret]');
+    assertMasked(report, PASSWORD, 'list message');
+  });
+
+  it('keeps every journey when an error message is an object and a value is known', async () => {
+    const report = await runSuite({
+      items: [journey('login', 'sign in with QAI_PASS'), journey('cart', 'open the cart')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: throwing({
+        login: () => Object.assign(new Error('seeding failed'), { message: { code: 'E_LOGIN' } }),
+        cart: () => new Error(`no cart for ${PASSWORD}`),
+      }),
+      workers: 1,
+    });
+
+    assert.deepEqual(
+      report.entries.map((entry) => entry.error),
+      ['[object Object]', 'no cart for [secret]'],
+    );
+    assert.equal(report.status, 'failed');
+  });
+
+  it('fails a journey whose error carries no message, whether or not a value is known', async () => {
+    for (const intent of ['open the account page', 'sign in with QAI_PASS']) {
+      const report = await runSuite({
+        items: [journey('login', intent)],
+        baseUrl: 'http://127.0.0.1:1/',
+        createDriver: double(),
+        states: throwing({ login: () => Object.assign(new Error('seeding failed'), { message: undefined }) }),
+        workers: 1,
+      });
+
+      assert.equal(report.status, 'failed', intent);
+      assert.equal(typeof report.entries[0]?.error, 'string', intent);
+    }
+  });
+
+  it('masks a value a control character splits, which the markdown report would join again', async () => {
+    const split = `${PASSWORD.slice(0, 8)}\u0000${PASSWORD.slice(8)}`;
+    const report = await runSuite({
+      items: [journey('login', 'sign in with QAI_PASS')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: failing({ login: `login failed for ${split}` }),
+      workers: 1,
+    });
+
+    assert.equal(report.entries[0]?.error, 'login failed for [secret]');
+    assertMasked(report, PASSWORD, 'split value');
+  });
+
+  it('drops an empty or short entry a caller seeds, and masks with the others', async () => {
+    const seeded = new Set(['', 'ab', PASSWORD]);
+    const report = await runSuite({
+      items: [journey('plain', 'open the account page')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: failing({ plain: `cannot reach the lab: login failed for ${PASSWORD}` }),
+      workers: 1,
+      knownSecrets: seeded,
+    });
+
+    assert.equal(report.entries[0]?.error, 'cannot reach the lab: login failed for [secret]');
+    assert.ok(!seeded.has('') && !seeded.has('ab'), 'the set still holds an entry no registry accepts');
+  });
+
+  it('masks a value the scenario names on the platform it plays, and only there', async () => {
+    const item = journey('login', 'sign in');
+    const scenario = {
+      ...item.scenario,
+      steps: [{ id: 'act', do: 'sign in', per_platform: { ios: 'sign in with QAI_PASS' } }],
+    } as SuiteItem['scenario'];
+    const errors = [];
+    for (const platform of ['ios', 'web']) {
+      const report = await runSuite({
+        items: [{ ...item, scenario }],
+        baseUrl: 'http://127.0.0.1:1/',
+        createDriver: double(async () => {}, platform),
+        states: failing({ login: `login failed for ${PASSWORD}` }),
+        workers: 1,
+      });
+      errors.push(report.entries[0]?.error);
+    }
+
+    // On the web the replay plays "sign in", which names nothing: QAI cannot
+    // know the text is a secret there.
+    assert.deepEqual(errors, ['login failed for [secret]', `login failed for ${PASSWORD}`]);
+  });
+
+  it('lets the engine refuse a hand-built resolution it cannot read, after the launch, in its own words', async () => {
+    const cyclic: Record<string, unknown> = { ...journey('cyclic', 'sign in with QAI_PASS').resolution };
+    cyclic['self'] = cyclic;
+    let launches = 0;
+    const report = await runSuite({
+      items: [
+        { ...journey('missing', 'sign in with QAI_PASS'), resolution: undefined as never },
+        { ...journey('cyclic', 'sign in with QAI_PASS'), resolution: cyclic as never },
+        journey('cart', 'open the cart'),
+      ],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(async () => {
+        launches += 1;
+      }),
+      states: { prepare: async () => ({}) as never },
+      workers: 1,
+    });
+
+    assert.equal(launches, 3);
+    assert.equal(report.entries.length, 3);
+    assert.match(report.entries[0]?.error ?? '', /the document is not an object/);
+    assert.match(report.entries[1]?.error ?? '', /invalid resolution/);
+    assert.equal(report.status, 'failed');
   });
 });

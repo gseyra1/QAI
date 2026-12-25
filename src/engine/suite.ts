@@ -40,7 +40,13 @@ export interface SuiteInput {
    * The environment values learned so far, shared with the caller: the suite
    * masks with what the set holds and adds what its journeys learn, in the
    * written forms `SecretRegistry` searches for. A command passes its own set
-   * to mask the error it ends on. Default: a fresh set.
+   * to mask the error it ends on, and reads it back. Default: a fresh set.
+   *
+   * What the set already holds is searched exactly as written, as the forms
+   * a registry derives are: a value a caller adds gets no other written form.
+   * An entry of two characters or fewer without its spaces is removed from
+   * the set, as `SecretRegistry` refuses such a value (masking it would shred
+   * every text).
    */
   knownSecrets?: Set<string>;
 }
@@ -157,10 +163,17 @@ async function runOne(item: SuiteItem, input: SuiteInput, knownSecrets: Set<stri
   };
 
   try {
-    // The sources `runScenario` reads for its own registry, read before the
-    // launch: nothing is masked here that the replay would not learn.
-    secrets.addAll(namedEnvValues(authoredTexts(item.scenario, driver.platform)));
-    secrets.addAll(envValuesIn(JSON.stringify(item.resolution)));
+    // The sources `runScenario` reads for its own registry when it accepts
+    // the pair, read before the launch: the values join the shared set from
+    // the moment the journey is picked up, whether or not it starts. A pair
+    // the replay refuses still teaches them, which only masks more.
+    try {
+      secrets.addAll(namedEnvValues(authoredTexts(item.scenario, driver.platform)));
+      secrets.addAll(envValuesIn(JSON.stringify(item.resolution) ?? ''));
+    } catch {
+      // A scenario or a resolution built in code that cannot be read: the
+      // launch goes on, and `runScenario` refuses it in its own words.
+    }
 
     await driver.launch({
       entry: input.baseUrl,
@@ -194,7 +207,9 @@ async function runOne(item: SuiteItem, input: SuiteInput, knownSecrets: Set<stri
     });
   } catch (error) {
     // The entry goes as it is to every report: text, markdown, JUnit, JSON.
-    entry.error = redactError(error instanceof Error ? error.message : String(error), secrets);
+    // What an error class sets as `message` may be a list or an object:
+    // `redactError` reads it as text, and never throws.
+    entry.error = redactError(error instanceof Error ? error.message : error, secrets);
   } finally {
     await driver.dispose();
   }
@@ -215,6 +230,10 @@ export async function runSuite(input: SuiteInput): Promise<SuiteReport> {
   const entries: SuiteEntry[] = new Array<SuiteEntry>(input.items.length);
   // Un seul pour toute la suite : voir `SecretRegistry`.
   const knownSecrets = input.knownSecrets ?? new Set<string>();
+  // A caller may seed the set by hand, past the length guard of `add`.
+  for (const value of [...knownSecrets]) {
+    if (value.replaceAll(/\s/g, '').length <= 2) knownSecrets.delete(value);
+  }
 
   let next = 0;
   const pull = async (): Promise<void> => {

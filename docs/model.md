@@ -151,11 +151,19 @@ An error raised around a journey rather than in one of its steps is masked
 with the same values: what the driver's `launch` or a state provider's
 `prepare` throws, which the report shows as the error of a journey that could
 not start, and the line a command prints when it ends on an exception. The
-journey's own values are known before its launch (those its scenario names,
-and every `{{env.NAME}}` of its resolution on replay), along with what the
-journeys before it learned. What only a later journey of the selection names
-is not known yet. Such a message is redacted whole: past 256 KiB, and when
-there is a value to mask, it is replaced by its length.
+journey's own values are known from the moment it is picked up, before its
+launch and whether or not it starts: those its steps name (the intent on the
+played platform, the expectations, the captures; `given` and `title` are not
+read), and every `{{env.NAME}}` of its resolution on replay. The journeys
+picked up after it are masked with them too. What only a journey not picked
+up yet names is not known; neither is anything when the states or provider
+module fails while it loads, before any journey: that error is printed as it
+was thrown. A message that is not a string (an error class may set it to the
+parsed body of a response) is read as text first. A value split by a control
+character a report drops is masked as the report would show it. Such a
+message is redacted whole: as soon as the command knows one value, a message
+longer than 262 144 characters is not shown, whether or not it holds that
+value, and its length is given instead.
 
 A token the application exposes on its own, never routed through the
 environment, stays out of reach. So does anything the screen shows of its own

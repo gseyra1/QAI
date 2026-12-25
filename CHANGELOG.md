@@ -257,20 +257,30 @@ a stray key: regenerate them.
   the pull request comment, the JUnit artifact and the JSON report. `qai
   resolve`, which ends on such an error, printed it on stderr. The values a
   journey names were only learned once it was playing, after the launch and
-  the state. They are now known before the launch: those the scenario names
-  on the platform, every `{{env.NAME}}` of the resolution on replay, and what
-  the journeys before it learned in the same command. The entry of the report
-  holds `[secret]`, so every format does, and `qai` masks the message of the
-  exception it ends on with what the command learned. No verdict and no exit
-  code changes. Such a message is redacted whole: when there is a value to
-  mask and the message is longer than 256 KiB, its length is reported in its
-  place. From code, `runSuite` takes an optional `knownSecrets` set, to share
-  what a suite learns with the caller that prints its errors. If a state
-  provider of yours can repeat a credential in its errors and those ran in CI,
-  treat the value as exposed and rotate it. What stays out of reach is a
-  secret QAI was never told about: a value named only by a journey that has
-  not run yet, a model provider's API key repeated in the provider's own error
-  message, a token a state provider reads from the environment on its own
+  the state. They are now known from the moment the journey is picked up,
+  whether or not it starts: those its steps name on the platform, every
+  `{{env.NAME}}` of the resolution on replay, and what the journeys picked up
+  before it learned in the same command. The entry of the report holds
+  `[secret]`, so every format does, and `qai` masks the message of the
+  exception it ends on with what the command learned. A message that is not
+  a string, such as the list an error class copies from the body of a
+  response, is read as text first, and a value split by a control character
+  the markdown report drops is masked as the report shows it. No exit code
+  changes but one: a journey whose launch or state provider threw an error
+  whose message was unset was counted as passed, and now fails. Such a
+  message is redacted whole: as soon as the command knows one value, a
+  message longer than 262 144 characters is not shown, whether or not it
+  holds that value, and its length is reported in its place. From code,
+  `runSuite` takes an optional `knownSecrets` set, to share what a suite
+  learns with the caller that prints its errors; an entry of two characters
+  or fewer a caller seeds it with is dropped. If a state provider of yours
+  can repeat a credential in its errors and those ran in CI, treat the value
+  as exposed and rotate it. What stays out of
+  reach is a secret QAI was never told about: a value named only by a journey
+  not picked up yet, or only in `given` or `title`, an error the states or
+  provider module raises while it loads, a model provider's API key repeated
+  in the provider's own error message, a token a state provider reads from
+  the environment on its own
   ([model.md](docs/model.md#what-reaches-the-provider-and-what-redaction-misses)).
 - **The markdown report no longer lets a value rewrite the pull request
   comment.** A journey id, an intent, a step error, an assertion and its

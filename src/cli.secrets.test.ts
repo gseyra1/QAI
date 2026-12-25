@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { inspect, promisify } from 'node:util';
 import { OBSERVATION_VERSION } from './resolution/types.ts';
 
 const run = promisify(execFile);
@@ -69,6 +69,11 @@ describe('a named environment value in an error raised before the journey', () =
       join(dir, 'states.mjs'),
       "export default { async prepare() { throw new Error('login failed for ' + process.env.QAI_PASS); } };\n",
     );
+    // An error class that copies the body of a failed request: its message is a list.
+    writeFileSync(
+      join(dir, 'states-list.mjs'),
+      "export default { async prepare() { throw Object.assign(new Error('seeding failed'), { message: ['login failed for ' + process.env.QAI_PASS] }); } };\n",
+    );
     // Never called: the command ends before the first step is generated.
     writeFileSync(
       join(dir, 'provider.mjs'),
@@ -95,6 +100,71 @@ describe('a named environment value in an error raised before the journey', () =
     assert.equal(code, 1);
     assert.equal(err, 'login failed for [secret]\n');
     assert.equal(out, '');
+  });
+
+  it('masks a named environment value in a launch error that ends resolve', async () => {
+    // Chromium refuses port 1 without touching the network.
+    const { code, out, err } = await qai([
+      'resolve', 'login.qai.yaml', '--base-url', `http://127.0.0.1:1/?p=${PASSWORD}`,
+      '--provider', './provider.mjs', '--states', './states.mjs',
+    ]);
+
+    assert.equal(code, 1);
+    assert.ok(!err.includes(PASSWORD), err);
+    assert.ok(!out.includes(PASSWORD), out);
+    assert.match(err, /\?p=\[secret\]/);
+  });
+
+  it('masks a named environment value in an error whose message is a list, in resolve and in run', async () => {
+    const resolved = await qai([
+      'resolve', 'login.qai.yaml', '--base-url', baseUrl, '--provider', './provider.mjs', '--states', './states-list.mjs',
+    ]);
+    assert.equal(resolved.code, 1);
+    assert.equal(resolved.err, 'login failed for [secret]\n');
+
+    for (const format of ['text', 'junit']) {
+      const { code, out, err } = await qai([
+        'run', 'login.qai.yaml', '--base-url', baseUrl, '--states', './states-list.mjs', '--format', format,
+      ]);
+      assert.equal(code, 1, `${out}\n${err}`);
+      assert.ok(!out.includes(PASSWORD) && !err.includes(PASSWORD), `${format}: ${out}\n${err}`);
+      assert.match(out, /login failed for \[secret\]/);
+    }
+  });
+
+  it('masks what the suite learned in the exception that ends run', async () => {
+    const { code, out, err } = await qai([
+      'run', 'login.qai.yaml', '--base-url', baseUrl, '--states', './states.mjs',
+      '--out', join(dir, 'missing', PASSWORD, 'report.txt'),
+    ]);
+
+    assert.equal(code, 1);
+    assert.ok(!err.includes(PASSWORD), err);
+    assert.ok(!out.includes(PASSWORD), out);
+    assert.match(err, /ENOENT.*\[secret\]/);
+  });
+
+  it('rethrows the masked message without the error as it was raised', async () => {
+    const saved = process.env['QAI_PASS'];
+    process.env['QAI_PASS'] = PASSWORD;
+    try {
+      const { main } = await import('./cli.ts');
+      await assert.rejects(
+        main([
+          'resolve', join(dir, 'login.qai.yaml'), '--base-url', `http://127.0.0.1:1/?p=${PASSWORD}`,
+          '--provider', join(dir, 'provider.mjs'), '--states', join(dir, 'states.mjs'),
+        ]),
+        (error: Error) => {
+          assert.equal(error.cause, undefined, 'the rethrown error carries a cause');
+          assert.ok(!inspect(error, { depth: 8 }).includes(PASSWORD), 'the rethrown error holds the value');
+          assert.match(error.message, /\?p=\[secret\]/);
+          return true;
+        },
+      );
+    } finally {
+      if (saved === undefined) delete process.env['QAI_PASS'];
+      else process.env['QAI_PASS'] = saved;
+    }
   });
 
   for (const format of ['text', 'markdown', 'junit', 'json']) {
