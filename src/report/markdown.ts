@@ -39,13 +39,19 @@ const MAX_ROWS = 200;
 
 /**
  * What a link destination can hold without ending it or starting something
- * else: URL characters only, no space, no bracket, no parenthesis, no quote,
- * no backslash, nothing invisible.
+ * else: URL characters only, no space, no bracket, no parenthesis, no double
+ * quote, no backslash, nothing invisible.
  */
 const LINKABLE = /^https?:\/\/[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+$/;
 
-function linkable(url: string | undefined): string | undefined {
-  return url !== undefined && url.length <= 2048 && LINKABLE.test(url) ? url : undefined;
+/**
+ * The run address as the report links it, or nothing when it cannot be
+ * linked. Spaces around it are not part of an address: a workflow that folds
+ * the value over two lines leaves one.
+ */
+export function linkableRunUrl(url: string | undefined): string | undefined {
+  const address = url?.trim();
+  return address !== undefined && address.length <= 2048 && LINKABLE.test(address) ? address : undefined;
 }
 
 function seconds(ms: number): string {
@@ -103,10 +109,19 @@ interface Row {
   label: RowLabel;
 }
 
-interface Section {
-  /** A journey that failed or did not run: its detail is kept first. */
+/** The lines of one step of a section. */
+interface StepLines {
   failed: boolean;
   lines: string[];
+}
+
+interface Section {
+  /** A journey that failed or threw: its detail is kept first. */
+  failed: boolean;
+  /** The heading, and for a journey that threw, the block of its error. */
+  head: string[];
+  /** One entry per step shown; none for a journey that threw. */
+  steps: StepLines[];
 }
 
 interface Parts {
@@ -123,16 +138,34 @@ function size(lines: string[]): number {
   return lines.reduce((total, line) => total + Buffer.byteLength(line, 'utf8') + 1, 0);
 }
 
+/**
+ * When the table cannot list every journey, the rows are chosen by result:
+ * a journey that failed is listed before one that passed, wherever it stands
+ * in the suite.
+ */
+const ROW_ORDER: RowLabel[][] = [['execution error', 'failed'], ['healed'], ['passed']];
+
 function moreRows(rows: Row[]): string {
   const tally = (['execution error', 'failed', 'healed', 'passed'] as const)
     .map((label) => ({ label, count: rows.filter((row) => row.label === label).length }))
     .filter(({ count }) => count > 0)
     .map(({ label, count }) => `${count} ${label}`);
-  return `| … | ${rows.length} more journey(s): ${tally.join(', ')} | | |`;
+  // A row that counts failures carries their mark: the first column is the
+  // one a reviewer scans.
+  const red = rows.some((row) => row.label === 'execution error' || row.label === 'failed');
+  return `| ${red ? MARK.failed : '…'} | ${rows.length} more journey(s): ${tally.join(', ')} | | |`;
 }
 
-function omittedSections(count: number): string {
-  return `> Report truncated: ${count} journey section(s) omitted — see the run.`;
+function stepsNotShown(count: number): string {
+  return `- … ${count} step(s) not shown`;
+}
+
+function truncated(omitted: number, shortened: number): string {
+  const what =
+    omitted === 0
+      ? `${shortened} journey section(s) shortened`
+      : `${omitted} journey section(s) omitted${shortened > 0 ? `, ${shortened} shortened` : ''}`;
+  return `> Report truncated: ${what} — see the run.`;
 }
 
 /**
@@ -140,49 +173,111 @@ function omittedSections(count: number): string {
  *
  * What gets cut is the detail, never the verdict: the headline, the count and
  * the footer are always kept, the rows left out of the table are counted with
- * their result, and the sections left out are counted too. When sections must
- * go, those of journeys that passed (healed, or green with a warning) go
- * before those of journeys that failed.
+ * their result, and the sections left out or shortened are counted too.
+ *
+ * The room goes first to what explains a red: the steps that failed in each
+ * journey that failed (or the error of a journey that threw), then the other
+ * steps of those journeys, then the journeys that passed (healed, or green
+ * with a warning). A section too large for the room left is shortened, and
+ * says how many steps it leaves out; it is dropped only when none of the
+ * steps it is there for fits.
  */
 function bounded(parts: Parts, budget = BUDGET): string[] {
+  const whole = (section: Section): string[] => [...section.head, ...section.steps.flatMap((step) => step.lines)];
+  const detail = size(parts.sections.flatMap(whole));
+
   // Both notices are reserved at their longest, so adding one never overflows.
+  const all = parts.sections.length;
   let left =
-    budget -
-    size(parts.head) -
-    size(parts.footer) -
-    size(['', moreRows(parts.rows), omittedSections(parts.sections.length)]);
+    budget - size(parts.head) - size(parts.footer) - size(['', moreRows(parts.rows), truncated(all, all)]);
 
-  // The table may take half of what is left: the other half is for detail.
-  const rows: string[] = [];
-  let tableLeft = Math.floor(left / 2);
-  for (const row of parts.rows) {
-    const cost = size([row.line]);
-    if (rows.length === MAX_ROWS || cost > tableLeft) break;
-    rows.push(row.line);
-    tableLeft -= cost;
-    left -= cost;
-  }
-  const unlisted = parts.rows.slice(rows.length);
-
-  const kept = new Set<Section>();
-  for (const failed of [true, false]) {
-    for (const section of parts.sections) {
-      if (section.failed !== failed) continue;
-      const cost = size(section.lines);
-      if (cost > left) continue;
-      kept.add(section);
+  // The table takes what the detail does not need, and half of the room at
+  // least: the other half is for detail.
+  const listed = new Set<Row>();
+  let tableLeft = left - Math.min(Math.floor(left / 2), detail);
+  for (const labels of ROW_ORDER) {
+    for (const row of parts.rows) {
+      if (!labels.includes(row.label) || listed.size === MAX_ROWS) continue;
+      const cost = size([row.line]);
+      if (cost > tableLeft) continue;
+      listed.add(row);
+      tableLeft -= cost;
       left -= cost;
     }
   }
-  const omitted = parts.sections.length - kept.size;
+  const unlisted = parts.rows.filter((row) => !listed.has(row));
+
+  // The steps kept of each section kept.
+  const shown = new Map<Section, Set<StepLines>>();
+  if (detail <= left) {
+    for (const section of parts.sections) shown.set(section, new Set(section.steps));
+  } else {
+    // A section that may lose steps keeps the room to say so.
+    const notice = (section: Section): number =>
+      section.steps.length > 0 ? size([stepsNotShown(section.steps.length)]) : 0;
+    const open = (section: Section): boolean => {
+      const cost = size(section.head) + notice(section);
+      if (cost > left) return false;
+      left -= cost;
+      shown.set(section, new Set());
+      return true;
+    };
+    const add = (section: Section, wanted: (step: StepLines) => boolean): void => {
+      const kept = shown.get(section);
+      if (kept === undefined) return;
+      for (const step of section.steps) {
+        if (kept.has(step) || !wanted(step)) continue;
+        const cost = size(step.lines);
+        if (cost > left) continue;
+        kept.add(step);
+        left -= cost;
+      }
+    };
+    /** A heading above no step at all says nothing: the section goes. */
+    const dropIfEmpty = (section: Section, among: (step: StepLines) => boolean): void => {
+      const kept = shown.get(section);
+      if (kept === undefined || kept.size > 0 || !section.steps.some(among)) return;
+      left += size(section.head) + notice(section);
+      shown.delete(section);
+    };
+
+    const failed = parts.sections.filter((section) => section.failed);
+    for (const section of failed) {
+      if (!open(section)) continue;
+      add(section, (step) => step.failed);
+      dropIfEmpty(section, (step) => step.failed);
+    }
+    for (const section of failed) add(section, () => true);
+    for (const section of failed) dropIfEmpty(section, () => true);
+    for (const section of parts.sections) {
+      if (section.failed || !open(section)) continue;
+      add(section, () => true);
+      dropIfEmpty(section, () => true);
+    }
+  }
+
+  const sections: string[] = [];
+  let shortened = 0;
+  for (const section of parts.sections) {
+    const kept = shown.get(section);
+    if (kept === undefined) continue;
+    const hidden = section.steps.length - kept.size;
+    if (hidden > 0) shortened += 1;
+    sections.push(
+      ...section.head,
+      ...section.steps.filter((step) => kept.has(step)).flatMap((step) => step.lines),
+      ...(hidden > 0 ? [stepsNotShown(hidden)] : []),
+    );
+  }
+  const omitted = parts.sections.length - shown.size;
 
   return [
     ...parts.head,
-    ...rows,
+    ...parts.rows.filter((row) => listed.has(row)).map((row) => row.line),
     ...(unlisted.length > 0 ? [moreRows(unlisted)] : []),
-    ...parts.sections.filter((section) => kept.has(section)).flatMap((section) => section.lines),
+    ...sections,
     '',
-    ...(omitted > 0 ? [omittedSections(omitted)] : []),
+    ...(omitted + shortened > 0 ? [truncated(omitted, shortened)] : []),
     ...parts.footer,
   ];
 }
@@ -196,7 +291,7 @@ function bounded(parts: Parts, budget = BUDGET): string[] {
  */
 export function formatMarkdown(report: SuiteReport, options: MarkdownOptions = {}): string {
   const warnings = warningCount(report);
-  const runUrl = linkable(options.runUrl);
+  const runUrl = linkableRunUrl(options.runUrl);
 
   /**
    * The status stays `passed` (a `warn` level does not fail, that is its
@@ -236,7 +331,8 @@ export function formatMarkdown(report: SuiteReport, options: MarkdownOptions = {
       // its lines and reads none of them.
       sections.push({
         failed: true,
-        lines: ['', `### ${mdCode(entry.scenarioId)}`, '', mdBlock(entry.error ?? 'unknown failure')],
+        head: ['', `### ${mdCode(entry.scenarioId)}`, '', mdBlock(entry.error ?? 'unknown failure')],
+        steps: [],
       });
       continue;
     }
@@ -246,13 +342,17 @@ export function formatMarkdown(report: SuiteReport, options: MarkdownOptions = {
     const warned = entry.report.steps.some((step) => (step.warnings ?? []).length > 0);
     if (entry.report.status === 'passed' && !warned) continue;
 
-    const lines = ['', `### ${mdCode(entry.scenarioId)}`, ''];
+    const steps: StepLines[] = [];
     for (const step of entry.report.steps) {
       const silent = (step.warnings ?? []).length === 0;
       if (silent && (step.status === 'passed' || step.status === 'skipped')) continue;
-      lines.push(...stepDetail(step, runUrl));
+      steps.push({ failed: step.status === 'failed', lines: stepDetail(step, runUrl) });
     }
-    sections.push({ failed: entry.report.status === 'failed', lines });
+    sections.push({
+      failed: entry.report.status === 'failed',
+      head: ['', `### ${mdCode(entry.scenarioId)}`, ''],
+      steps,
+    });
   }
 
   const heals = report.entries.reduce((total, e) => total + (e.report?.healCount ?? 0), 0);

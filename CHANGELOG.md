@@ -95,19 +95,20 @@ a stray key: regenerate them.
 - **The markdown report no longer lets a value rewrite the pull request
   comment.** A journey id, an intent, a step error, an assertion and its
   reason, a repair note written by a model, a warning, a screenshot name, a
-  request method and address, a console message and the error of a journey
-  that could not run were written into the comment as they came. A line break
-  followed by `## ✅ QAI — all green` added a second headline under the real
-  one, `- ✅ **s9**` a step line, `@name` notified someone under the account
-  that posts the comment, a link sent the reviewer elsewhere, `<!--` or
-  `<details>` hid what followed, a backtick left the code span of an assertion
-  or a console message, and a `|` in a journey id added a column to the
-  table. The first headline, the exit code and the check stayed right. Every
-  such value is now written as code, where Markdown reads nothing (see
+  request method and address, a console message and the error that stopped a
+  journey outside a step were written into the comment as they came. A line
+  break followed by `## ✅ QAI — all green` added a second headline under the
+  real one, `- ✅ **s9**` a step line, `@name` notified someone under the
+  account that posts the comment, a link sent the reviewer elsewhere, `<!--`
+  or `<details>` hid what followed, a backtick left the code span of an
+  assertion or a console message, and a `|` in a journey id added a column to
+  the table. The first headline, the exit code and the check stayed right.
+  Every such value is now written as code, where Markdown reads nothing (see
   Changed), and `--run-url` is linked only when it is a plain `http(s)`
-  address: URL characters only, no space, bracket, parenthesis, quote or
-  backslash, at most 2,048 characters. Any other value is ignored and the
-  report carries no link.
+  address: URL characters only, no space, bracket, parenthesis, double quote
+  or backslash, at most 2,048 characters, spaces around it removed. For any
+  other value the report carries no link, and `qai run --format markdown` says
+  so on stderr without failing.
 
 ### Changed
 
@@ -280,19 +281,29 @@ a stray key: regenerate them.
   report; the verdict, the exit code, `COMMENT_MARKER` and the other formats
   do not change. A step line reads `` - ❌ `s8` — `pay with the test card` ``
   where it read `- ❌ **s8** — pay with the test card`; an error, a reason, a
-  repair note, a warning are code spans too, and the error of a journey that
-  could not run is a fenced `text` block that keeps its lines. In a code span
-  a line break or a tab becomes a space, control characters (C0, C1, DEL,
+  repair note, a warning are code spans too, and the error that stopped a
+  journey outside a step (it could not start, or it threw midway) is a fenced
+  `text` block that keeps its lines, indented by two spaces. In a code span a
+  line break or a tab becomes a space, control characters (C0, C1, DEL,
   bidirectional controls, terminal colour sequences) are removed, and a value
   over 500 characters is cut with `…`; a block is cut at 4,000 characters and
-  ends with `… (truncated)`. A step with no intent that was skipped shows its
-  id alone. The body stays under 60,000 UTF-8 bytes, since GitHub refuses a
-  comment over 65,536 characters and the action then posted nothing: the
-  headline, the count and the closing lines are always kept, the table stops
-  at 200 rows and counts the others with their result (`… 100 more
-  journey(s): 3 failed, 97 passed`), and detail sections are left out, those
-  of failed journeys last, with one line counting them (`Report truncated: 12
-  journey section(s) omitted — see the run.`). See
+  ends with `… (truncated)`. In both, a run of more than 16 backticks is cut
+  to 16 followed by `…`: GitHub reads no code span fenced by more than 80
+  backticks and counts the fence of a block up to 255, so a fence that only
+  followed the value stopped holding it. A value that is not a string is
+  shown as text. A step with no intent that was skipped shows its id alone.
+  The body stays under 60,000 UTF-8 bytes, since GitHub refuses a comment
+  over 65,536 characters and the action then posted nothing: the headline,
+  the count and the closing lines are always kept. The table lists 200
+  journeys at most, whatever the size (fewer when very long ids would take
+  the room the detail needs); when it cannot list them all, those that failed
+  come first, then those that were healed, and a last row counts the others
+  with their result (`60 more journey(s): 60 passed`). The detail goes first
+  to the steps that failed, then to the other steps of the journeys that
+  failed, then to the journeys that passed: a section that does not fit whole
+  ends with `… 12 step(s) not shown`, a section none of whose steps fits is
+  left out, and one line counts both (`Report truncated: 3 journey section(s)
+  omitted, 1 shortened — see the run.`). See
   [ci.md](docs/ci.md#the-comment).
 
 ### Added

@@ -22,7 +22,7 @@ import { CLI_PLATFORMS, loadConfig } from './config.ts';
 import type { CliPlatform } from './config.ts';
 import { artifactWriter } from './report/artifacts.ts';
 import { formatJUnit } from './report/junit.ts';
-import { formatMarkdown } from './report/markdown.ts';
+import { formatMarkdown, linkableRunUrl } from './report/markdown.ts';
 import { formatSuite, intentLabel } from './report/text.ts';
 import { repairsToWrite } from './resolution/apply.ts';
 import { loadResolution, ResolutionError } from './resolution/load.ts';
@@ -73,7 +73,8 @@ Options
   --artifacts <dir>     where to store failure captures (default .qai/artifacts)
   --format <f>          text (default), json, markdown or junit
   --out <path>          write the report to a file
-  --run-url <url>       link to the CI run, inserted into the markdown
+  --run-url <url>       link to the CI run, inserted into the markdown;
+                        ignored unless it is a plain http(s) address
   --json                alias for --format json
   --strict              a repair fails the command, and so does an absent check
                         that cannot see everything (unobserved zones); on
@@ -312,6 +313,19 @@ export async function main(argv: string[]): Promise<number> {
   // job qui attend du JUnit recevait autre chose sans que rien ne casse ici.
   if (values.format !== undefined && !FORMATS.has(values.format)) {
     return invalide('--format', 'text, json, markdown or junit');
+  }
+  // An address the markdown report will not link is said here, not refused:
+  // the report is complete without its link, and a run is not worth losing
+  // for it. Said nowhere, the missing link had no visible cause.
+  if (
+    values.format === 'markdown' &&
+    values.json !== true &&
+    values['run-url'] !== undefined &&
+    linkableRunUrl(values['run-url']) === undefined
+  ) {
+    process.stderr.write(
+      '--run-url is not a plain http(s) address (URL characters only, no space, bracket or parenthesis): the markdown report will carry no link\n',
+    );
   }
 
   /**

@@ -151,6 +151,24 @@ describe('--format validation', () => {
       assert.match(err, /no scenarios/);
     }
   });
+
+  // The markdown report links the run only when the address cannot end the
+  // link or start something else. An address it drops is said, not refused:
+  // dropped in silence, the missing link had no visible cause.
+  it('says when --run-url cannot be linked, without refusing it', async () => {
+    for (const url of ['javascript:alert(1)', 'https://ci.example/job/QA (nightly)/12/', 'http://[::1]:8080/job/x/1/']) {
+      const { code, err } = await qai(['run', 'schema', '--format', 'markdown', '--run-url', url]);
+      assert.equal(code, 1);
+      assert.match(err, /--run-url is not a plain http\(s\) address .*the markdown report will carry no link/);
+      assert.match(err, /no scenarios/, 'the command goes on');
+    }
+
+    const { err } = await qai(['run', 'schema', '--format', 'markdown', '--run-url', 'https://ci.example/acme/shop/actions/runs/7']);
+    assert.doesNotMatch(err, /--run-url/);
+    // No other format reads the address.
+    const text = await qai(['run', 'schema', '--run-url', 'javascript:alert(1)']);
+    assert.doesNotMatch(text.err, /--run-url/);
+  });
 });
 
 /**

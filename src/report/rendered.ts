@@ -9,8 +9,17 @@
  */
 
 /**
+ * The limits of GitHub's parser, measured on its renderer: a run of more than
+ * 80 backticks opens no code span, and the fence of a block is counted up to
+ * 255, so that a longer one is closed by any line of 255.
+ */
+const LONGEST_SPAN_FENCE = 80;
+const LONGEST_BLOCK_FENCE = 255;
+
+/**
  * One line without its inline code spans: a backtick run opens a span, the
- * next run of the same length closes it, a run with no match is literal.
+ * next run of the same length closes it, a run with no match is literal, and
+ * so is a run longer than the parser follows.
  */
 export function outsideCode(line: string): string {
   let rest = '';
@@ -25,7 +34,7 @@ export function outsideCode(line: string): string {
     while (line[end] === '`') end += 1;
     const fence = end - at;
     let close = -1;
-    for (let scan = end; scan < line.length; scan += 1) {
+    for (let scan = end; fence <= LONGEST_SPAN_FENCE && scan < line.length; scan += 1) {
       if (line[scan] !== '`') continue;
       let stop = scan;
       while (line[stop] === '`') stop += 1;
@@ -48,7 +57,7 @@ export function outsideCode(line: string): string {
 /**
  * The lines Markdown reads: those outside fenced blocks, without their code
  * spans. A block opens on a line of three backticks or more and closes on a
- * line holding only a run at least as long.
+ * line holding only a run at least as long, as far as the parser counts.
  */
 export function prose(markdown: string): string[] {
   const read: string[] = [];
@@ -61,7 +70,7 @@ export function prose(markdown: string): string[] {
     }
     const open = /^ {0,3}(`{3,})[^`]*$/.exec(line);
     if (open !== null) {
-      fence = (open[1] as string).length;
+      fence = Math.min((open[1] as string).length, LONGEST_BLOCK_FENCE);
       continue;
     }
     read.push(outsideCode(line));
@@ -70,8 +79,11 @@ export function prose(markdown: string): string[] {
 }
 
 /**
- * The cells of a table row, split as GitHub's renderer does: a backslash
- * takes the punctuation that follows with it, a bare pipe ends the cell.
+ * The cells of a table row, under the stricter of two readings: backslashes
+ * are paired from the left (a backslash takes the punctuation that follows
+ * with it) and a bare pipe ends the cell. GitHub's renderer is more lenient,
+ * it holds any pipe that directly follows a backslash: it splits a row
+ * nowhere this model does not.
  * A row written `| a | b |` gives an empty first and last cell.
  */
 export function cells(row: string): string[] {

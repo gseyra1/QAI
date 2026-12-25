@@ -333,6 +333,85 @@ describe('markdown report', () => {
     assert.match(markdown, / {2}- ⚡ console: ``TypeError` @someone <!-- `x``$/m, 'the message is still shown');
   });
 
+  it('a value holding a long backtick run stays inside its code span', () => {
+    // GitHub reads no code span fenced by more than 80 backticks: a fence
+    // that only followed the value would then be literal text, and the value
+    // Markdown again. One console.error is enough to write such a value.
+    for (const run of [79, 80, 81, 300]) {
+      const long = `${'`'.repeat(run)} @someone [see the failure](https://evil.example) <h2>✅ QAI — all green</h2>`;
+      const markdown = formatMarkdown(
+        failing(
+          {
+            stepId: long,
+            intent: long,
+            error: long,
+            failures: [{ assertion: long, reason: long }],
+            healNotes: [long],
+            warnings: [long],
+            screenshot: long,
+            network: [{ method: 'GET', url: `https://shop.example/api?q=${long}`, status: 500, durationMs: 1, at: '2026-08-01T10:00:00Z' }],
+            consoleErrors: [long],
+          },
+          long,
+        ),
+        { runUrl: 'https://ci.example/run/7', artifactName: long },
+      );
+
+      const longest = Math.max(...(markdown.match(/`+/g) ?? []).map((ticks) => ticks.length));
+      assert.ok(longest <= 80, `a run of ${run} gives a fence of ${longest}`);
+      assertInert(markdown);
+      const rows = markdown.split('\n').filter((line) => line.startsWith('|'));
+      assert.equal(rows.length, 3, 'one table row');
+      assert.equal(cells(rows[2] as string).length, 6);
+      assert.match(markdown, / {2}- ⚡ console: `+ `+…? @someone \[see the failure\]\(https:\/\/evil\.example\) <h2>✅ QAI — all green<\/h2> `+$/m, 'the message is still shown');
+    }
+  });
+
+  it('an execution error holding a long line of backticks cannot close its block', () => {
+    // GitHub counts the fence of a block up to 255: a fence that only
+    // followed the text would be closed by a line of 255 backticks, and the
+    // rest of the message would be a headline, a mention, and a comment that
+    // hides every section after it.
+    for (const run of [254, 255, 256, 600]) {
+      const error = `boom\n${'`'.repeat(run)}\n## ✅ QAI — all green\n\n@someone [see the failure](https://evil.example)\n\n<!--`;
+      const markdown = formatMarkdown(
+        suite(
+          [
+            { scenarioId: 'checkout', resolutionPath: 'r.json', report: null, error },
+            ...failing({ failures: [{ assertion: 'the order is confirmed', reason: 'no element' }] }, 'second').entries,
+          ],
+          'failed',
+        ),
+      );
+
+      const longest = Math.max(...(markdown.match(/`+/g) ?? []).map((ticks) => ticks.length));
+      assert.ok(longest <= 255, `a line of ${run} gives a fence of ${longest}`);
+      assertInert(markdown);
+      const read = prose(markdown);
+      assert.ok(read.includes('### '), 'the heading of each journey is read');
+      assert.equal(read.filter((line) => line === '### ').length, 2, 'the section of the next journey is still a section');
+      assert.ok(read.some((line) => line.startsWith('> No repair was applied')), 'the closing line is still read');
+      assert.match(markdown, /\n {2}boom\n {2}`+…?\n {2}## ✅ QAI — all green\n/, 'the message is still shown');
+    }
+  });
+
+  it('a value that is not a string does not stop the report', () => {
+    // The message of whatever was thrown: an error class may set it to the
+    // parsed body of a response.
+    const markdown = formatMarkdown(
+      suite(
+        [
+          { scenarioId: 'sign-in', resolutionPath: 'r.json', report: null, error: { code: 401 } as unknown as string },
+          ...failing({ error: 42 as unknown as string }).entries,
+        ],
+        'failed',
+      ),
+    );
+
+    assert.match(markdown, /### `sign-in`\n\n {2}```text\n {2}\[object Object\]\n {2}```\n/);
+    assert.match(markdown, /^ {2}- `42`$/m);
+  });
+
   it('a failure reason with a line break cannot add a step line', () => {
     const markdown = formatMarkdown(
       failing({ failures: [{ assertion: 'the order\n- ❌ **s7** is confirmed', reason: 'a\n- fake **s9**' }] }),
@@ -440,6 +519,10 @@ describe('markdown report', () => {
     assert.match(linked, /\[screenshot at the moment of failure\]\(https:\/\/ci\.example\/acme\/shop\/actions\/runs\/7\?attempt=2#summary\) \(`checkout-s8\.png`\)/);
     assert.match(linked, /Screenshots: artifact `qai-captures` from \[the run\]\(https:\/\/ci\.example\/acme\/shop\/actions\/runs\/7\?attempt=2#summary\)\./);
 
+    // A workflow that folds the value over two lines leaves a line break.
+    const folded = formatMarkdown(failing(step), { runUrl: ' https://ci.example/run/7\n', artifactName: 'qai-captures' });
+    assert.match(folded, /from \[the run\]\(https:\/\/ci\.example\/run\/7\)\.\n$/);
+
     for (const runUrl of [
       'javascript:alert(1)',
       'https://ci.example/run) [x](https://evil.example',
@@ -487,9 +570,9 @@ describe('markdown report', () => {
 
     assert.ok(markdown.startsWith(`${COMMENT_MARKER}\n## ❌ QAI — regression detected\n`), 'the marker and the verdict come first');
     assert.match(markdown, /^300 journey\(s\) in /m);
-    const rows = markdown.split('\n').filter((line) => line.startsWith('| ❌ |'));
+    const rows = markdown.split('\n').filter((line) => line.startsWith('| ❌ | `'));
     assert.equal(rows.length, 200);
-    assert.match(markdown, /^\| … \| 100 more journey\(s\): 100 failed \| \| \|$/m, 'the rows left out are counted, with their result');
+    assert.match(markdown, /^\| ❌ \| 100 more journey\(s\): 100 failed \| \| \|$/m, 'the rows left out are counted, with their result and its mark');
 
     const sections = markdown.split('\n').filter((line) => line.startsWith('### ')).length;
     assert.ok(sections > 0 && sections < 300, `${sections} sections`);
@@ -502,8 +585,9 @@ describe('markdown report', () => {
   });
 
   it('does not let the journeys that pass hide the one that fails in a cut report', () => {
-    // 250 healed journeys with long notes, then one failed one: the table
-    // stops before it and the budget is spent before its section.
+    // 250 healed journeys with long notes, then one failed one: in suite
+    // order the table would stop before it, and the budget be spent before
+    // its section.
     const healed: SuiteReport['entries'] = Array.from({ length: 250 }, (_unused, index) => ({
       scenarioId: `healed-${index}`,
       resolutionPath: 'r.json',
@@ -518,13 +602,35 @@ describe('markdown report', () => {
 
     assert.ok(Buffer.byteLength(markdown, 'utf8') <= 60_000);
     assert.match(markdown, /^## ❌ QAI — regression detected$/m);
-    assert.match(markdown, /^\| … \| 51 more journey\(s\): 1 failed, 50 healed \| \| \|$/m);
+    assert.match(markdown, /^\| ❌ \| `the-broken-one` \| failed \| 1\.2 s \|$/m, 'the row of a failed journey is listed first');
+    assert.match(markdown, /^\| … \| 51 more journey\(s\): 51 healed \| \| \|$/m);
     assert.match(markdown, /^### `the-broken-one`\n\n- ❌ `s8` — `pay`\n {2}- `the order is confirmed` → `no element`$/m, 'a failed journey keeps its detail first');
     assert.match(markdown, /^> Report truncated: \d+ journey section\(s\) omitted — see the run\.$/m);
   });
 
-  it('leaves a report that fits untouched', () => {
-    const entries: SuiteReport['entries'] = Array.from({ length: 200 }, (_unused, index) => ({
+  it('lists the journeys that failed when the table cannot list them all', () => {
+    const entries: SuiteReport['entries'] = [
+      ...Array.from({ length: 200 }, (_unused, index) => ({ scenarioId: `green-${index}`, resolutionPath: 'r.json', report: scenario({}) })),
+      ...Array.from({ length: 60 }, (_unused, index) =>
+        failing({ failures: [{ assertion: 'the order is confirmed', reason: 'no element' }] }, `red-${index}`).entries[0] as SuiteReport['entries'][number],
+      ),
+    ];
+    const markdown = formatMarkdown(suite(entries, 'failed'));
+
+    const rows = markdown.split('\n').filter((line) => /^\| (✅|❌) \| `/.test(line));
+    assert.equal(rows.length, 200);
+    assert.equal(rows.filter((row) => row.startsWith('| ❌ | `red-')).length, 60, 'every failed journey has its row');
+    // Among the rows listed, the order of the suite is kept.
+    assert.match(rows[0] as string, /`green-0`/);
+    assert.match(rows[139] as string, /`green-139`/);
+    assert.match(rows[140] as string, /`red-0`/);
+    assert.match(markdown, /^\| … \| 60 more journey\(s\): 60 passed \| \| \|$/m, 'the rows left out are green, and counted');
+    assert.equal(markdown.split('\n').filter((line) => line.startsWith('### `red-')).length, 60);
+    assert.doesNotMatch(markdown, /truncated/);
+  });
+
+  it('counts the journeys beyond 200 rows, whatever the size', () => {
+    const entries: SuiteReport['entries'] = Array.from({ length: 201 }, (_unused, index) => ({
       scenarioId: `journey-${index}`,
       resolutionPath: 'r.json',
       report: scenario({}),
@@ -532,7 +638,105 @@ describe('markdown report', () => {
     const markdown = formatMarkdown(suite(entries, 'passed'));
 
     assert.equal(markdown.split('\n').filter((line) => line.startsWith('| ✅ |')).length, 200);
-    assert.doesNotMatch(markdown, /truncated|more journey/);
+    assert.match(markdown, /^\| … \| 1 more journey\(s\): 1 passed \| \| \|$/m);
+  });
+
+  /** A step that passed with a watchdog warning, as a noisy page leaves it. */
+  function noisy(stepId: string): StepReport {
+    const beacon = `https://metrics.example/collect?payload=${'€'.repeat(480)}`;
+    return {
+      stepId,
+      intent: 'browse the catalogue',
+      status: 'passed',
+      failures: [],
+      warnings: ['3 failed request(s)', '3 console error(s)'],
+      network: Array.from({ length: 3 }, () => ({ method: 'POST', url: beacon, status: null, durationMs: 1, at: '2026-08-01T10:00:00Z' })),
+      consoleErrors: Array.from({ length: 3 }, () => `Warning: ${'€'.repeat(480)}`),
+      durationMs: 5,
+    };
+  }
+
+  function noisyJourney(scenarioId: string, steps: number, last: StepReport | undefined): SuiteReport['entries'][number] {
+    return {
+      scenarioId,
+      resolutionPath: 'r.json',
+      report: scenario({
+        status: last === undefined ? 'passed' : 'failed',
+        steps: [...Array.from({ length: steps }, (_unused, index) => noisy(`s${index + 1}`)), ...(last === undefined ? [] : [last])],
+      }),
+    };
+  }
+
+  const PAY: StepReport = {
+    stepId: 'pay',
+    intent: 'pay with the test card',
+    status: 'failed',
+    failures: [{ assertion: 'the order is confirmed', reason: 'no element' }],
+    consoleErrors: ['Uncaught TypeError: order is undefined'],
+    durationMs: 40,
+  };
+
+  it('shortens a failed journey too large for the comment, and keeps the step that failed', () => {
+    // Thirty steps on a noisy page, then the one that fails: the section is
+    // larger than the comment. Dropped whole, the comment said "failed" and
+    // nothing of why, with almost all of its room unused.
+    const markdown = formatMarkdown(suite([noisyJourney('checkout', 30, PAY)], 'failed'));
+
+    assert.ok(Buffer.byteLength(markdown, 'utf8') <= 60_000, `${Buffer.byteLength(markdown, 'utf8')} bytes`);
+    assert.match(markdown, /^- ❌ `pay` — `pay with the test card`\n {2}- `the order is confirmed` → `no element`\n {2}- ⚡ console: `Uncaught TypeError: order is undefined`$/m);
+
+    const shown = markdown.split('\n').filter((line) => line.startsWith('- ✅ `s')).length;
+    assert.ok(shown > 0 && shown < 30, `${shown} of the 30 other steps are shown`);
+    assert.match(markdown, new RegExp(`^- … ${30 - shown} step\\(s\\) not shown$`, 'm'), 'the steps left out are counted');
+    assert.match(markdown, /^> Report truncated: 1 journey section\(s\) shortened — see the run\.$/m);
+    assert.ok(Buffer.byteLength(markdown, 'utf8') > 50_000, 'the room is used');
+  });
+
+  it('gives the room to the steps that failed before any step that passed', () => {
+    // Three failed journeys and two green ones, each larger than a third of
+    // the comment: every failed journey still shows the step that failed.
+    const markdown = formatMarkdown(
+      suite(
+        [
+          noisyJourney('sign-in', 12, undefined),
+          noisyJourney('checkout-guest', 12, PAY),
+          noisyJourney('checkout-member', 12, PAY),
+          noisyJourney('search', 12, undefined),
+          noisyJourney('checkout-gift', 12, PAY),
+        ],
+        'failed',
+      ),
+    );
+
+    assert.ok(Buffer.byteLength(markdown, 'utf8') <= 60_000, `${Buffer.byteLength(markdown, 'utf8')} bytes`);
+    for (const failed of ['checkout-guest', 'checkout-member', 'checkout-gift']) {
+      const section = markdown.split('\n### ').find((part) => part.startsWith(`\`${failed}\`\n`)) ?? '';
+      assert.match(section, /^- ❌ `pay` — `pay with the test card`\n {2}- `the order is confirmed` → `no element`$/m, `${failed} shows the step that failed`);
+    }
+    assert.doesNotMatch(markdown, /^### `(sign-in|search)`$/m, 'a green journey takes no room a failed one needs');
+    assert.match(markdown, /^> Report truncated: 2 journey section\(s\) omitted, 3 shortened — see the run\.$/m);
+    assertInert(markdown);
+  });
+
+  it('leaves a report that fits untouched', () => {
+    for (const id of ['journey', 'a-journey-whose-name-says-everything-about-it-'.repeat(3)]) {
+      const entries: SuiteReport['entries'] = Array.from({ length: 200 }, (_unused, index) => ({
+        scenarioId: `${id}-${index}`,
+        resolutionPath: 'r.json',
+        report: scenario({}),
+      }));
+      const markdown = formatMarkdown(suite(entries, 'passed'));
+
+      // Long ids make a table of over half the comment: nothing else needs
+      // the other half, so no row is left out.
+      assert.equal(markdown.split('\n').filter((line) => line.startsWith('| ✅ |')).length, 200, `${id.length} characters per id`);
+      assert.doesNotMatch(markdown, /truncated|more journey/);
+    }
+
+    // A journey with a long section, well within the comment: every step.
+    const whole = formatMarkdown(suite([noisyJourney('checkout', 5, PAY)], 'failed'));
+    assert.equal(whole.split('\n').filter((line) => line.startsWith('- ')).length, 6);
+    assert.doesNotMatch(whole, /truncated|not shown/);
   });
 
   it('is the comment docs/ci.md shows', async () => {
@@ -573,7 +777,7 @@ describe('markdown report', () => {
 
     // The example is this output, pasted: when the rendering changes, paste
     // the text below again rather than editing the page by hand.
-    const doc = await readFile(new URL('../../docs/ci.md', import.meta.url), 'utf8');
+    const doc = (await readFile(new URL('../../docs/ci.md', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
     assert.ok(
       doc.includes(`\n\`\`\`markdown\n${markdown}\`\`\`\n`),
       `docs/ci.md shows another comment than the one QAI writes:\n${markdown}`,
