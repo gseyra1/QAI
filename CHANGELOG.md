@@ -44,6 +44,47 @@ the first time, and to fail where it bites. The examples of
 [configuration.md](docs/configuration.md) as 0.6.0 published them load
 unchanged (see Changed).
 
+**Scenario files are read by type too.** `qai run`, `qai check` and
+`qai resolve` stop with exit code 1 on a `*.qai.yaml` that holds any of these.
+All of them loaded on 0.6.0 and earlier, where the field was dropped, or kept
+with a value nothing matched, and the journey was played without it:
+
+- an `only` that is not a non-empty list of platforms. With a misspelled
+  platform (`only: [wbe]`, `only: [Web]`) or an empty list, the step was
+  skipped on every platform and `qai check` called the journey consistent;
+  written as a string (`only: web`), the restriction was ignored and the step
+  was played everywhere;
+- a `platforms` that is not a list of platforms. With a misspelled one
+  (`platforms: [wbe]`), the journey was left out of the run as having no step
+  for the platform; written as a string (`platforms: web`), it was played on
+  every platform;
+- a `tags` that is not a list of strings (`tags: critical`, `tags: [2026]`):
+  `--tags` never selected the journey;
+- a `given` that is not a map (`given: anonymous-visitor`): the journey was
+  played without its starting state. Inside it, a `state` that is not a
+  string or a `fixtures` that is not a list of strings (`fixtures: catalogue`)
+  was handed to the state provider as it was;
+- a `capture` that is not a map (`capture: [price]`, `capture: price`): the
+  capture was dropped. An empty map, or a description that is not a string
+  (`price: 42`), was kept as it was; so was a capture name the format does
+  not allow (`le-prix`, `prix_affiché`, `1prix`), and for the first two no
+  `{{name}}` could read the value back;
+- a `title` that is empty (`title: ""`);
+- any of these keys with nothing after it (`tags:`, `only:`, `given:`,
+  `capture:`): YAML reads null, which was dropped like the rest. Remove the
+  key.
+
+The message names the file, the step and the field, and shows what it found:
+`checkout.qai.yaml: step "s7": "only" must be a non-empty list of web, mobile,
+ios, android — got "wbe"`, `scenario: "tags" must be a list of strings — got
+"critical", which is not a list`. Fix the field it names and run again: one
+field is reported per run, and `qai check` reads the files without a browser
+or a model. The stop is the whole change: the command exits 1 and plays
+nothing, it never turns a run green. Expect the run that follows the fix to
+play the step, apply the state or select the journey for the first time, and
+to fail where that bites. The scenarios of `examples/`, and those 0.5.0 and
+0.6.0 published, load unchanged (see Changed).
+
 Some replay verdicts differ from 0.6.0: the web replay now waits for what a
 gesture started before judging, so checks that passed before the application
 reacted now fail, and a target mounted shortly after a gesture is now found
@@ -202,6 +243,29 @@ a stray key: regenerate them.
   extra keys of its own must move them out. `qai --help` now answers before
   the file is read, as `--version` did. See
   [configuration.md](docs/configuration.md#rules).
+- **Scenario files are read by type, as the published schema reads them.**
+  The loader refuses every document `schema/scenario.schema.json` refuses for
+  a type, an enumeration, a size or a capture name, where it used to leave
+  the field out: `title` is a non-empty string; `tags` a list of strings;
+  `platforms` a list of `web`, `mobile`, `ios`, `android`, and `only` a
+  non-empty one; `given` a map, its `fixtures` a list of strings and its
+  `state` a string; `capture` a map of at least one name to a string, each
+  name a letter followed by unaccented letters, digits and underscores. `do`,
+  `per_platform`, `expect`, `steps` and unknown keys were already read this
+  way and keep their messages; a `title` of the wrong type, which was
+  reported as `missing title`, is now named for what it is. A value is shown
+  as it would be written in JSON, cut at 80 characters. Nothing the schema
+  accepts is refused, apart from the three rules the loader already had: two
+  steps with the same id, `__proto__` as a step id or an expectation, and a
+  key YAML 1.1 reads as a boolean. One difference with the schema is left:
+  its patterns for the scenario id and for step ids are not applied yet. The
+  agreement is tested from the schema itself: every field of a valid document
+  is mutated by walking the schema (another type, a misspelled enumeration
+  value, an empty list or map, a name the pattern refuses, an unknown or a
+  missing key), and each document the schema refuses must be refused by the
+  loader, each one it accepts loaded. `parseScenario` and `loadScenario`,
+  exported by the package, throw the same `ScenarioError`. See
+  [scenario-format.md](docs/scenario-format.md#a-mistyped-field-is-refused).
 - **A `watchdogs.allow` fragment that every entry holds is refused.** A blank
   fragment is in every address and every console message, and a piece of the
   scheme (`/`, `:`, `http`, `https://`…) in every address of a deployment
@@ -433,6 +497,13 @@ a stray key: regenerate them.
   under `--strict`.
 - **False green: a popup's failed requests and console errors were not
   seen** by `noFailedRequests`, `noConsoleErrors` and the watchdogs.
+- **False green: a mistyped field of a scenario was dropped, and the journey
+  played without it** (see Changed). `only: [wbe]` took the step off every
+  platform while `qai check` called the journey consistent; `only: web`
+  played a step on platforms it was written off; `given: anonymous-visitor`
+  played the journey without its state; `capture: [price]` lost the capture;
+  `tags: critical` kept the journey out of every `--tags` selection, and
+  `platforms: [wbe]` out of the run. Each of them now stops the load.
 - **False red: a confirmation asked by a popup, or once a request the click
   started has answered, was dismissed** although `expectDialog` had armed an
   answer. A confirmation a timer asks later than the quiet window after the

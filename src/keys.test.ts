@@ -79,10 +79,12 @@ describe('unknownKey', () => {
   });
 
   /**
-   * The scenario loader keeps its own copy of the rule. Asked through the
-   * loader itself, so that a change on either side shows here.
+   * The scenario loader asks this module, and its own keys are all lower-case:
+   * lowering the allowed key as well changes none of its suggestions. They are
+   * written out here, read through the loader itself, so that a change of the
+   * rule shows as a change of what a scenario author is told.
    */
-  it('gives the same suggestion as the scenario loader does for its own keys', () => {
+  it('gives the scenario loader the suggestions it has always given', () => {
     const said = (document: unknown): { near: string | undefined; allowed: string[] } => {
       try {
         parseScenario(JSON.stringify(document));
@@ -95,20 +97,32 @@ describe('unknownKey', () => {
       return assert.fail(`the scenario loader accepted ${JSON.stringify(document)}`);
     };
 
-    const scenario = ['Title', 'titel', 'step', 'stpes', 'platform', 'tag', 'givne', 'i', 'timeout', 'x1y2z3'];
-    const step = ['Do', 'expects', 'captur', 'perplatform', 'onyl', 'ID', 'retries'];
-    const suggested: (string | undefined)[] = [];
-    for (const key of scenario) {
+    const scenario: [string, string | undefined][] = [
+      ['Title', 'title'], ['titel', 'title'], ['step', 'steps'], ['stpes', 'steps'], ['platform', 'platforms'],
+      ['tag', 'tags'], ['givne', 'given'], ['i', 'id'], ['Do', 'id'], ['timeout', undefined], ['x1y2z3', undefined],
+    ];
+    const step: [string, string | undefined][] = [
+      ['Do', 'do'], ['expects', 'expect'], ['captur', 'capture'], ['perplatform', 'per_platform'], ['onyl', 'only'],
+      ['ID', 'id'], ['platform', undefined], ['retries', undefined],
+    ];
+    const given: [string, string | undefined][] = [
+      ['fixture', 'fixtures'], ['State', 'state'], ['sate', 'state'], ['tag', undefined],
+    ];
+    for (const [key, expected] of scenario) {
       const { near, allowed } = said({ [key]: 1 });
+      assert.equal(near, expected, `scenario key "${key}"`);
       assert.equal(nearestKey(key, allowed), near, `scenario key "${key}"`);
-      suggested.push(near);
     }
-    for (const key of step) {
+    for (const [key, expected] of step) {
       const { near, allowed } = said({ id: 'a', title: 'A', steps: [{ [key]: 1 }] });
+      assert.equal(near, expected, `step key "${key}"`);
       assert.equal(nearestKey(key, allowed), near, `step key "${key}"`);
-      suggested.push(near);
     }
-    assert.ok(suggested.includes(undefined) && suggested.includes('do') && suggested.includes('expect'));
+    for (const [key, expected] of given) {
+      const { near, allowed } = said({ id: 'a', title: 'A', given: { [key]: 1 }, steps: [{ id: 's1', do: 'x' }] });
+      assert.equal(near, expected, `given key "${key}"`);
+      assert.equal(nearestKey(key, allowed), near, `given key "${key}"`);
+    }
   });
 });
 

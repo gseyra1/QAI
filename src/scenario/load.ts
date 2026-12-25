@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
-import type { Scenario, Step } from './types.ts';
+import type { Given, Scenario, Step, TargetPlatform } from './types.ts';
 import { expectationsOf, verifies } from './types.ts';
+import { unknownKey } from '../keys.ts';
 import { RESERVED_KEYS } from '../resolution/validate.ts';
 
 export class ScenarioError extends Error {
@@ -30,7 +31,12 @@ function isIntent(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
 }
 
-const TARGET_PLATFORMS = new Set(['web', 'mobile', 'ios', 'android']);
+/** The platforms a scenario can name: the `platform` enumeration of the published schema. */
+const TARGET_PLATFORMS: readonly TargetPlatform[] = ['web', 'mobile', 'ios', 'android'];
+
+function isPlatform(value: unknown): value is TargetPlatform {
+  return (TARGET_PLATFORMS as readonly unknown[]).includes(value);
+}
 
 /**
  * Les seules clés admises, à chaque niveau — celles du schéma publié.
@@ -45,22 +51,8 @@ const SCENARIO_KEYS = ['id', 'title', 'tags', 'platforms', 'given', 'steps'];
 const STEP_KEYS = ['id', 'do', 'per_platform', 'only', 'expect', 'capture'];
 const GIVEN_KEYS = ['fixtures', 'state'];
 
-/** Distance d'édition, pour suggérer la clé voulue derrière une faute de frappe. */
-function distance(a: string, b: string): number {
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= a.length; i += 1) {
-    const current = [i];
-    for (let j = 1; j <= b.length; j += 1) {
-      current[j] = Math.min(
-        (previous[j] as number) + 1,
-        (current[j - 1] as number) + 1,
-        (previous[j - 1] as number) + (a[i - 1] === b[j - 1] ? 0 : 1),
-      );
-    }
-    previous = current;
-  }
-  return previous[b.length] as number;
-}
+/** A capture name, as the published schema spells it. `{{name}}` reads no dash and no accented letter. */
+const CAPTURE_NAME = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 
 function assertKnownKeys(
   value: Record<string, unknown>,
@@ -68,23 +60,108 @@ function assertKnownKeys(
   where: string,
   path: string,
 ): void {
-  for (const key of Object.keys(value)) {
-    if (allowed.includes(key)) continue;
-    const lowered = key.toLowerCase();
-    let near: string | undefined;
-    let best = 3;
-    for (const candidate of allowed) {
-      const d = distance(lowered, candidate);
-      if (d < best) {
-        best = d;
-        near = candidate;
-      }
-    }
+  const unknown = unknownKey(value, allowed);
+  if (unknown === null) return;
+  throw new ScenarioError(
+    `${where}: unknown key "${unknown.key}"${unknown.near === undefined ? '' : ` — did you mean "${unknown.near}"?`} (allowed: ${allowed.join(', ')})`,
+    path,
+  );
+}
+
+/**
+ * Typed readers, one per shape the format holds.
+ *
+ * The rule of this file: a field that is present with the wrong type, an
+ * unknown value or an empty container is an error, never a field to leave
+ * out. Left out, the journey still loads and is played without it: a
+ * misspelled platform in `only` takes the step off every platform, a `given`
+ * written as a string plays the journey without its state, `tags` written as
+ * a string is never selected by `--tags`. Each reader returns the value it
+ * was given, untouched, once it is known to have the shape.
+ */
+
+/** A value as a message shows it: as it would be written in JSON, kept short. */
+function shown(value: unknown): string {
+  const text = typeof value === 'number' ? String(value) : JSON.stringify(value) ?? String(value);
+  return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+}
+
+/** What a message says it got: the first item that does not belong, or the value that is not a list. */
+function offending(value: unknown, belongs: (item: unknown) => boolean): string | null {
+  if (!Array.isArray(value)) {
+    return typeof value === 'string' ? `${shown(value)}, which is not a list` : shown(value);
+  }
+  const index = value.findIndex((item) => !belongs(item));
+  return index === -1 ? null : shown(value[index]);
+}
+
+function stringList(value: unknown, where: string, field: string, path: string): string[] {
+  const got = offending(value, (item) => typeof item === 'string');
+  if (got !== null) {
+    throw new ScenarioError(`${where}: "${field}" must be a list of strings — got ${got}`, path);
+  }
+  return value as string[];
+}
+
+function platformList(
+  value: unknown,
+  where: string,
+  field: string,
+  path: string,
+  size: 'non-empty' | 'any',
+): TargetPlatform[] {
+  const got =
+    offending(value, isPlatform) ?? (size === 'non-empty' && (value as unknown[]).length === 0 ? '[]' : null);
+  if (got !== null) {
     throw new ScenarioError(
-      `${where}: unknown key "${key}"${near === undefined ? '' : ` — did you mean "${near}"?`} (allowed: ${allowed.join(', ')})`,
+      `${where}: "${field}" must be a ${size === 'non-empty' ? 'non-empty ' : ''}list of ${TARGET_PLATFORMS.join(', ')} — got ${got}`,
       path,
     );
   }
+  return value as TargetPlatform[];
+}
+
+function reservedName(id: string, name: string, path: string): ScenarioError {
+  return new ScenarioError(
+    `step "${id}": "${name}" is reserved, it cannot be an expectation or a capture name — rename it`,
+    path,
+  );
+}
+
+function captureMap(value: unknown, id: string, path: string): Record<string, string> {
+  if (!isRecord(value) || Object.keys(value).length === 0) {
+    throw new ScenarioError(
+      `step "${id}": "capture" must map at least one name to the description of what to read — got ${shown(value)}`,
+      path,
+    );
+  }
+  for (const [name, description] of Object.entries(value)) {
+    // A capture name keys its capture in the resolution, which refuses these
+    // keys: the step could never be resolved.
+    if (RESERVED_KEYS.has(name)) throw reservedName(id, name, path);
+    if (!CAPTURE_NAME.test(name)) {
+      throw new ScenarioError(
+        `step "${id}": capture name ${shown(name)} must start with a letter and hold only unaccented letters, digits and underscores`,
+        path,
+      );
+    }
+    if (typeof description !== 'string') {
+      throw new ScenarioError(`step "${id}": capture.${name} must be a string — got ${shown(description)}`, path);
+    }
+  }
+  return value as Record<string, string>;
+}
+
+function givenBlock(value: unknown, path: string): Given {
+  if (!isRecord(value)) {
+    throw new ScenarioError(`scenario: "given" must be a map of fixtures and state — got ${shown(value)}`, path);
+  }
+  assertKnownKeys(value, GIVEN_KEYS, 'given', path);
+  if (value['fixtures'] !== undefined) stringList(value['fixtures'], 'given', 'fixtures', path);
+  if (value['state'] !== undefined && typeof value['state'] !== 'string') {
+    throw new ScenarioError(`given: "state" must be a string — got ${shown(value['state'])}`, path);
+  }
+  return value as Given;
 }
 
 function assertNoBooleanKeys(raw: string, path: string): void {
@@ -144,7 +221,7 @@ function parseStep(value: unknown, index: number, path: string): Step {
       );
     }
     for (const [platform, intent] of Object.entries(perPlatform)) {
-      if (!TARGET_PLATFORMS.has(platform)) {
+      if (!isPlatform(platform)) {
         throw new ScenarioError(
           `step "${id}": unknown platform "${platform}" in per_platform (web, mobile, ios, android)`,
           path,
@@ -159,7 +236,7 @@ function parseStep(value: unknown, index: number, path: string): Step {
     }
     step.per_platform = perPlatform as NonNullable<Step['per_platform']>;
   }
-  if (Array.isArray(value['only'])) step.only = value['only'] as NonNullable<Step['only']>;
+  if (value['only'] !== undefined) step.only = platformList(value['only'], `step "${id}"`, 'only', path, 'non-empty');
   if (value['expect'] !== undefined) {
     const expect = value['expect'];
     // Une assertion vide n'affirme rien, et une liste vide non plus : la
@@ -176,13 +253,11 @@ function parseStep(value: unknown, index: number, path: string): Step {
     }
     step.expect = expect as NonNullable<Step['expect']>;
   }
-  if (isRecord(value['capture'])) step.capture = value['capture'] as Record<string, string>;
-  // An expectation keys its assertion and a capture name keys its capture in
-  // the resolution, which refuses these keys: the step could never be resolved.
-  const reserved = [...expectationsOf(step), ...Object.keys(step.capture ?? {})].find((key) => RESERVED_KEYS.has(key));
-  if (reserved !== undefined) {
-    throw new ScenarioError(`step "${id}": "${reserved}" is reserved, it cannot be an expectation or a capture name — rename it`, path);
-  }
+  // An expectation keys its assertion in the resolution, which refuses these
+  // keys: the step could never be resolved.
+  const reserved = expectationsOf(step).find((key) => RESERVED_KEYS.has(key));
+  if (reserved !== undefined) throw reservedName(id, reserved, path);
+  if (value['capture'] !== undefined) step.capture = captureMap(value['capture'], id, path);
 
   /**
    * Une étape agit, vérifie, ou les deux. Sans intention, elle ne fait que
@@ -210,14 +285,17 @@ export function parseScenario(raw: string, path = '<inline>'): Scenario {
   const doc: unknown = parse(raw);
   if (!isRecord(doc)) throw new ScenarioError('the document is empty or malformed', path);
   assertKnownKeys(doc, SCENARIO_KEYS, 'scenario', path);
-  if (isRecord(doc['given'])) assertKnownKeys(doc['given'], GIVEN_KEYS, 'given', path);
+  const given = doc['given'] === undefined ? undefined : givenBlock(doc['given'], path);
 
   const id = doc['id'];
   const title = doc['title'];
   const steps = doc['steps'];
 
   if (typeof id !== 'string') throw new ScenarioError('missing id', path);
-  if (typeof title !== 'string') throw new ScenarioError('missing title', path);
+  if (title === undefined) throw new ScenarioError('missing title', path);
+  if (typeof title !== 'string' || title === '') {
+    throw new ScenarioError(`scenario: "title" must be a non-empty string — got ${shown(title)}`, path);
+  }
   if (!Array.isArray(steps) || steps.length === 0) {
     throw new ScenarioError('missing or empty steps', path);
   }
@@ -236,9 +314,11 @@ export function parseScenario(raw: string, path = '<inline>'): Scenario {
   }
 
   const scenario: Scenario = { id, title, steps: parsed };
-  if (Array.isArray(doc['tags'])) scenario.tags = doc['tags'] as string[];
-  if (Array.isArray(doc['platforms'])) scenario.platforms = doc['platforms'] as NonNullable<Scenario['platforms']>;
-  if (isRecord(doc['given'])) scenario.given = doc['given'] as NonNullable<Scenario['given']>;
+  if (doc['tags'] !== undefined) scenario.tags = stringList(doc['tags'], 'scenario', 'tags', path);
+  if (doc['platforms'] !== undefined) {
+    scenario.platforms = platformList(doc['platforms'], 'scenario', 'platforms', path, 'any');
+  }
+  if (given !== undefined) scenario.given = given;
 
   return scenario;
 }

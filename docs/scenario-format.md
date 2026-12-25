@@ -102,6 +102,42 @@ step "s4": unknown key "Do" — did you mean "do"? (allowed: id, do, per_platfor
 Ignored, a misspelled `Do:` next to an `expect` would turn the step into a
 verification-only step: its gesture silently dropped at the next `resolve`.
 
+### A mistyped field is refused
+
+Every field has one shape, the one
+[schema/scenario.schema.json](../schema/scenario.schema.json) publishes. A
+field written any other way stops the load: it is never left out, so a
+journey that loads is played with everything its file says.
+
+| Field | Shape |
+|---|---|
+| `title` | a non-empty string |
+| `tags` | a list of strings |
+| `platforms` | a list of `web`, `mobile`, `ios`, `android` |
+| `given` | a map; in it, `fixtures` is a list of strings and `state` a string |
+| `steps` | a non-empty list of steps |
+| `do` | a non-empty string |
+| `per_platform` | a map of at least one platform to a non-empty string |
+| `only` | a non-empty list of platforms |
+| `expect` | a non-empty string, or a non-empty list of them |
+| `capture` | a map of at least one name to a string |
+
+The message names the step and the field, and shows what it found:
+
+```
+step "s7": "only" must be a non-empty list of web, mobile, ios, android — got "wbe"
+scenario: "tags" must be a list of strings — got "critical", which is not a list
+```
+
+Left out instead, each of these fields changes what is played without a word:
+`only: [wbe]` keeps the step off every platform, `only: web` plays it on all
+of them, `tags: critical` is never selected by `--tags`, `given: anonymous`
+plays the journey without its state. A key with nothing after it (`tags:`) is
+YAML's null, and is refused like any other mistyped value: remove the key.
+
+The schema also restricts the characters of the scenario id and of step ids.
+The loader does not apply those two patterns yet: keep to them.
+
 ### `id` — the resolution's anchor
 
 Each step carries a stable identifier, assigned at creation. It **never**
@@ -120,6 +156,11 @@ the cost of a change proportional to the change.
 `{{name}}`. It lets assertions mean something ("the total equals the price
 seen on the product page") instead of constants that break on the first
 catalog change.
+
+A name starts with a letter and holds only unaccented letters, digits and
+underscores (`price`, `orderNumber`, `total_2`). Anything else is refused at
+load: `{{le-prix}}` or `{{prix_affiché}}` would never be read as a capture,
+and `1prix` is refused with them.
 
 The description says what to read, even when it is part of a sentence:
 `reference: the order number in the confirmation` on "Order CMD-1042 is
@@ -202,6 +243,10 @@ Two mechanisms, both **explicit and visible in review**:
     do: survoler la vignette pour afficher l'aperçu rapide
     only: [web]
 ```
+
+Both are lists of `web`, `mobile`, `ios` and `android` (`mobile` covers the
+two others), and `only` names at least one. A platform QAI does not know, or
+`only: web` written without its brackets, stops the load.
 
 A scenario-level `platforms: [web]` keeps the whole journey off other
 platforms. A journey with no step for the platform being run — through
