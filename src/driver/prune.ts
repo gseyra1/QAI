@@ -72,9 +72,13 @@ function pruned(node: UINode): UINode | null {
  */
 const INK = /[^\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
-/** Does this text hold anything a reader sees? */
+/**
+ * Does this text hold anything a reader sees? What is not a text holds
+ * nothing: a driver in plain JavaScript may leave `null` where the type
+ * promises a string, and `null` must not read as the word.
+ */
 export function legible(text: string | undefined): boolean {
-  return text !== undefined && INK.test(text);
+  return typeof text === 'string' && INK.test(text);
 }
 
 /**

@@ -736,9 +736,34 @@ describe('countAtLeast counts what is shown', () => {
     }
     // Any character that leaves ink is a name: a dash, a digit, an emoji, a
     // word behind a zero-width space.
-    for (const name of ['—', '…', '0', '★', '👍', '\u200bDesk']) {
+    for (const name of [
+      '—',
+      '…',
+      '0',
+      '★',
+      '👍',
+      '\u200bDesk',
+      '🇫🇷',
+      '1\ufe0f\u20e3',
+      '👨\u200d👩\u200d👧',
+      '価',
+      '\u200fשלום',
+      '€',
+      'e\u0301',
+    ]) {
       assert.equal(counted(matchNodes(page(node('listitem', name)), items)).length, 1, name);
       assert.equal(counted(matchNodes(page(node('listitem', '', [], { value: name })), items)).length, 1, name);
+    }
+    // Control and format characters alone leave none: a stray control, a
+    // bidirectional override, a joiner between nothing.
+    for (const blank of ['\u0001', '\u202e', '\u202a\u202c', '\u200d\u200d']) {
+      assert.equal(counted(matchNodes(page(node('listitem', blank)), items)).length, 0, JSON.stringify(blank));
+    }
+    // A driver in plain JavaScript may leave something that is not a text
+    // where the type promises one: it shows nothing, and counts for nothing.
+    for (const value of [null, 42, {}, []]) {
+      const untyped = page(node('listitem', '', [], { value: value as unknown as string }));
+      assert.equal(counted(matchNodes(untyped, items)).length, 0, JSON.stringify(value));
     }
     // A control is counted for what it is, whatever its name.
     assert.equal(counted([node('button', '\u200b')]).length, 1);
