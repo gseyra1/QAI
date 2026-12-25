@@ -112,9 +112,10 @@ kinds of noise, but it is worth knowing before widening the list.
 
 **A fragment every entry holds stops the command.** An empty or blank
 fragment is in every address and every message, and a piece of the scheme
-(`/`, `:`, `http`, `https://`…) is in every address: with one of them in
-`allow`, the file still reads `"requestFailures": "fail"` and the watchdog can
-no longer fail. The message names the item:
+(`/`, `:`, `http`, `https://`…) is in every address of a deployment served
+over it: with one of them in `allow`, the file still reads
+`"requestFailures": "fail"` and, on that deployment, the watchdog can no
+longer fail. The message names the item:
 
 ```text
 qai.config.json: watchdogs.allow[0] is empty: every request and every message contains it, the watchdogs would pass on anything — remove it
@@ -160,8 +161,10 @@ qa/qai.config.json: key "strict" is written twice: JSON keeps the last one witho
 Read in silence, as it was up to 0.6.0, `"stict": true` left strict mode off
 and `"maxCost": "0.50"` left the run without its spend cap, in a file everyone
 had reviewed. A setting that is written in the file QAI reads is a setting
-that is on, or the command does not start. The message says what a mistyped
-value is, never what it holds: it may be a secret written under the wrong key.
+that is on, or the command does not start. The message says what a value of
+the wrong type is (`got a string`), never what it holds: it may be a secret
+written under the wrong key. A number out of range is shown (`got 0`): a
+number is not a secret.
 A file that is not JSON at all is reported in the words of the JSON parser,
 which quote a few characters around the fault.
 

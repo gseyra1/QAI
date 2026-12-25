@@ -54,6 +54,13 @@ started (a toast during a slow refetch) can be gone by the first look, where
 with `absent`, `noFailedRequests` or `noConsoleErrors` looks at those checks a
 second time, so it takes longer when it passes.
 
+From code (`runSuite`, `runScenario`), a `watchdogs` object whose `allow`
+holds a blank fragment or a piece of the scheme no longer silences every
+failed request, nor, for a blank one, every console error: a run that passed
+with it under `fail` can now fail, and under `warn` gain warnings (see
+Changed). The command line is not concerned: the file that holds such a
+fragment stops it.
+
 On the web, `absent` no longer passes silently over what the driver does not
 read (the content of shadow roots, frames, and every other open tab or
 window): under `--strict` it fails, otherwise it passes with a warning. What popups and new tabs request,
@@ -171,8 +178,9 @@ a stray key: regenerate them.
   was reported as `--workers requires…`, a flag the command line did not
   hold, and was not looked at when a flag overrode it. `null`, an empty
   string and `1e999` are refused like any other mistyped value. `$schema` is
-  accepted as a non-empty string and not read. A mistyped value is described
-  (`got a string`), never printed. A file that starts with a byte order mark
+  accepted as a non-empty string and not read. A value of the wrong type is
+  described (`got a string`), never printed; a number out of range is shown
+  (`got 0`): a number is not a secret. A file that starts with a byte order mark
   is refused under that name instead of the JSON parser's `Unexpected token`.
   `platform` and `capabilities` were already strict and keep their messages,
   and so was `watchdogs` for its keys and levels; an unknown `watchdogs` key
@@ -184,14 +192,16 @@ a stray key: regenerate them.
   [configuration.md](docs/configuration.md#rules).
 - **A `watchdogs.allow` fragment that every entry holds is refused.** A blank
   fragment is in every address and every console message, and a piece of the
-  scheme (`/`, `:`, `http`, `https://`…) in every address: one of them left
-  `"requestFailures": "fail"` in the file with a watchdog that could not fail.
+  scheme (`/`, `:`, `http`, `https://`…) in every address of a deployment
+  served over it: one of them left `"requestFailures": "fail"` in the file
+  with a watchdog that, on that deployment, could not fail.
   `qai.config.json` now stops the command naming the item
   (`watchdogs.allow[0] is empty…`), whatever the two levels are, and the
   engine ignores such a fragment in a `watchdogs` object passed in code
   (`runSuite`, `runScenario`) — a blank one for both watchdogs, a piece of the
   scheme for the requests —, so the entries it used to silence are reported
-  again. It is the rule the `allow` of a step's `noFailedRequests` and
+  again: a run that passed with it can now fail under `fail`, and gains
+  warnings under `warn`. It is the rule the `allow` of a step's `noFailedRequests` and
   `noConsoleErrors` follows. A fragment that names something still tolerates
   it, however wide (`api`, `.`). See
   [configuration.md](docs/configuration.md#the-watchdogs).
