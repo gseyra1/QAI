@@ -253,7 +253,7 @@ export interface ObserveOptions {
   /**
    * Report unobserved zones (`UINode.unobserved`, `UISnapshot.unobserved`).
    * The engine asks for them only where they matter (a step holding an
-   * `absent` check, every look of `qai resolve`), because finding them may
+   * `absent` or a `countAtLeast` check, every look of `qai resolve`), because finding them may
    * cost more than the look itself. Without it, a driver reports none, and the
    * tree is the one a driver that knows nothing of zones reads. A driver that cannot
    * tell what it does not observe may ignore it.

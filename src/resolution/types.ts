@@ -106,7 +106,8 @@ export interface StepResolution {
  * shows, and the new reading counts a subset of what the old one counted: it
  * can turn a green red, never a red green. So a file written before is read
  * here more strictly (a count that held only by an empty element fails), and
- * raising the format would have made 0.6.0 refuse every file written since,
+ * raising the format would have made 0.6.0 refuse every file written since
+ * that holds a count (a file is stamped by what it uses, `requiredVersion`),
  * for counts it reads exactly as it always did. The price is the one the rule
  * exists to avoid, accepted for this case: read by 0.6.0 or earlier, a file
  * written now has its counts judged the old way, empty elements included, and

@@ -149,7 +149,7 @@ describe('an expectation fitted to the screen', () => {
 
     assert.equal(result.status, 'incomplete');
     assert.equal(result.resolution.steps['s1'], undefined);
-    const told = 'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)';
+    const told = 'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)';
     assert.ok(textOfRequest(provider.requests[1]).includes(`false on this screen: ${told}`), textOfRequest(provider.requests[1]));
     assert.ok((result.steps[0]?.contradicted?.[0] ?? '').includes(`observed: ${told}; then countAtLeast 2 became countAtLeast 1`));
   });
@@ -943,7 +943,7 @@ describe('FitWatch', () => {
     // A third-party driver's tree: nothing prunes the leaf without a name.
     const basket = (...entries: UINode[]): UINode => node('group', '', [node('list', 'Basket', entries)]);
     const never = (): boolean => false;
-    const reason = 'expected at least 3, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)';
+    const reason = 'expected at least 3, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)';
 
     const refusal = refusalOf(items('Basket', 3), reason, basket(node('listitem', 'Chair'), node('listitem', '')), {}, never);
     assert.deepEqual(refusal, { check: items('Basket', 3), reason, observed: 1, found: true });

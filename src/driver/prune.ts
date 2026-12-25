@@ -65,6 +65,19 @@ function pruned(node: UINode): UINode | null {
 }
 
 /**
+ * A character a reader sees: not white space, not a control or format
+ * character, not one a renderer ignores by default, nor the blank braille
+ * pattern. A zero-width joiner, a soft hyphen or a Hangul filler is the whole
+ * text of many skeleton rows and empty fillers, and reads as nothing.
+ */
+const INK = /[^\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
+
+/** Does this text hold anything a reader sees? */
+export function legible(text: string | undefined): boolean {
+  return text !== undefined && INK.test(text);
+}
+
+/**
  * Does this node show something: would it, or anything under it, be left in
  * the tree `pruneInteractive` renders?
  *
@@ -72,14 +85,27 @@ function pruned(node: UINode): UINode | null {
  * of an unobserved zone always stays; a node stays when anything under it
  * does (a single-child wrapper is flattened into that child, which stays);
  * a leaf stays when it is visible and is a control or carries a name, a named
- * `group` excepted. One condition is added, which only widens the answer: a
- * visible node that carries a value shows that value, name or not.
+ * `group` excepted. Two conditions differ:
+ *
+ * - wider: a visible node that carries a value shows that value, name or not;
+ * - narrower: a name counts only when it is `legible`. The built-in drivers
+ *   trim white space from a name, not a zero-width character, so the row of
+ *   a loading skeleton is named by one, stays in the pruned tree, and shows
+ *   nothing. The same holds for a value.
  *
  * So every node of the pruned tree is perceptible on the full one, under the
- * same id (the root aside: it is kept whatever it shows). A count judged with
- * this rule on the tree shown to the model holds on the full tree of the same
- * screen; tests check it on every page and source the pruning itself is
- * checked on. A pruning rule changed without this one breaks them.
+ * same id, with two exceptions: the root (kept whatever it shows) and a node
+ * that stays only by a name no reader sees. And every node perceptible on the
+ * pruned tree is perceptible on the full one: its own fields are the same on
+ * both, and what it holds there is under it here. A count judged with this
+ * rule on the tree shown to the model therefore holds on the full tree of the
+ * same screen, read with the same zones; tests check it on every page and
+ * source the pruning itself is checked on. A pruning rule changed without
+ * this one breaks them.
+ *
+ * The anchor clause reads `unobserved`, which a tree carries only when the
+ * look asked for zones: whoever counts must read with them, as `qai resolve`
+ * does on every look and replay on every look of a step holding a count.
  *
  * `seen` memoises across calls on nodes of one snapshot: matches nest.
  */
@@ -89,9 +115,7 @@ export function perceptible(node: UINode, seen: Map<UINode, boolean> = new Map()
   const shows =
     node.unobserved !== undefined ||
     (node.state.visible &&
-      (INTERACTIVE_ROLES.has(node.role) ||
-        (node.name.length > 0 && node.role !== 'group') ||
-        (node.value !== undefined && node.value.trim() !== ''))) ||
+      (INTERACTIVE_ROLES.has(node.role) || (legible(node.name) && node.role !== 'group') || legible(node.value))) ||
     node.children.some((child) => perceptible(child, seen));
   seen.set(node, shows);
   return shows;

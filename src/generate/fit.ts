@@ -265,11 +265,11 @@ export class FitWatch {
       // A number written as text is a guess like any text, unless the
       // expectation states it: "the badge shows 2" written `textEquals "2"`.
       if (TEXT_CHECKS.has(refusal.check.check) && !bound) continue;
-      const counted = refusal.check.check === 'countAtLeast' && r >= 2;
+      const plural = refusal.check.check === 'countAtLeast' && r >= 2;
       // A found target that showed the stated number agrees with the expectation:
       // the guess was wrong, not the screen.
       const agrees = refusal.observed !== undefined && legit(refusal.observed);
-      if ((refusal.found && !agrees) || bound || counted) weakened.push(refusal);
+      if ((refusal.found && !agrees) || bound || plural) weakened.push(refusal);
       if (exempt || n === null || legit(n)) continue;
       // A number the expectation states stays: only another stated one replaces it.
       if (bound) return contradicted(refusal);
@@ -277,7 +277,7 @@ export class FitWatch {
       const o = refusal.observed;
       if (o !== undefined && r !== o && (n === o || Math.sign(n - o) !== Math.sign(r - o))) return contradicted(refusal);
       // "At least two" that found nothing, lowered: the list the fit reads is the one the screen shows.
-      if (counted && !refusal.found && n < r) return contradicted(refusal);
+      if (plural && !refusal.found && n < r) return contradicted(refusal);
     }
     if (weakened.length > 0 && n === null) {
       // A check that compares no number after a number refused: a weaker check,

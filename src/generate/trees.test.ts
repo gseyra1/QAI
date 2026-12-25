@@ -12,6 +12,7 @@ import type {
   Capabilities,
   Driver,
   LaunchTarget,
+  Locator,
   ObserveOptions,
   PreparedState,
   ResolvedTarget,
@@ -387,7 +388,7 @@ describe('deux arbres, pilote intégré : une assertion tient sur les deux et y 
 
       assert.equal(result.status, 'incomplete', Driver.name);
       // A driver that does not prune shows the placeholder to the model: the reason says it is not counted.
-      const left = Driver === NoPruning ? '; 1 more match but show nothing (no name, no value, no named content, or hidden)' : '';
+      const left = Driver === NoPruning ? '; 1 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)' : '';
       assert.deepEqual(result.steps[0]?.rejections, [`assertion "${KEY}" false on this screen: expected at least 3, observed 2${left}`], Driver.name);
     }
   });
@@ -763,11 +764,136 @@ describe('deux arbres, sur un vrai navigateur', () => {
       assert.equal(after.status, 'failed');
       assert.equal(
         after.steps[0]?.failures[0]?.reason,
-        'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)',
+        'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)',
       );
     } finally {
       await driver.dispose();
       await broken.driver.dispose();
+    }
+  });
+
+  it('accepts a count over shadow hosts or frames, and replay passes on the same screen whatever shares its step', async () => {
+    // Elements that show something only through a zone the driver does not
+    // read. The model's tree holds their anchors, so it can count them; replay
+    // must read the same anchors, in a step holding the count alone as in one
+    // that also holds an `absent`.
+    const CARD = `<script>
+      customElements.define('x-card', class extends HTMLElement {
+        connectedCallback() {
+          const root = this.attachShadow({ mode: this.getAttribute('mode') ?? 'open' });
+          root.innerHTML = '<div style="border:1px solid #ccc;padding:8px"><h3>' + this.getAttribute('label') + '</h3></div>';
+        }
+      });
+    </script>`;
+    const frame = (text: string, title = ''): string =>
+      `<iframe${title === '' ? '' : ` title="${title}"`} srcdoc="<p>${text}</p>" width="200" height="60"></iframe>`;
+    const inList = (role: 'listitem' | 'group', name: string) => ({ role, within: { role: 'list' as const, name } });
+    const pages: { label: string; body: string; target: Locator; anchors: number }[] = [
+      {
+        label: 'open shadow roots on the list items',
+        body: `${CARD}<div role="list" aria-label="Products"><x-card role="listitem" label="Chair"></x-card><x-card role="listitem" label="Table"></x-card></div>`,
+        target: inList('listitem', 'Products'),
+        anchors: 2,
+      },
+      {
+        label: 'closed shadow roots on the list items',
+        body: `${CARD}<div role="list" aria-label="Products"><x-card mode="closed" role="listitem" label="Chair"></x-card><x-card mode="closed" role="listitem" label="Table"></x-card></div>`,
+        target: inList('listitem', 'Products'),
+        anchors: 2,
+      },
+      {
+        label: 'list items holding only a shadow host',
+        body: `${CARD}<ul aria-label="Products"><li><x-card label="Chair"></x-card></li><li><x-card label="Table"></x-card></li></ul>`,
+        target: inList('group', 'Products'),
+        anchors: 2,
+      },
+      {
+        label: 'frames counted by their title',
+        body: `<h1>Lessons</h1>${frame('one', 'Video player: lesson 1')}${frame('two', 'Video player: lesson 2')}`,
+        target: { role: 'group', name: { contains: 'Video player' } },
+        anchors: 2,
+      },
+      {
+        label: 'list items holding only a frame',
+        body: `<ul aria-label="Embeds"><li>${frame('one')}</li><li>${frame('two')}</li></ul>`,
+        target: inList('group', 'Embeds'),
+        anchors: 2,
+      },
+    ];
+    const KEY = 'the page lists at least 2 entries';
+    const QUIET = 'no error shows';
+    for (const { label, body, target, anchors } of pages) {
+      const { driver, url } = await open(body);
+      try {
+        const check: Check = { check: 'countAtLeast', target, value: 2 };
+        const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
+
+        const result = await generateResolution({ scenario: expecting(KEY), driver, provider, baseUrl: url, attemptsPerStep: 1 });
+
+        assert.equal(result.status, 'complete', `${label}: ${JSON.stringify(result.steps)}`);
+        assert.deepEqual(result.steps[0]?.rejections, [], label);
+        // What the model counted: anchors, marked in the tree it was sent.
+        const shown = await driver.observe({ interactiveOnly: true, zones: true });
+        const marked = (each: UINode): boolean => each.unobserved !== undefined || each.children.some(marked);
+        assert.equal(matchNodes(shown.root, target).filter(marked).length, anchors, label);
+        assert.ok(JSON.stringify(provider.requests[0]).includes('[unobserved]'), label);
+        // Read as replay reads a step without zones, the same elements are empty: the count holds by the anchors alone.
+        const bare = await driver.observe();
+        assert.equal(evaluateCheck(check, { root: bare.root, location: bare.location, bag: {} }).ok, false, label);
+
+        const alone = await runScenario({ scenario: expecting(KEY), resolution: result.resolution, driver, baseUrl: url, assertTimeoutMs: 0 });
+        assert.equal(alone.status, 'passed', `${label}: ${JSON.stringify(alone.steps[0]?.failures)}`);
+
+        const both = parseScenario(`id: t\ntitle: t\nsteps:\n  - id: s1\n    expect:\n      - ${JSON.stringify(KEY)}\n      - ${JSON.stringify(QUIET)}\n`);
+        const withAbsent = structuredClone(result.resolution);
+        const step = withAbsent.steps['s1'];
+        assert.ok(step !== undefined);
+        step.assertions = { ...step.assertions, [QUIET]: { check: 'absent', target: { role: 'alert' } } };
+        const shared = await runScenario({ scenario: both, resolution: withAbsent, driver, baseUrl: url, assertTimeoutMs: 0 });
+        assert.equal(shared.status, 'passed', `${label}: ${JSON.stringify(shared.steps[0]?.failures)}`);
+      } finally {
+        await driver.dispose();
+      }
+    }
+  });
+
+  it('refuses a count that skeleton rows would reach, and replay fails on a list left with one row and skeletons', async () => {
+    // A loading skeleton as the usual library renders it: a line whose only
+    // text is a zero-width non-joiner. The driver trims white space, not that
+    // character, so the row is named by it and stays in the model's tree.
+    const SKELETON = '<span aria-live="polite" aria-busy="true"><span style="display:inline-flex;width:100%;background:#ebebeb">&zwnj;</span><br></span>';
+    const list = (...rows: string[]): string => `<ul aria-label="Orders">${rows.map((row) => `<li>${row}</li>`).join('')}</ul>`;
+    const { driver, url } = await open(list('Order 1042', 'Order 1043', 'Order 1044'));
+    const loading = await open(list('Order 1042', SKELETON, SKELETON));
+    try {
+      const KEY = 'the list shows at least 3 orders';
+      const scenario = expecting(KEY);
+      const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Orders' } }, value: 3 };
+      const left = 'expected at least 3, observed 1; 2 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)';
+
+      const healthy = await generateResolution({ scenario, driver, provider: new ScriptedProvider([{ assertions: { [KEY]: check } }]), baseUrl: url, attemptsPerStep: 1 });
+      assert.equal(healthy.status, 'complete', JSON.stringify(healthy.steps));
+
+      // The premise: the skeleton rows are in both trees, under a name nobody sees.
+      const seen = await loading.driver.observe({ interactiveOnly: true });
+      assert.deepEqual(matchNodes(seen.root, check.target).map((row) => row.name), ['Order 1042', '\u200c', '\u200c']);
+
+      const replay = await runScenario({ scenario, resolution: healthy.resolution, driver: loading.driver, baseUrl: loading.url, assertTimeoutMs: 0 });
+      assert.equal(replay.status, 'failed');
+      assert.equal(replay.steps[0]?.failures[0]?.reason, left);
+
+      const refused = await generateResolution({
+        scenario,
+        driver: loading.driver,
+        provider: new ScriptedProvider([{ assertions: { [KEY]: check } }]),
+        baseUrl: loading.url,
+        attemptsPerStep: 1,
+      });
+      assert.equal(refused.status, 'incomplete');
+      assert.deepEqual(refused.steps[0]?.rejections, [`assertion "${KEY}" false on this screen: ${left}`]);
+    } finally {
+      await driver.dispose();
+      await loading.driver.dispose();
     }
   });
 

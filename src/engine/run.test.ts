@@ -16,7 +16,7 @@ import type {
 } from '../driver/types.ts';
 import { ModelHealer } from '../heal/ModelHealer.ts';
 import type { ModelProvider } from '../model/types.ts';
-import type { Resolution } from '../resolution/types.ts';
+import type { Check, Resolution } from '../resolution/types.ts';
 import type { Scenario } from '../scenario/types.ts';
 import { node } from './fixtures.ts';
 import type { HealRequest, HealResult, Healer, ScenarioReport } from './run.ts';
@@ -2278,7 +2278,7 @@ describe('unobserved zones in replay', () => {
     };
   }
 
-  it('asks for zones only in a step holding an absent check', async () => {
+  it('asks for zones in a step holding an absent check, not in the next one', async () => {
     const driver = new ZoneDriver(Infinity);
     await runScenario({ ...journey('absent'), driver, assertTimeoutMs: 0 });
 
@@ -2325,13 +2325,89 @@ describe('unobserved zones in replay', () => {
     assert.equal(report.steps[0]?.warnings, undefined);
   });
 
-  it('does not change a step without an absent check, strict or not', async () => {
+  it('does not change a step without an absent or a count check, strict or not', async () => {
     for (const strict of [false, true]) {
       const driver = new ZoneDriver(Infinity);
       const report = await runScenario({ ...journey('visible'), driver, assertTimeoutMs: 0, strict });
       assert.equal(report.steps[0]?.failures[0]?.reason, 'no element matches the target');
       assert.ok(driver.asked.every((zones) => zones === undefined));
     }
+  });
+});
+
+/**
+ * A driver that honours the contract of zones: the anchors carry their mark
+ * only on a look that asked for zones. Its screen is a list whose items are
+ * components rendering in their shadow root: read without zones, each is an
+ * element with no name and no content.
+ */
+class HostDriver extends FakeDriver {
+  readonly asked: (boolean | undefined)[] = [];
+
+  constructor() {
+    super(node('group', 'page', []));
+  }
+
+  override async observe(options?: { zones?: boolean }): Promise<UISnapshot> {
+    this.asked.push(options?.zones);
+    const zoned = options?.zones === true;
+    const host = (): UINode => node('listitem', '', [], zoned ? { unobserved: 'open shadow root of x-card' } : {});
+    const snapshot = await super.observe();
+    return { ...snapshot, root: node('group', 'page', [node('list', 'Products', [host(), host()]), node('text', 'Catalogue')]) };
+  }
+}
+
+describe('a count reads zones at replay', () => {
+  const TWO_PRODUCTS = 'the list holds at least two products';
+  const cards: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Products' } }, value: 2 };
+  const replay = (driver: Driver, assertions: Record<string, Check>, strict = false) =>
+    runScenario({
+      driver,
+      assertTimeoutMs: 0,
+      strict,
+      scenario: scenario([{ id: 's1', expect: Object.keys(assertions) }]),
+      resolution: resolution({ s1: { actions: [], assertions } }),
+    });
+
+  it('counts the anchors of unobserved zones in a step holding only a count', async () => {
+    // What `qai resolve` counted on this screen: it reads every look with zones.
+    for (const strict of [false, true]) {
+      const driver = new HostDriver();
+      const report = await replay(driver, { [TWO_PRODUCTS]: cards }, strict);
+
+      assert.equal(report.status, 'passed', JSON.stringify(report.steps[0]?.failures));
+      assert.equal(report.steps[0]?.warnings, undefined);
+      assert.ok(driver.asked.length > 0);
+      assert.ok(driver.asked.every((zones) => zones === true), JSON.stringify(driver.asked));
+    }
+  });
+
+  it('gives a count the same verdict whatever shares its step', async () => {
+    const title: Check = { check: 'visible', target: { role: 'text', name: 'Catalogue' } };
+    const noAlert: Check = { check: 'absent', target: { role: 'alert' } };
+    for (const others of [{}, { 'the title shows': title }, { 'no alert shows': noAlert }]) {
+      const report = await replay(new HostDriver(), { [TWO_PRODUCTS]: cards, ...others });
+      assert.equal(report.status, 'passed', `${Object.keys(others).join()}: ${JSON.stringify(report.steps[0]?.failures)}`);
+    }
+  });
+
+  it('says the target may be inside a zone when the count still fails', async () => {
+    const three: Check = { ...cards, value: 3 };
+    const report = await replay(new HostDriver(), { [TWO_PRODUCTS]: three });
+
+    assert.equal(report.status, 'failed');
+    assert.equal(
+      report.steps[0]?.failures[0]?.reason,
+      'expected at least 3, observed 2; the target may be inside an unobserved zone: open shadow root of x-card (×2)',
+    );
+  });
+
+  it('does not ask for zones in a step with neither a count nor an absent', async () => {
+    const driver = new HostDriver();
+    const report = await replay(driver, { 'the title shows': { check: 'visible', target: { role: 'text', name: 'Catalogue' } } });
+
+    assert.equal(report.status, 'passed', JSON.stringify(report.steps[0]?.failures));
+    assert.ok(driver.asked.every((zones) => zones === undefined), JSON.stringify(driver.asked));
   });
 });
 
@@ -2367,7 +2443,7 @@ describe('replay counts what is shown', () => {
     assert.equal(report.status, 'failed');
     assert.equal(
       report.steps[0]?.failures[0]?.reason,
-      'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)',
+      'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)',
     );
     assert.equal(healer.calls.length, 0, 'a false assertion is a regression, never repaired');
   });

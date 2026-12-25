@@ -7,17 +7,18 @@ import { after, before, describe, it } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { chromium } from 'playwright';
 import states from '../../examples/states-example.ts';
-import { counted } from '../engine/assert.ts';
+import { counted, evaluateCheck } from '../engine/assert.ts';
 import { marksOnly, matchNodes } from '../engine/match.ts';
 import { runScenario } from '../engine/run.ts';
 import { node } from '../engine/fixtures.ts';
 import { renderTree } from '../generate/render.ts';
 import { loadResolution } from '../resolution/load.ts';
+import type { Check } from '../resolution/types.ts';
 import { loadScenario } from '../scenario/load.ts';
 import { FakeAppium, FIXTURES, fixture } from './ios/fake-appium.ts';
 import { IosDriver } from './ios/IosDriver.ts';
 import { readScreen } from './ios/source.ts';
-import { derivesPruned, perceptible, pruneInteractive } from './prune.ts';
+import { derivesPruned, legible, perceptible, pruneInteractive } from './prune.ts';
 import type {
   Action,
   Driver,
@@ -88,16 +89,23 @@ function locatorsOf(root: UINode): Locator[] {
 }
 
 /**
- * Every match on the pruned tree is counted on the full one.
+ * Every match counted on the pruned tree is counted on the full one.
  *
  * `countAtLeast` counts the matches `counted` keeps. Generation judges a count
- * on the pruned tree, replay on the full one: for a count accepted at
- * generation to stay green at replay on the same screen, whatever counts on
- * the pruned tree must count on the full tree. Checked node by node (each
- * node of the pruned tree is, under the same id, role and name, a node of the
- * full tree that shows something), then through `matchNodes` and `counted`
- * themselves, on locators drawn from the pruned tree. The root aside: it is
- * kept whatever it shows, and a count on it is refused.
+ * on the pruned tree, replay on the full one, both read with zones: for a
+ * count accepted at generation to stay green at replay on the same screen,
+ * whatever counts on the pruned tree must count on the full tree. Checked
+ * node by node (each node of the pruned tree is, under the same id, role and
+ * name, a node of the full tree that shows something), then through
+ * `matchNodes` and `counted` themselves, on locators drawn from the pruned
+ * tree. The root aside: it is kept whatever it shows, and a count on it is
+ * refused.
+ *
+ * One kind of node is on the pruned tree and is counted on neither: one that
+ * only a name nobody sees keeps there (a zero-width character, the whole
+ * text of a skeleton row). The pruning does not read what a name is made of;
+ * the count does (`legible`). So the rule is checked against the pruning of
+ * the same tree with those names erased.
  *
  * Locators carry no `nth`: a position designates another element on each
  * tree, which generation refuses on its own (see trees.test.ts).
@@ -106,31 +114,42 @@ function assertCountedOnFull(full: UINode, pruned: UINode, where: string): void 
   const told = (each: UINode): string => `${where}: ${each.role} "${each.name}" (${each.id})`;
   const sources = new Map(everyNode(full).map((each) => [each.id, each] as const));
   const seen = new Map<UINode, boolean>();
+  const holdsBlankName = (each: UINode): boolean => (each.name !== '' && !legible(each.name)) || each.children.some(holdsBlankName);
   for (const shown of everyNode(pruned).slice(1)) {
     const source = sources.get(shown.id);
     assert.ok(source !== undefined, `${told(shown)} is on the pruned tree only`);
     assert.deepEqual([source.role, source.name], [shown.role, shown.name], told(shown));
-    assert.ok(perceptible(source, seen), `${told(shown)} is on the pruned tree, and would not be counted on the full one`);
+    assert.ok(
+      perceptible(source, seen) || holdsBlankName(shown),
+      `${told(shown)} is on the pruned tree, and would not be counted on the full one`,
+    );
+    // Whatever keeps it there, what counts on the pruned tree counts on the full one.
+    if (perceptible(shown, seen)) assert.ok(perceptible(source, seen), `${told(shown)} counts on the pruned tree, not on the full one`);
   }
   // And no wider than the pruning, the value aside: a node of the full tree
-  // shows something exactly when it or something under it is on the pruned
-  // tree, or is visible and carries a value.
-  const keptIds = new Set(everyNode(pruned).map((each) => each.id));
+  // shows something exactly when it or something under it stays on the pruned
+  // tree once the names nobody sees are erased, or is visible and carries a
+  // value. The same holds on the pruned tree itself.
+  const erased = (each: UINode): UINode => ({ ...each, name: legible(each.name) ? each.name : '', children: each.children.map(erased) });
+  const keptIds = new Set(everyNode(pruneInteractive(erased(pruned))).map((each) => each.id));
   const exact = (each: UINode): boolean => {
-    let expected = keptIds.has(each.id) || (each.state.visible && each.value !== undefined && each.value.trim() !== '');
+    let expected = keptIds.has(each.id) || (each.state.visible && legible(each.value));
     for (const child of each.children) if (exact(child)) expected = true;
     assert.equal(perceptible(each, seen), expected, `${told(each)}: shows something, against what the pruning keeps`);
     return expected;
   };
   for (const child of full.children) exact(child);
+  for (const child of pruned.children) exact(child);
   for (const locator of locatorsOf(pruned)) {
     const onPruned = matchNodes(pruned, locator).filter((each) => each !== pruned);
     const onFull = new Set(counted(matchNodes(full, locator)).map((each) => each.id));
-    for (const each of onPruned) {
+    const shown = counted(onPruned);
+    for (const each of shown) {
       assert.ok(onFull.has(each.id), `${told(each)} matches ${JSON.stringify(locator)} on the pruned tree, and is not counted on the full one`);
     }
-    // On the pruned tree itself, every match counts: the number generation judges is the number of matches shown.
-    assert.equal(counted(onPruned).length, onPruned.length, `${where}: ${JSON.stringify(locator)}`);
+    // On the pruned tree itself, every match counts but one kept by a name
+    // nobody sees: the number generation judges is the number of matches shown.
+    assert.equal(shown.length, onPruned.filter((each) => !holdsBlankName(each) || perceptible(each, seen)).length, `${where}: ${JSON.stringify(locator)}`);
   }
 }
 
@@ -1042,6 +1061,13 @@ describe('the pruned tree derived from the full one, with unobserved zones', () 
     return `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
   }
 
+  /**
+   * Both trees read with zones: `qai resolve` reads every look that way, and
+   * a replay step holding a count asks for them on each of its looks
+   * (`readsZones`, pinned in run.test.ts). Read without zones, the full tree
+   * holds an anchor as an element with no name and no content, which a count
+   * leaves out: see the replay of anchors below.
+   */
   async function readZones(driver: Driver): Promise<Pair> {
     for (let tries = 0; tries < 5; tries += 1) {
       const full = (await driver.observe({ zones: true })).root;
@@ -1052,14 +1078,65 @@ describe('the pruned tree derived from the full one, with unobserved zones', () 
     return assert.fail('the screen never held still for three readings');
   }
 
-  async function compare(url: string, where: string): Promise<Pair> {
+  /** Counts over zone anchors replayed on a page, and those among them that hold by the marks alone. */
+  interface Replayed {
+    counts: string[];
+    byMarkOnly: string[];
+  }
+
+  /**
+   * The property end to end, where it once broke: a count the model's tree
+   * supports only by zone anchors (a frame, a shadow host) must be counted by
+   * the look of a replay step, which carries their marks only when it asks
+   * for zones. Each anchor the pruned tree shows is counted as generation
+   * counts it, then replayed through `runScenario` on the same page.
+   */
+  async function replayAnchors(driver: Driver, url: string, pruned: UINode, where: string): Promise<Replayed> {
+    const plain = await driver.observe();
+    const assertions: Record<string, Check> = {};
+    const byMarkOnly: string[] = [];
+    const visit = (current: UINode, above: Locator | undefined): void => {
+      for (const child of current.children) {
+        const own: Locator = child.name === '' ? { role: child.role } : { role: child.role, name: child.name };
+        const target: Locator = above === undefined ? own : { ...own, within: above };
+        if (child.unobserved !== undefined) {
+          const matched = matchNodes(pruned, target);
+          const check: Check = { check: 'countAtLeast', target, value: counted(matched).length };
+          const key = `at least ${check.value} of ${JSON.stringify(target)}`;
+          // A locator that also reaches the root is refused, at generation as
+          // at replay; an anchor kept only to mark its zone is matched by none.
+          if (!matched.includes(pruned) && check.value > 0 && assertions[key] === undefined) {
+            assert.deepEqual(evaluateCheck(check, { root: pruned, location: plain.location, bag: {} }), { ok: true }, `${where}: ${key}`);
+            assertions[key] = check;
+            if (!evaluateCheck(check, { root: plain.root, location: plain.location, bag: {} }).ok) byMarkOnly.push(`${where}: ${key}`);
+          }
+        }
+        // Scoped by the nearest named container, as a count usually is.
+        visit(child, child.name === '' ? above : own);
+      }
+    };
+    visit(pruned, undefined);
+    const counts = Object.keys(assertions);
+    if (counts.length === 0) return { counts, byMarkOnly };
+    const report = await runScenario({
+      driver,
+      baseUrl: url,
+      assertTimeoutMs: 0,
+      scenario: { id: 'anchors', title: 'Anchors', steps: [{ id: 's1', expect: counts }] },
+      resolution: { scenario: 'anchors', platform: 'web', recordedAt: '2026-12-25T00:00:00Z', steps: { s1: { actions: [], assertions } } },
+    });
+    assert.equal(report.status, 'passed', `${where}: ${JSON.stringify(report.steps[0]?.failures)}`);
+    return { counts: counts.map((key) => `${where}: ${key}`), byMarkOnly };
+  }
+
+  async function compare(url: string, where: string): Promise<Pair & { replayed: Replayed }> {
     const driver = new PlaywrightWebDriver(() => chromium.launch());
     try {
       await driver.launch({ entry: url, viewport: { width: 1280, height: 800 } });
       await driver.settle();
       const pair = await readZones(driver);
       assertSame([pair], where);
-      return pair;
+      return { ...pair, replayed: await replayAnchors(driver, url, pair.pruned, where) };
     } finally {
       await driver.dispose();
     }
@@ -1068,6 +1145,12 @@ describe('the pruned tree derived from the full one, with unobserved zones', () 
   it('on each pruning rule a zone anchor meets', async () => {
     const pair = await compare(await serveHtml(ZONE_EDGES), 'zone edges');
     const shown = renderTree(pair.pruned);
+    // The counts over its named anchors were replayed; the frame's holds by its mark alone.
+    assert.deepEqual(pair.replayed.counts, [
+      'zone edges: at least 1 of {"role":"group","name":"Named host"}',
+      'zone edges: at least 1 of {"role":"group","name":"Framed"}',
+    ]);
+    assert.deepEqual(pair.replayed.byMarkOnly, ['zone edges: at least 1 of {"role":"group","name":"Framed"}']);
     // The cases aimed at are there: otherwise the comparison would prove nothing.
     // Every host and frame: a clipping or transparent ancestor does not prove a shadow root hidden.
     const anchors = shown.split('\n').filter((line) => line.endsWith('[unobserved]') || line.includes('[unobserved] #'));
@@ -1113,9 +1196,19 @@ describe('the pruned tree derived from the full one, with unobserved zones', () 
 
   it('on every page of fixtures/observation', { timeout: 120_000 }, async () => {
     const pages = (await readdir('fixtures/observation')).filter((name) => name.endsWith('.html')).sort();
+    const byMarkOnly: string[] = [];
     for (const name of pages) {
-      await compare(`${observation.origin}/${name}?port=${new URL(observation.other).port}`, name);
+      const { replayed } = await compare(`${observation.origin}/${name}?port=${new URL(observation.other).port}`, name);
+      byMarkOnly.push(...replayed.byMarkOnly);
     }
+    // The cases aimed at are there: counts over frames that replayed green,
+    // and that the same pages read without zones would fail.
+    assert.deepEqual(byMarkOnly, [
+      'frame-cross.html: at least 1 of {"role":"group","name":"Payment"}',
+      'frame-same.html: at least 1 of {"role":"group","name":"Payment"}',
+      'storage.html: at least 1 of {"role":"group","name":"Own"}',
+      'storage.html: at least 1 of {"role":"group","name":"Third party"}',
+    ]);
   });
 
   it('on every page of fixtures/visibility', { timeout: 120_000 }, async () => {
@@ -1171,6 +1264,15 @@ describe('every match on the pruned tree is counted on the full one', () => {
       node('group', '', [zone([], { state: hidden })], { state: hidden }),
       node('listitem', '', [zone([node('text', 'Light child')])]),
       zone([], { name: 'Named host', role: 'listitem' }),
+      // Names nobody sees: the pruning keeps them, a count does not.
+      node('list', 'Orders', [
+        node('listitem', 'Order 1042'),
+        node('listitem', '\u200c'),
+        node('listitem', '', [node('cell', '\u200b'), node('cell', '\u00ad')]),
+        node('listitem', '\u200c', [node('text', 'Behind a blank name')]),
+        node('listitem', '', [node('button', '\u200c')]),
+        zone([], { name: '\u200c', role: 'listitem' }),
+      ]),
     ]);
 
   it('on a tree built on each pruning rule', () => {
@@ -1192,6 +1294,22 @@ describe('every match on the pruned tree is counted on the full one', () => {
     assert.equal(matchNodes(pruned, { role: 'listitem', within }).length, 2);
     // A row flattened into its only child is not a match on the pruned tree, and still counts on the full one.
     assert.equal(counted(matchNodes(full, { role: 'listitem' })).length > matchNodes(pruned, { role: 'listitem' }).length, true);
+  });
+
+  it('leaves out, on both trees, what only a name nobody sees keeps on the pruned one', () => {
+    const full = rules();
+    const pruned = pruneInteractive(full);
+    const rows = { role: 'listitem' as const, within: { role: 'list' as const, name: 'Orders' } };
+    // The skeleton rows are in the tree shown to the model (the row around a
+    // lone button is flattened into it)...
+    assert.equal(matchNodes(full, rows).length, 6);
+    assert.equal(matchNodes(pruned, rows).length, 5);
+    // ...and are counted on neither: the row named by a zero-width character,
+    // and the row of two such cells. A blank name around something shown, a
+    // control or a zone still counts for what it holds or is.
+    const names = (tree: UINode): string[] => counted(matchNodes(tree, rows)).map((each) => each.name);
+    assert.deepEqual(names(full), ['Order 1042', '\u200c', '', '\u200c']);
+    assert.deepEqual(names(pruned), ['Order 1042', '\u200c', '\u200c']);
   });
 
   it('is broken by a tree that keeps what a count leaves out', () => {

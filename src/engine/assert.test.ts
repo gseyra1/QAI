@@ -8,6 +8,7 @@ import {
   interpolate,
   interpolateLocator,
   readCapture,
+  readsZones,
   redact,
   SecretRegistry,
   toNumber,
@@ -684,11 +685,24 @@ describe('countAtLeast counts what is shown', () => {
     assert.equal(evaluateCheck(atLeast(1), on(page(card(hidden)))).ok, false);
   });
 
+  it('needs a look that asked for zones, as absent does', () => {
+    // The mark is on the tree only when the look asked for it: replay asks in
+    // every step holding a check this is true of.
+    assert.equal(readsZones(atLeast(2)), true);
+    assert.equal(readsZones({ check: 'absent', target: items }), true);
+    assert.equal(readsZones({ check: 'visible', target: items }), false);
+    assert.equal(readsZones({ check: 'textEquals', target: items, value: 'Desk' }), false);
+    assert.equal(readsZones({ check: 'noConsoleErrors' }), false);
+    // The same hosts read without zones are empty elements.
+    const bare = (): UINode => node('listitem', '');
+    assert.equal(evaluateCheck(atLeast(2), on(page(bare(), bare()))).ok, false);
+  });
+
   it('says how many matches show nothing', () => {
     const root = page(node('listitem', 'Desk'), node('listitem', ''), node('listitem', '', [node('image', '')]));
     assert.deepEqual(evaluateCheck(atLeast(2), on(root)), {
       ok: false,
-      reason: 'expected at least 2, observed 1; 2 more match but show nothing (no name, no value, no named content, or hidden)',
+      reason: 'expected at least 2, observed 1; 2 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)',
     });
     // Nothing is added when every match counts.
     assert.deepEqual(evaluateCheck(atLeast(2), on(page(node('listitem', 'Desk')))), {
@@ -696,6 +710,76 @@ describe('countAtLeast counts what is shown', () => {
       reason: 'expected at least 2, observed 1',
     });
     assert.deepEqual(evaluateCheck(atLeast(2), on(page())), { ok: false, reason: 'expected at least 2, observed 0' });
+  });
+
+  it('does not count an element named only by characters nobody sees', () => {
+    // The row of a loading skeleton: its only text is a zero-width character,
+    // which a driver that trims white space leaves as a name.
+    for (const blank of ['\u200c', '\u200b', '\u200d', '\u2060', '\u00ad', '\ufeff', '\u3164', '\u2800', '\u200b\u200c ', ' ', '\u00a0', '\t']) {
+      const label = `U+${[...blank].map((char) => char.codePointAt(0)?.toString(16)).join(' U+')}`;
+      const root = page(node('listitem', 'Order 1042'), node('listitem', blank), node('listitem', blank));
+      assert.deepEqual(
+        evaluateCheck(atLeast(3), on(root)),
+        {
+          ok: false,
+          reason:
+            'expected at least 3, observed 1; 2 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)',
+        },
+        label,
+      );
+      // Through what it holds, too: a table row whose cells are skeletons.
+      const rows = page(node('listitem', '', [node('cell', blank), node('cell', blank)]));
+      assert.equal(counted(matchNodes(rows, items)).length, 0, label);
+      // And as a value.
+      const valued = page(node('listitem', '', [], { value: blank }));
+      assert.equal(counted(matchNodes(valued, items)).length, 0, label);
+    }
+    // Any character that leaves ink is a name: a dash, a digit, an emoji, a
+    // word behind a zero-width space.
+    for (const name of ['—', '…', '0', '★', '👍', '\u200bDesk']) {
+      assert.equal(counted(matchNodes(page(node('listitem', name)), items)).length, 1, name);
+      assert.equal(counted(matchNodes(page(node('listitem', '', [], { value: name })), items)).length, 1, name);
+    }
+    // A control is counted for what it is, whatever its name.
+    assert.equal(counted([node('button', '\u200b')]).length, 1);
+  });
+
+  it('leaves out a group that holds nothing, named or not, and says so', () => {
+    // A labelled <svg>, <i> or <div role="img"> is a group on the web tree.
+    const stars = node('group', 'page', [node('group', 'Filled star'), node('group', 'Filled star')]);
+    const check = { check: 'countAtLeast' as const, target: { name: { contains: 'Filled star' } }, value: 2 };
+    const result = evaluateCheck(check, on(stars));
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? '' : result.reason, /^expected at least 2, observed 0; 2 more match but show nothing \(.*a group counts only by its content\)$/);
+    // The same group counts by what it holds.
+    const held = node('group', 'page', [node('group', 'Rating', [node('text', '4.5')]), node('group', 'Rating', [node('image', 'Star')])]);
+    assert.deepEqual(evaluateCheck({ check: 'countAtLeast', target: { role: 'group', name: 'Rating' }, value: 2 }, on(held)), { ok: true });
+  });
+
+  it('reads each node once, however deep the matches nest', () => {
+    // No wall-clock bound: every read of `children` is counted. Without the
+    // memo a chain of nested empty matches is walked once per match.
+    let reads = 0;
+    const tracked = (role: UINode['role'], children: UINode[]): UINode => {
+      const plain = node(role, '', []);
+      return Object.defineProperty(plain, 'children', {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return children;
+        },
+      });
+    };
+    const DEPTH = 60;
+    let chain: UINode[] = [];
+    for (let depth = 0; depth < DEPTH; depth += 1) chain = [tracked('listitem', chain)];
+    const matches: UINode[] = [];
+    for (let at: UINode | undefined = chain[0]; at !== undefined; at = at.children[0]) matches.push(at);
+    assert.equal(matches.length, DEPTH);
+
+    reads = 0;
+    assert.deepEqual(counted(matches), []);
+    assert.equal(reads, DEPTH);
   });
 
   it('judges nested matches once each, and leaves the matches themselves untouched', () => {

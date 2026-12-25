@@ -596,8 +596,13 @@ export function unprovenAbsence(zones: readonly string[]): string {
  * list left with one item and an empty placeholder held two list items, and
  * "at least two" stayed green on it. Generation judges a count on the tree
  * shown to the model, where an element that shows nothing is not: the rule
- * here is the one that tree is pruned by, plus the value, so a count accepted
- * on the pruned tree holds on the full tree of the same screen.
+ * here is the one that tree is pruned by, plus the value and minus a name
+ * made of invisible characters, so a count accepted on the pruned tree holds
+ * on the full tree of the same screen.
+ *
+ * The anchor of an unobserved zone counts, and a tree carries that mark only
+ * when the look asked for zones: a count must be judged on such a look
+ * (`readsZones`), as generation does on every look.
  *
  * Only `countAtLeast` reads through this: the other checks read an element,
  * they do not count.
@@ -606,6 +611,20 @@ export function counted(matched: readonly UINode[]): UINode[] {
   const seen = new Map<UINode, boolean>();
   return matched.filter((node) => perceptible(node, seen));
 }
+
+/**
+ * Does the verdict of this check depend on the zones a look reports?
+ *
+ * `absent` proves nothing over one; `countAtLeast` counts the anchor of one.
+ * A replay step holding either asks the driver for zones on each of its
+ * looks. Every other check reads the same tree with or without them.
+ */
+export function readsZones(check: Check): boolean {
+  return check.check === 'absent' || check.check === 'countAtLeast';
+}
+
+/** Why a match is left out of a count, for the reader of the failure. */
+const SHOWS_NOTHING = 'no name, no value, no named content, or hidden; a group counts only by its content';
 
 const STATE_LABEL = { checked: 'checked', disabled: 'disabled', selected: 'selected' } as const;
 
@@ -699,8 +718,8 @@ export function evaluateCheck(check: Check, context: CheckContext): CheckResult 
   context.secrets?.addAll(own);
 
   let result = evaluate(check, context);
-  // A positive check ignores zones, but the reader of its failure should know
-  // where the target may be.
+  // A positive check does not look into zones (a count only counts their
+  // anchors), but the reader of its failure should know where the target may be.
   if (!result.ok && check.check !== 'absent' && 'target' in check) {
     const zones = zonesInScope(context.root, interpolateLocator(check.target, context.bag), context.unobserved);
     if (zones.length > 0) {
@@ -821,7 +840,7 @@ function evaluate(check: Check, context: CheckContext): CheckResult {
       ok: false,
       reason:
         `expected at least ${check.value}, observed ${shown.length}` +
-        (silent > 0 ? `; ${silent} more match but show nothing (no name, no value, no named content, or hidden)` : ''),
+        (silent > 0 ? `; ${silent} more match but show nothing (${SHOWS_NOTHING})` : ''),
     };
   }
 

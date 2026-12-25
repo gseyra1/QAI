@@ -105,11 +105,16 @@ sit in a zone), the whole tree. When the check would pass and zones remain:
 
 The warning, or the failure, comes from the look that closed the step. The
 engine asks the driver for zones (`observe({ zones: true })`) only in a step
-holding an `absent` check.
+holding an `absent` or a `countAtLeast` check: finding them may cost more than
+the look itself, so such a step can take longer than in 0.6.0.
 
-Positive checks ignore zones: what is not seen fails anyway. Their failure
-reason adds that the target may be inside an unobserved zone, when the step
-asked for zones. `noFailedRequests` and `noConsoleErrors` have no zone on the
+Positive checks do not look into zones: what is not seen fails anyway. One of
+them reads their marks: `countAtLeast` counts the anchor of a zone (a shadow
+host, a frame), as the tree shown to the model does (see
+[What a count counts](#what-a-count-counts)), which is why its step asks for
+them. The others read the same elements with or without zones. The failure
+reason of a positive check adds that the target may be inside an unobserved
+zone, when the step asked for zones. `noFailedRequests` and `noConsoleErrors` have no zone on the
 web: the page under test and every page the current step opened are listened
 to, and so is a named window whose navigation started while one of the step's
 gestures ran (a `window.open` or a link in a click handler). A tab an earlier
@@ -165,7 +170,13 @@ match counts when:
 - it is visible, and is a control (button, link, text field, search field,
   combobox, checkbox, radio, switch, slider, tab, menu item), or has a name
   (a `group` excepted: named or not, it counts only by what it holds), or has
-  a value that is not blank.
+  a value.
+
+A name or a value counts only when it holds a character a reader sees: white
+space, control and format characters and the characters a renderer ignores
+(zero-width space, joiner and non-joiner, word joiner, soft hyphen, byte order
+mark, Hangul fillers, the blank braille pattern) are no name. The row of a
+loading skeleton whose only text is a zero-width character shows nothing.
 
 So the empty row a failed load leaves in a list — no name, no value, nothing
 named inside — is not an item, and neither is a hidden leaf: a list left with
@@ -175,17 +186,26 @@ the driver reads as hidden around an element it reads as shown. When matches
 were left out, the failure says how many:
 
 ```
-expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)
+expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)
 ```
+
+A step holding a count asks the driver for zones on each of its looks, so the
+anchors carry their mark and the count does not depend on the other checks of
+its step. A list whose items are components rendering in their shadow root, or
+frames, is counted by its anchors, at replay as while resolving. An anchor
+counts whatever its zone holds: an empty shadow host or a blank frame left as
+a placeholder is still counted, as in 0.6.0.
 
 The rule is the one the tree shown to the model is pruned by
 (`src/driver/prune.ts`, see
-[resolving.md](resolving.md#two-trees-must-agree)), plus the value: an element
-of that tree is always counted at replay. The other checks are unchanged:
-`visible`, `absent`, `textContains` and the checks that read the first match
-still match every element of the full tree.
+[resolving.md](resolving.md#two-trees-must-agree)), plus the value, minus the
+names nobody sees: an element that counts on that tree is always counted at
+replay on the same screen. The other checks are unchanged: `visible`,
+`absent`, `textContains` and the checks that read the first match still match
+every element of the full tree.
 
-"Shows something" is what the tree says, with its limits:
+"Shows something" is what the tree says, with its limits. Some elements a
+user sees are not counted:
 
 - on the web, an element takes its name from its text only up to 120
   characters. A list item, a table cell or a paragraph holding only a longer
@@ -194,18 +214,38 @@ still match every element of the full tree.
   button;
 - an image or an icon with no name (an `<img>` without `alt` or with
   `alt=""`, an `<svg>`, an icon font, an unlabeled iOS image) shows nothing,
-  and neither does an item that holds nothing else. A native `<progress>`
+  and neither does an item that holds nothing else. The same goes for media
+  with no name (`<video>`, `<audio>`, `<canvas>`) and for content under
+  `aria-hidden`, which is not in the tree at all. A native `<progress>`
   without a label has neither name nor value;
+- on the web, a labelled `<svg>`, `<i>` or `<div role="img">` is a `group`: a
+  count that targets it by its name counts none, since a group counts only by
+  what it holds. The item around it takes that label as its name, and counts;
+  an `<img>` with `alt` is an `image`, and counts.
+
+And some elements that display no item are counted:
+
+- anything with a name or a value a reader sees: a loader or a skeleton that
+  carries a label (`aria-label="Loading"`, a `title`), a row holding a dash or
+  an ellipsis, a progress bar at 0;
 - what shows is what is [rendered](driver.md#what-visible-means), not what is
-  on screen: an element below the fold counts. On iOS, an element XCUITest
-  reports off screen counts as long as the source gives it a non-empty frame;
-  one read as clipped, or with an empty frame and nothing on screen under it,
-  is not rendered, and as a leaf it is not in the tree at all, as before.
+  on screen: an element below the fold counts, and so does one positioned off
+  the page or clipped to one pixel, which the web driver reads as visible. On
+  iOS, an element XCUITest reports off screen counts as long as the source
+  gives it a non-empty frame; one read as clipped, or with an empty frame and
+  nothing on screen under it, is not rendered, and as a leaf it is not in the
+  tree at all, as before;
+- the anchor of a zone whose content is empty (see above).
+
+A green count says that N matches each carry something under a name or a
+value, not that N items are displayed: count what each item holds under a
+stable name (its title, its price, its button).
 
 A count never counts more than 0.6.0 did. Two shapes of a correct file can
 turn red: a count whose target carries `nth`, when that position lands on an
-empty element of the full tree, and data that went from a short text to a bare
-text of more than 120 characters, or to an image with no name.
+empty element of the full tree, and data that went from a short text to
+something the tree gives no name: a bare text of more than 120 characters, an
+image or a medium with no name, or content under `aria-hidden`.
 
 Number parsing tolerates French and English formats: `129,00 €`, `$1,234.56`
 and `1 234,56 €` compare without the scenario caring. A dot followed by three
