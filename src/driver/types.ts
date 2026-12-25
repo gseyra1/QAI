@@ -92,7 +92,9 @@ export interface UINode {
    * `ObserveOptions.zones` was asked and the zone could be rendered; its
    * content is in no node of this tree. Independent of `state.visible`: a
    * `display:contents` host has no box of its own and still shows its zone.
-   * The engine never proves `absent` over a zone in scope (see docs/driver.md).
+   * The engine never proves `absent` over a zone in scope, and `countAtLeast`
+   * counts a matched node that carries it or holds one (see docs/driver.md and
+   * docs/engine.md, What a count counts).
    */
   unobserved?: string;
 }
@@ -253,10 +255,10 @@ export interface ObserveOptions {
   /**
    * Report unobserved zones (`UINode.unobserved`, `UISnapshot.unobserved`).
    * The engine asks for them only where they matter (a step holding an
-   * `absent` check, every look of `qai resolve`), because finding them may
-   * cost more than the look itself. Without it, a driver reports none, and the
-   * tree is the one a driver that knows nothing of zones reads. A driver that cannot
-   * tell what it does not observe may ignore it.
+   * `absent` or a `countAtLeast` check, every look of `qai resolve`), because
+   * finding them may cost more than the look itself. Without it, a driver
+   * reports none, and the tree is the one a driver that knows nothing of zones
+   * reads. A driver that cannot tell what it does not observe may ignore it.
    */
   zones?: boolean;
 }

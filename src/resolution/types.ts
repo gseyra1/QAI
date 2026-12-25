@@ -98,6 +98,21 @@ export interface StepResolution {
  * ce qui l'en empêche. Un champ facultatif qu'il peut ignorer sans risque,
  * comme `observation`, ne le fait pas monter.
  *
+ * One exception to that rule, stated here rather than left implicit.
+ * After 0.6.0, `countAtLeast` counts only the matches that show something
+ * (`counted`, in engine/assert.ts), where it counted every match: the reading
+ * of a stored field changed, and neither this number nor
+ * `OBSERVATION_VERSION` rose. Nothing a file stores changed, nor what the tree
+ * shows, and the new reading counts a subset of what the old one counted: it
+ * can turn a green red, never a red green. So a file written before is read
+ * here more strictly (a count that held only by an empty element fails), and
+ * raising the format would have made 0.6.0 refuse every file written since
+ * that holds a count (a file is stamped by what it uses, `requiredVersion`),
+ * for counts it reads exactly as it always did. The price is the one the rule
+ * exists to avoid, accepted for this case: read by 0.6.0 or earlier, a file
+ * written now has its counts judged the old way, empty elements included, and
+ * a green there proves less than the same file proves here.
+ *
  * **v2** : les noms observés s'élargissent. Le texte d'un conteneur générique
  * entre dans l'arbre, et le libellé d'une icône contribue au nom de son
  * bouton. Une résolution v1 verte peut donc devenir rouge sans que

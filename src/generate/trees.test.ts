@@ -12,6 +12,7 @@ import type {
   Capabilities,
   Driver,
   LaunchTarget,
+  Locator,
   ObserveOptions,
   PreparedState,
   ResolvedTarget,
@@ -356,6 +357,42 @@ describe('deux arbres, pilote intégré : une assertion tient sur les deux et y 
     }
   });
 
+  it('accepts a count over a list that starts with an empty placeholder', async () => {
+    // The placeholder is on the full tree only. Replay does not count it
+    // either, so both trees hold the same two items, and the count holds on both.
+    const KEY = 'the cart lists at least 2 products';
+    const cart = (...items: UINode[]): UINode => page(node('list', 'Cart', items));
+    const screen = cart(node('listitem', ''), node('listitem', 'Table'), node('listitem', 'Sofa'));
+    const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Cart' } }, value: 2 };
+    const scenario = expecting(KEY);
+    const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
+
+    const result = await generateResolution({ scenario, driver: new BuiltIn(screen), provider, attemptsPerStep: 1 });
+
+    assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+    assert.deepEqual(result.steps[0]?.rejections, []);
+    const replay = (root: UINode) => runScenario({ scenario, resolution: result.resolution, driver: new BuiltIn(root), assertTimeoutMs: 0 });
+    assert.equal((await replay(screen)).status, 'passed');
+    // The same file on the broken list: one product, and the placeholder.
+    assert.equal((await replay(cart(node('listitem', ''), node('listitem', 'Table')))).status, 'failed');
+  });
+
+  it('refuses a count that only the empty placeholder would reach, with the number shown on both trees', async () => {
+    const KEY = 'the cart lists at least 3 products';
+    const screen = page(node('list', 'Cart', [node('listitem', ''), node('listitem', 'Table'), node('listitem', 'Sofa')]));
+    const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Cart' } }, value: 3 };
+    for (const Driver of [BuiltIn, NoPruning]) {
+      const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
+
+      const result = await generateResolution({ scenario: expecting(KEY), driver: new Driver(screen), provider, attemptsPerStep: 1 });
+
+      assert.equal(result.status, 'incomplete', Driver.name);
+      // A driver that does not prune shows the placeholder to the model: the reason says it is not counted.
+      const left = Driver === NoPruning ? '; 1 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)' : '';
+      assert.deepEqual(result.steps[0]?.rejections, [`assertion "${KEY}" false on this screen: expected at least 3, observed 2${left}`], Driver.name);
+    }
+  });
+
   it('juge en temps linéaire une cible qui correspond à des dizaines de milliers d\'éléments', { timeout: 60_000 }, async () => {
     const KEY = 'le tableau est affiché';
     const cells = Array.from({ length: 80_000 }, (_, index) => node('cell', `C${index}`));
@@ -434,8 +471,28 @@ describe('deux arbres : déjà vraie avant le geste', () => {
     parseScenario(`id: t\ntitle: t\nsteps:\n  - id: s1\n    do: ${intent}\n    expect: ${JSON.stringify(key)}\n`);
 
   it('interroge une assertion déjà vraie avant sur l\'arbre du rejeu seulement', async () => {
+    const KEY = 'le message Enregistré est affiché';
+    // Before the gesture, a named region left empty, which pruning removes:
+    // nothing on the model's tree, a visible match at replay.
+    const driver = new BuiltIn((acted) =>
+      page(node('group', 'Enregistré'), ...(acted.length > 0 ? [node('text', 'Enregistré')] : []), node('button', 'Enregistrer')),
+    );
+    const check: Check = { check: 'visible', target: { name: 'Enregistré' } };
+    const proposal = { actions: [{ kind: 'click', target: { primary: { role: 'button', name: 'Enregistrer' } } }], assertions: { [KEY]: check } };
+    const provider = new ScriptedProvider([proposal, proposal]);
+
+    const result = await generateResolution({ scenario: acting(KEY, 'enregistrer le brouillon'), driver, provider });
+
+    assert.equal(result.status, 'complete');
+    assert.match(result.steps[0]?.rejections[0] ?? '', /is already true on the current screen, before any gesture/);
+    assert.ok(result.steps[0]?.warnings.some((warning) => warning.includes('was already true before the gesture')));
+  });
+
+  it('does not take an empty placeholder for a product listed before the gesture', async () => {
     const KEY = 'la liste montre au moins 3 produits';
-    // Un emplacement vide, que l'élagage retire : 2 produits montrés, 3 au rejeu.
+    // Two products and an empty placeholder before the gesture: replay used to
+    // count three there, so the count passed for "already true". It counts two
+    // on both trees, and the third is the one the gesture adds.
     const driver = new BuiltIn((acted) =>
       page(
         node('list', 'Produits', [
@@ -449,13 +506,13 @@ describe('deux arbres : déjà vraie avant le geste', () => {
     );
     const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Produits' } }, value: 3 };
     const proposal = { actions: [{ kind: 'click', target: { primary: { role: 'button', name: 'Ajouter' } } }], assertions: { [KEY]: check } };
-    const provider = new ScriptedProvider([proposal, proposal]);
+    const provider = new ScriptedProvider([proposal]);
 
     const result = await generateResolution({ scenario: acting(KEY, 'ajouter la lampe'), driver, provider });
 
     assert.equal(result.status, 'complete');
-    assert.match(result.steps[0]?.rejections[0] ?? '', /is already true on the current screen, before any gesture/);
-    assert.ok(result.steps[0]?.warnings.some((warning) => warning.includes('was already true before the gesture')));
+    assert.deepEqual(result.steps[0]?.rejections, []);
+    assert.deepEqual(result.steps[0]?.warnings, []);
   });
 
   it('interroge toujours, comme 0.5.0, une assertion déjà vraie avant sur l\'arbre montré seul', async () => {
@@ -681,6 +738,191 @@ describe('deux arbres, sur un vrai navigateur', () => {
         `assertion "${KEY}" false on this screen: expected at least 3, observed 2`,
         `assertion "${KEY}" false on this screen: expected at least 3, observed 2`,
       ]);
+    } finally {
+      await driver.dispose();
+    }
+  });
+
+  it('accepts a count over a list that starts with an empty placeholder, and replay fails once an item is gone', async () => {
+    const list = (items: string): string => `<ul aria-label="Products"><li style="height:20px;border:1px solid #ccc"></li>${items}</ul>`;
+    const { driver, url } = await open(list('<li>Chair</li><li>Table</li>'));
+    const broken = await open(list('<li>Chair</li>'));
+    try {
+      const KEY = 'the list shows at least 2 products';
+      const scenario = expecting(KEY);
+      const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Products' } }, value: 2 };
+      const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
+
+      const result = await generateResolution({ scenario, driver, provider, baseUrl: url, attemptsPerStep: 1 });
+
+      assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+      assert.deepEqual(result.steps[0]?.rejections, []);
+      const report = await runScenario({ scenario, resolution: result.resolution, driver, baseUrl: url, assertTimeoutMs: 0 });
+      assert.equal(report.status, 'passed');
+      // One product left and the placeholder: two list items on the full tree, one that shows something.
+      const after = await runScenario({ scenario, resolution: result.resolution, driver: broken.driver, baseUrl: broken.url, assertTimeoutMs: 0 });
+      assert.equal(after.status, 'failed');
+      assert.equal(
+        after.steps[0]?.failures[0]?.reason,
+        'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)',
+      );
+    } finally {
+      await driver.dispose();
+      await broken.driver.dispose();
+    }
+  });
+
+  it('accepts a count over shadow hosts or frames, and replay passes on the same screen whatever shares its step', async () => {
+    // Elements that show something only through a zone the driver does not
+    // read. The model's tree holds their anchors, so it can count them; replay
+    // must read the same anchors, in a step holding the count alone as in one
+    // that also holds an `absent`.
+    const CARD = `<script>
+      customElements.define('x-card', class extends HTMLElement {
+        connectedCallback() {
+          const root = this.attachShadow({ mode: this.getAttribute('mode') ?? 'open' });
+          root.innerHTML = '<div style="border:1px solid #ccc;padding:8px"><h3>' + this.getAttribute('label') + '</h3></div>';
+        }
+      });
+    </script>`;
+    const frame = (text: string, title = ''): string =>
+      `<iframe${title === '' ? '' : ` title="${title}"`} srcdoc="<p>${text}</p>" width="200" height="60"></iframe>`;
+    const inList = (role: 'listitem' | 'group', name: string) => ({ role, within: { role: 'list' as const, name } });
+    const pages: { label: string; body: string; target: Locator; anchors: number }[] = [
+      {
+        label: 'open shadow roots on the list items',
+        body: `${CARD}<div role="list" aria-label="Products"><x-card role="listitem" label="Chair"></x-card><x-card role="listitem" label="Table"></x-card></div>`,
+        target: inList('listitem', 'Products'),
+        anchors: 2,
+      },
+      {
+        label: 'closed shadow roots on the list items',
+        body: `${CARD}<div role="list" aria-label="Products"><x-card mode="closed" role="listitem" label="Chair"></x-card><x-card mode="closed" role="listitem" label="Table"></x-card></div>`,
+        target: inList('listitem', 'Products'),
+        anchors: 2,
+      },
+      {
+        label: 'list items holding only a shadow host',
+        body: `${CARD}<ul aria-label="Products"><li><x-card label="Chair"></x-card></li><li><x-card label="Table"></x-card></li></ul>`,
+        target: inList('group', 'Products'),
+        anchors: 2,
+      },
+      {
+        label: 'frames counted by their title',
+        body: `<h1>Lessons</h1>${frame('one', 'Video player: lesson 1')}${frame('two', 'Video player: lesson 2')}`,
+        target: { role: 'group', name: { contains: 'Video player' } },
+        anchors: 2,
+      },
+      {
+        label: 'list items holding only a frame',
+        body: `<ul aria-label="Embeds"><li>${frame('one')}</li><li>${frame('two')}</li></ul>`,
+        target: inList('group', 'Embeds'),
+        anchors: 2,
+      },
+    ];
+    const KEY = 'the page lists at least 2 entries';
+    const QUIET = 'no error shows';
+    for (const { label, body, target, anchors } of pages) {
+      const { driver, url } = await open(body);
+      try {
+        const check: Check = { check: 'countAtLeast', target, value: 2 };
+        const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
+
+        const result = await generateResolution({ scenario: expecting(KEY), driver, provider, baseUrl: url, attemptsPerStep: 1 });
+
+        assert.equal(result.status, 'complete', `${label}: ${JSON.stringify(result.steps)}`);
+        assert.deepEqual(result.steps[0]?.rejections, [], label);
+        // What the model counted: anchors, marked in the tree it was sent.
+        const shown = await driver.observe({ interactiveOnly: true, zones: true });
+        const marked = (each: UINode): boolean => each.unobserved !== undefined || each.children.some(marked);
+        assert.equal(matchNodes(shown.root, target).filter(marked).length, anchors, label);
+        assert.ok(JSON.stringify(provider.requests[0]).includes('[unobserved]'), label);
+        // Read as replay reads a step without zones, the same elements are empty: the count holds by the anchors alone.
+        const bare = await driver.observe();
+        assert.equal(evaluateCheck(check, { root: bare.root, location: bare.location, bag: {} }).ok, false, label);
+
+        const alone = await runScenario({ scenario: expecting(KEY), resolution: result.resolution, driver, baseUrl: url, assertTimeoutMs: 0 });
+        assert.equal(alone.status, 'passed', `${label}: ${JSON.stringify(alone.steps[0]?.failures)}`);
+
+        const both = parseScenario(`id: t\ntitle: t\nsteps:\n  - id: s1\n    expect:\n      - ${JSON.stringify(KEY)}\n      - ${JSON.stringify(QUIET)}\n`);
+        const withAbsent = structuredClone(result.resolution);
+        const step = withAbsent.steps['s1'];
+        assert.ok(step !== undefined);
+        step.assertions = { ...step.assertions, [QUIET]: { check: 'absent', target: { role: 'alert' } } };
+        const shared = await runScenario({ scenario: both, resolution: withAbsent, driver, baseUrl: url, assertTimeoutMs: 0 });
+        assert.equal(shared.status, 'passed', `${label}: ${JSON.stringify(shared.steps[0]?.failures)}`);
+      } finally {
+        await driver.dispose();
+      }
+    }
+  });
+
+  // A loading skeleton as the usual library renders it: a line whose only
+  // text is a zero-width non-joiner. The driver trims white space, not that
+  // character, so the row is named by it and stays in the model's tree.
+  const SKELETON = '<span aria-live="polite" aria-busy="true"><span style="display:inline-flex;width:100%;background:#ebebeb">&zwnj;</span><br></span>';
+  const orders = (...rows: string[]): string => `<ul aria-label="Orders">${rows.map((row) => `<li>${row}</li>`).join('')}</ul>`;
+
+  it('refuses a count that skeleton rows would reach, and replay fails on a list left with one row and skeletons', async () => {
+    const { driver, url } = await open(orders('Order 1042', 'Order 1043', 'Order 1044'));
+    const loading = await open(orders('Order 1042', SKELETON, SKELETON));
+    try {
+      const KEY = 'the list shows at least 3 orders';
+      const scenario = expecting(KEY);
+      const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Orders' } }, value: 3 };
+      const left = 'expected at least 3, observed 1; 2 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)';
+
+      const healthy = await generateResolution({ scenario, driver, provider: new ScriptedProvider([{ assertions: { [KEY]: check } }]), baseUrl: url, attemptsPerStep: 1 });
+      assert.equal(healthy.status, 'complete', JSON.stringify(healthy.steps));
+
+      // The premise: the skeleton rows are in both trees, under a name nobody sees.
+      const seen = await loading.driver.observe({ interactiveOnly: true });
+      assert.deepEqual(matchNodes(seen.root, check.target).map((row) => row.name), ['Order 1042', '\u200c', '\u200c']);
+
+      const replay = await runScenario({ scenario, resolution: healthy.resolution, driver: loading.driver, baseUrl: loading.url, assertTimeoutMs: 0 });
+      assert.equal(replay.status, 'failed');
+      assert.equal(replay.steps[0]?.failures[0]?.reason, left);
+
+      const refused = await generateResolution({
+        scenario,
+        driver: loading.driver,
+        provider: new ScriptedProvider([{ assertions: { [KEY]: check } }]),
+        baseUrl: loading.url,
+        attemptsPerStep: 1,
+      });
+      assert.equal(refused.status, 'incomplete');
+      assert.deepEqual(refused.steps[0]?.rejections, [`assertion "${KEY}" false on this screen: ${left}`]);
+    } finally {
+      await driver.dispose();
+      await loading.driver.dispose();
+    }
+  });
+
+  it('words a count that only skeleton rows reach as matching nothing, refuses a declaration on it and writes nothing', async () => {
+    // The list is still loading: every row matches, none shows anything. The
+    // count found nothing, so it is no evidence that the application is wrong.
+    const { driver, url } = await open(orders(SKELETON, SKELETON, SKELETON));
+    try {
+      const KEY = 'the list shows at least 2 orders';
+      const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Orders' } }, value: 2 };
+      const none = 'expected at least 2, observed 0; 3 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)';
+
+      // The premise: the three rows are in the model's tree, and match.
+      const seen = await driver.observe({ interactiveOnly: true });
+      assert.deepEqual(matchNodes(seen.root, check.target).map((row) => row.name), ['\u200c', '\u200c', '\u200c']);
+
+      const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }, { contradicted: { [KEY]: 'the list shows only loading rows' } }]);
+      const result = await generateResolution({ scenario: expecting(KEY), driver, provider, baseUrl: url, attemptsPerStep: 2 });
+
+      assert.equal(result.status, 'incomplete');
+      assert.deepEqual(result.steps[0]?.rejections, [
+        `assertion "${KEY}" matched nothing on this screen: ${none}`,
+        `contradicted "${KEY}": nothing matched your check (${none}) — fix its locator before declaring a contradiction: a check that finds nothing shows no contradiction`,
+      ]);
+      // The retry steers to the target and the gestures, not to a declaration.
+      assert.ok(JSON.stringify(provider.requests[1]).includes('first fix its target'));
+      assert.equal(result.steps[0]?.contradicted, undefined);
+      assert.deepEqual(result.resolution.steps, {});
     } finally {
       await driver.dispose();
     }

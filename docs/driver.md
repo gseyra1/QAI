@@ -445,8 +445,9 @@ interface UISnapshot { unobserved?: string[] } // with no anchor: another page, 
   parses them.
 - Report zones **only when `zones` is asked**. Without it, the tree must be
   exactly the one read without zones: the engine asks for them only on the
-  looks of a step holding an `absent` check, and on every look of
-  `qai resolve`, because finding them may cost more than the look itself.
+  looks of a step holding an `absent` or a `countAtLeast` check, and on every
+  look of `qai resolve`, because finding them may cost more than the look
+  itself.
 - Mark an anchor **only if it could be rendered**. A zone whose anchor is
   provably hidden shows nothing, and marking it would fail strict runs for
   nothing. When in doubt, mark it: refusing beats passing.
@@ -454,8 +455,13 @@ interface UISnapshot { unobserved?: string[] } // with no anchor: another page, 
   not change. One that is neither visible nor a parent only marks its zone,
   and so does an invisible node whose every child only marks a zone (the
   wrapper an anchor keeps in the tree): no check, capture or `within` matches
-  them, so every check reads what it read without zones. Remove the marks
-  and those nodes, and the tree is the one read without zones.
+  them, so every check matches what it matched without zones. Remove the
+  marks and those nodes, and the tree is the one read without zones. One
+  check reads the marks themselves: `countAtLeast` counts a matched element
+  that is an anchor, or holds one, where the same element read without zones
+  may have no name and no content, and is left out
+  ([engine.md](engine.md#what-a-count-counts)). That is why a step holding a
+  count asks for zones.
 - Under `interactiveOnly`, **never prune or flatten a node carrying
   `unobserved`**: `qai resolve` judges zones on the pruned tree when the
   driver gives one, and pruning must not remove a zone. The web driver never

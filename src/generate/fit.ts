@@ -1,5 +1,5 @@
 import type { Locator, UINode } from '../driver/types.ts';
-import { interpolate, interpolateLocator, textOf, toNumber, usesEnv } from '../engine/assert.ts';
+import { counted, interpolate, interpolateLocator, textOf, toNumber, usesEnv } from '../engine/assert.ts';
 import { matchNodes } from '../engine/match.ts';
 import type { Check } from '../resolution/types.ts';
 import { locatorNames, namedCaptures } from './proposal.ts';
@@ -64,7 +64,11 @@ export interface Refusal {
   reason: string;
   /** The number the screen showed, for a number check whose target was found. */
   observed?: number;
-  /** The target matched at least one element, so the value itself was compared. */
+  /**
+   * The target was found, so the value itself was compared: it matched at
+   * least one element and, for `countAtLeast`, at least one match is counted
+   * (shows something). A count whose matches all show nothing found nothing.
+   */
   found: boolean;
 }
 
@@ -72,8 +76,11 @@ export interface Refusal {
  * Does a refusal show what the screen holds instead: its target found, and, for
  * `numberEquals`, a number read from it? Only then can the model declare the
  * expectation contradicted. A check that matched nothing (a search not
- * submitted, results not rendered yet, a wrong locator) or read a header with no
- * digit says the step or the check is wrong, not the application.
+ * submitted, results not rendered yet, a wrong locator), a count whose matches
+ * all show nothing (a list still made of skeleton rows, which the built-in web
+ * driver keeps in its tree as a third-party driver may keep empty elements) or
+ * a check that read a header with no digit says the step or the check is wrong,
+ * not the application.
  */
 export function showsEvidence(refusal: Refusal): boolean {
   return refusal.found && (refusal.check.check !== 'numberEquals' || refusal.observed !== undefined);
@@ -168,7 +175,10 @@ export function refusalOf(
     return { check, reason, found: false };
   }
   if (check.check === 'countAtLeast') {
-    return matched.length === 0 ? { check, reason, found: false } : { check, reason, observed: matched.length, found: true };
+    // What the count counts, so the number judged here is the one the model read.
+    // Matches that all show nothing are no evidence: the target is not found.
+    const shown = counted(matched).length;
+    return shown === 0 ? { check, reason, found: false } : { check, reason, observed: shown, found: true };
   }
   const first = matched[0];
   if (first === undefined) return { check, reason, found: false };
@@ -263,11 +273,11 @@ export class FitWatch {
       // A number written as text is a guess like any text, unless the
       // expectation states it: "the badge shows 2" written `textEquals "2"`.
       if (TEXT_CHECKS.has(refusal.check.check) && !bound) continue;
-      const counted = refusal.check.check === 'countAtLeast' && r >= 2;
+      const plural = refusal.check.check === 'countAtLeast' && r >= 2;
       // A found target that showed the stated number agrees with the expectation:
       // the guess was wrong, not the screen.
       const agrees = refusal.observed !== undefined && legit(refusal.observed);
-      if ((refusal.found && !agrees) || bound || counted) weakened.push(refusal);
+      if ((refusal.found && !agrees) || bound || plural) weakened.push(refusal);
       if (exempt || n === null || legit(n)) continue;
       // A number the expectation states stays: only another stated one replaces it.
       if (bound) return contradicted(refusal);
@@ -275,7 +285,7 @@ export class FitWatch {
       const o = refusal.observed;
       if (o !== undefined && r !== o && (n === o || Math.sign(n - o) !== Math.sign(r - o))) return contradicted(refusal);
       // "At least two" that found nothing, lowered: the list the fit reads is the one the screen shows.
-      if (counted && !refusal.found && n < r) return contradicted(refusal);
+      if (plural && !refusal.found && n < r) return contradicted(refusal);
     }
     if (weakened.length > 0 && n === null) {
       // A check that compares no number after a number refused: a weaker check,

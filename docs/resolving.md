@@ -74,23 +74,29 @@ It ends that way in two cases:
   of its own for that expectation found its element and was refused, while a
   value it guessed and the expectation does not state may be corrected. A refusal
   reporting a check false on the screen repeats it, once per message. A refused
-  check that shows nothing of its target (no element found, no number read, or
-  a check with no target, such as a URL check) is worded "matched nothing on
-  this screen" instead: its retry points to the step's gestures or the check's
-  target rather than to `contradicted`, once per message. The
+  check that shows nothing of its target (no element found, a count none of
+  whose matches [shows something](engine.md#what-a-count-counts), no number
+  read, or a check with no target, such as a URL check) is worded "matched
+  nothing on this screen" instead: its retry points to the step's gestures or
+  the check's target rather than to `contradicted`, once per message. The
   system prompt and the phase A format say nothing of it: phase A has not seen
   the screen the assertions bear on yet. A key the scenario does not hold, or
   a declaration that says nothing of what the screen shows (an empty value),
   is refused and costs a turn. So is a declaration without evidence: it stands
   only on the last check refused for that expectation earlier in the step,
   read again on the screen at that moment, still false there, with its target
-  found (a count with at least one match, a `numberEquals` that read a
-  number). A check that matched nothing says the step's gestures or the
-  locator produced nothing, not that the application is wrong: "nothing
-  matched your check", and the model must fix it first. A declaration with no
-  refused check before it (a verification-only step answering with one at
-  once) is sent back to propose a check, and a screen still filling after
-  settling sends it back too ("the check refused earlier now holds").
+  found (a count with at least one match that is counted, that is one that
+  shows something, a `numberEquals` that read a number). A check that matched
+  nothing says the step's gestures or the locator produced nothing, not that
+  the application is wrong: "nothing matched your check", and the model must
+  fix it first. A count whose matches all show nothing is one of them, with
+  the built-in drivers as with any other: on a list still made of skeleton
+  rows, three rows match, none is counted, and the reason reads `expected at
+  least 2, observed 0; 3 more match but show nothing (…)` under both
+  wordings. A declaration with no refused check before it (a
+  verification-only step answering with one at once) is sent back to propose
+  a check, and a screen still filling after settling sends it back too ("the
+  check refused earlier now holds").
 - **A revision follows the screen.** Within one step, every check found false
   on the screen is kept, per expectation, with what the screen showed. A later
   check for the same expectation is judged against them, whether or not it
@@ -273,6 +279,64 @@ verified on both:
   wrapper that pruning removes shifts a container's position without changing
   what is read.
 - Nothing the pruned tree alone would refuse is accepted.
+
+A count judged on the pruned tree holds on the full one by construction,
+positions aside. `countAtLeast` counts the matches that show something, on
+either tree
+([engine.md](engine.md#what-a-count-counts)): the anchor of an unobserved zone,
+an element that holds one that counts, or a visible element that is a control,
+has a name (a `group` excepted), or has a value. Those are the conditions under
+which pruning keeps an element, plus the value, so every match counted on the
+pruned tree is counted on the full tree of the same screen: a count accepted
+while resolving stays green at replay on that screen, and the empty row a
+failed load leaves in a list is an item on neither tree. Up to 0.6.0 replay
+counted it, so "at least two items" stayed green on a list left with one item
+and a placeholder.
+
+Both trees must be read with zones for that to hold, since an anchor counts by
+its mark: `qai resolve` asks for zones on every look, and replay on every look
+of a step holding a count. A list of shadow-DOM components or of frames, which
+the model's tree shows as `[unobserved]` items, is therefore counted the same
+by both commands, whatever else the step checks.
+
+Tests check the property wherever they check the pruning itself: on every
+screen of the demo journeys, the pages built on each pruning and visibility
+rule, the pages with zones, and every iOS source fixture; on the pages with
+zones, a count over each named anchor is also replayed on the page itself. A
+pruning rule changed without the counting rule, or the reverse, breaks them.
+
+The two rules differ in three places, none of which lets resolve accept what
+replay fails:
+
+- a name made only of characters nobody sees (a zero-width character, the
+  whole text of many skeleton rows) keeps an element on the pruned tree, and
+  does not make it count, on either tree: the model sees the row, and a count
+  that needs it is refused with the number left out;
+- an unnamed element that only carries a value (a progress bar with
+  `aria-valuenow`) is counted on the full tree and is not on the pruned one;
+- an unnamed wrapper that pruning flattens into its only child (an `<li>`
+  around an unnamed control, a row with a single cell) is counted at replay
+  as a list item or a row, where the model saw only the child.
+
+In the last two the full tree counts more than the model's: replay can stay
+green on a screen where resolve would refuse the same count, never the
+reverse.
+
+Its limits are those of the tree. On the web a name comes from an element's
+text only up to 120 characters, so a list item, a cell or a paragraph that
+holds only a longer bare text has no name and is not counted, on either tree;
+nor is an image, an icon or a medium with no name, or an item holding nothing
+else. An element below the fold counts: what shows is what is rendered, on the
+web and on iOS, where an element XCUITest reports off screen counts as long as
+the source gives it a non-empty frame. A position still designates another
+element on each tree: a count whose target, or its container, carries `nth` is
+judged on both trees, and refused when the full tree contradicts it. A
+third-party driver's tree may keep elements that show nothing, and the
+built-in web driver's keeps the rows named by a character nobody sees: a count
+leaves them out while resolving as at replay, and the reason the model reads
+says how many. When it leaves out every match, the refusal is worded "matched
+nothing on this screen" although elements match, and no declaration stands on
+it ([above](#when-the-screen-contradicts-an-expectation)).
 
 A check false on the model's tree gets the usual reason, read on that tree. A
 check true there that the full tree contradicts gets one fixed message, which
@@ -745,6 +809,16 @@ its step is replayed:
 
 `qai run` plays nothing while one of the first seven is in the suite (see
 above): run `qai check` first.
+
+One reading changed without refusing anything: `countAtLeast` counts only the
+matches that show something ([engine.md](engine.md#what-a-count-counts)), where
+0.5.x and 0.6.0 counted every match. A file those versions wrote loads as
+before, and a count in it that held only by an empty element (no name or a
+name nobody sees, no value, nothing named inside, or a hidden leaf) now fails
+at replay, with the number of matches left out in its reason. The file's format version did not
+rise: nothing it stores changed, and the new reading never counts more than
+the old one. Read by 0.6.0 or earlier, a file written now has its counts
+judged the old way.
 
 Older files, such as those QAI 0.3.x wrote (its generation checked only gesture
 kinds), can be refused for any shape above or for a stray key (a `fallback`

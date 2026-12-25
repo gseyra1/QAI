@@ -31,6 +31,7 @@ import {
   envValuesIn,
   learnDerived,
   namedEnvValues,
+  readsZones,
 } from './assert.ts';
 import { actionsIssue, formatIssue, platformIssue } from './consistency.ts';
 import { resolveUpload } from './files.ts';
@@ -1184,11 +1185,19 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
     };
 
     /**
-     * Zones are asked for only in a step holding an `absent` check, the only
-     * check they change: finding them may cost more than the look itself.
-     * A positive check's failure mentions them when they are known.
+     * Zones are asked for only in a step holding a check that reads them:
+     * finding them may cost more than the look itself. `absent` proves nothing
+     * over one, and `countAtLeast` counts the anchor of one (`counted`), as
+     * the tree shown to the model does: read without zones, the count would
+     * leave out an element `qai resolve` counted on the same screen, and its
+     * verdict would depend on the checks that share its step. Every other
+     * positive check reads the same with or without them; its failure
+     * mentions them when they are known.
      */
-    const zones = expectationsOf(step).some((assertion) => cached.assertions?.[assertion]?.check === 'absent');
+    const zones = expectationsOf(step).some((assertion) => {
+      const check = ownEntry(cached.assertions, assertion);
+      return check !== undefined && readsZones(check);
+    });
     const look = (): Promise<UISnapshot> => (zones ? driver.observe({ zones: true }) : driver.observe());
     let snapshot = await look();
     let { captureErrors, failures, warnings: checkWarnings } = evaluate(snapshot);
