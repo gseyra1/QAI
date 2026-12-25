@@ -12,6 +12,7 @@ import type { ModelProvider } from '../model/types.ts';
 import { loadResolution } from '../resolution/load.ts';
 import { loadScenario } from '../scenario/load.ts';
 import type { StateProvider, StateRequest } from '../state/types.ts';
+import type { Healer } from './run.ts';
 import type { SuiteItem, SuiteReport } from './suite.ts';
 import { runSuite } from './suite.ts';
 
@@ -162,7 +163,11 @@ describe('exécution d\'une suite', () => {
    * mandatory. `rename-add` renames the add-to-cart button of step s4, which
    * its test id still reaches: the repair is opportunistic.
    */
-  async function guestCheckoutWith(mode: string, provider: ModelProvider): Promise<SuiteReport> {
+  async function guestCheckoutWith(
+    mode: string,
+    provider: ModelProvider,
+    wrap: (healer: Healer) => Healer = (healer) => healer,
+  ): Promise<SuiteReport> {
     const broken = (await readFile('fixtures/shop/index.html', 'utf8')).replace(
       '<head>',
       `<head><script>window.__QAI_BUG=${JSON.stringify(mode)}</script>`,
@@ -178,7 +183,7 @@ describe('exécution d\'une suite', () => {
         items: items.filter((item) => item.scenario.id === 'checkout-guest'),
         baseUrl: `http://127.0.0.1:${(shop.address() as AddressInfo).port}/`,
         createDriver,
-        createHealer: (driver) => new ModelHealer({ driver, provider }),
+        createHealer: (driver) => wrap(new ModelHealer({ driver, provider })),
         states: new DemoStates(),
         workers: 1,
       });
@@ -232,6 +237,29 @@ describe('exécution d\'une suite', () => {
 
       assertFailedOn(report, stepId, error, /could not repair: 503 Service Unavailable$/, mode);
       assert.equal(calls, 1, `${mode}: the journey ends on the first call that fails`);
+    }
+  });
+
+  /**
+   * A healer wrapped by a third party, which rebuilds the result it passes
+   * on. The run reads nothing from a result to know that a repair failed on
+   * an error: there is no field for a wrapper to drop, and the outage stays
+   * a failed step where the target is still reached through its fallback.
+   */
+  it('keeps the journey failed when a wrapper rebuilds the result of a healer whose provider fails', async () => {
+    for (const { mode, stepId, error } of SITES) {
+      const report = await guestCheckoutWith(
+        mode,
+        {
+          name: 'down',
+          async complete() {
+            throw new Error('503 Service Unavailable');
+          },
+        },
+        (inner) => ({ heal: async (request) => ({ ...(await inner.heal(request)) }) }),
+      );
+
+      assertFailedOn(report, stepId, error, /could not repair: 503 Service Unavailable$/, mode);
     }
   });
 

@@ -120,16 +120,32 @@ cap reached does not turn into a passing run.
 
 The text output lists the steps that failed, were repaired or carry a
 warning. The steps that passed before, the ones skipped after, and the
-repairs made earlier in the journey are in the report, which `--format json`
-and `--format junit` print whole. A repair made earlier in the same journey
-is written to the resolution file, as for any journey that ends failed after
-a repair.
+repairs made in the earlier steps of the journey are in the report, which
+`--format json` and `--format junit` print whole. The failed step carries
+what any failed step carries: its screenshot, and the failed requests and
+console errors of the step.
+
+A repair made in an earlier step of the same journey is written to the
+resolution file, as for any journey that ends failed after a repair. A repair
+made earlier in the step that fails is not: a step that fails is reported
+without its repairs, and nothing of it is written, as was already the case
+for any step that fails after a repair of its own.
 
 The error's message is redacted with the secrets of the run, put on one line
 and cut to 300 characters: a gateway that answers with an HTML page does not
-bury the step's error. The redaction knows the values the run read from the
-environment, not what a provider's own error text may carry, such as an
-internal host name.
+bury the step's error. The cut never falls inside a `[secret]` mask, which is
+kept whole. A message longer than 256 KiB is not shown at all, since it would
+have to be redacted whole before it is cut: the reason then gives its length
+alone. The redaction knows the values the run read from the environment, not
+what a provider's own error text may carry, such as an internal host name.
+
+An error whose message is empty is reported by what it still carries: its
+name, its `code`, and the first message found among the errors it holds or
+in its cause. Node rejects a refused connection to a host that has two
+addresses that way, which reads `could not repair: AggregateError
+(ECONNREFUSED): connect ECONNREFUSED ::1:8080`. A message that says
+something is printed alone, without its cause. When nothing can be read, the
+reason is `the healer failed without a readable message`.
 
 A spend cap reached is not specific to one step. Every later repair of the
 command fails the same way, each in its own journey report, and the journeys
@@ -145,14 +161,21 @@ journey, which was listed with that error alone.
 |---|---|---|
 | Exit code of `qai run` | 1 | 1 |
 | The journey in the report | an error, no steps | failed, with every step |
-| A repair made earlier in the same journey | lost with the report, file untouched | reported and written |
+| A repair made in an earlier step of the same journey | lost with the report, file untouched | reported and written |
+| `--format junit` | one test case for the journey, `<failure type="error">` | one test case per step, `<failure type="assertion">` on the failed one |
+| Text and markdown | `ERROR`, `execution error` | `FAILED`, `failed` |
 | `runScenario` (Node API) | rejects with the provider's error | resolves to a failed report |
 
 With the Node API, a harness that caught `BudgetExceededError`, or any
 provider error, around `runScenario` or in `SuiteEntry.error` now reads it in
 the failed step's `error`: `… — could not repair: budget exhausted (maxCost)
-— 3 calls, cost 1.0200`. `ModelHealer.heal` called directly still rejects
-when its provider fails.
+— 3 calls, cost 1.0200`. It reads it as text only: the error object, and the
+`limit` and `spend` of a `BudgetExceededError`, are not carried, so read the
+figures from `BudgetedProvider.spend`. Where the repair was mandatory, an
+outage and a healer that found nothing share the form `… — could not repair:
+<text>`: a harness that retried a job on a provider error has to match the
+text. `ModelHealer.heal` called directly still rejects when its provider
+fails.
 
 A `Healer` of your own is taken the same way when it throws. It is also
 taken that way when it resolves to something that is not a result: nothing

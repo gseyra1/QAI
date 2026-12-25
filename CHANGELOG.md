@@ -111,12 +111,14 @@ fix for each:
 With `--heal`, a healer or a model provider that fails during a repair no
 longer leaves the journey with an error and no report: the step that needed
 the repair fails, and the journey is reported whole. `qai run` exits 1 as it
-did, with and without `--strict`. Two things follow. With the Node API,
+did, with and without `--strict`. Three things follow. With the Node API,
 `runScenario` no longer rejects in that case: a harness that caught
-`BudgetExceededError`, or any provider error, around it now reads it in the
-failed step's `error`. And a repair made earlier in the same journey is now
-written to the resolution file, as for any journey that ends failed after a
-repair (see Fixed).
+`BudgetExceededError`, or any provider error, around it now reads it, as
+text, in the failed step's `error`. A repair made in an earlier step of the
+same journey is now written to the resolution file, as for any journey that
+ends failed after a repair. And with the Node API, a `Healer` of your own
+whose result is not a `HealResult` now fails the step, where 0.6.0 took it as
+a repair or let it pass with the warning (see Fixed).
 
 `qai run` plays no journey while one file of the suite is refused or
 inconsistent, as it already did for an inconsistency: run `qai check` before
@@ -529,28 +531,39 @@ a stray key: regenerate them.
   control.
 - **A healer or a model provider failing during a repair erased the
   journey's report.** Under `qai run --heal`, an error thrown during a repair
-  (an outage, a timeout, the spend cap reached, a healer of your own that
-  throws) rejected the whole journey: the suite kept the error alone, without
-  the steps that had passed, their warnings or the repairs already made. The
-  step that needed the repair now fails with `could not repair: <the error's
-  message>`, the following steps are skipped, and the journey keeps its
-  report. On a target its technical fallback still reaches, where the repair
+  (an outage, a timeout, the spend cap reached) rejected the whole journey,
+  as did, with the Node API, a `Healer` of your own that throws: the suite
+  kept the error alone, without the steps that had passed, their warnings or
+  the repairs already made. The step that needed the repair now fails with
+  `could not repair: <the error's message>`, the following steps are
+  skipped, and the journey keeps its report. On a target its technical fallback still reaches, where the repair
   is opportunistic, the step fails too, before its gesture, with `"<target>"
   is only reached through its technical fallback — could not repair: …`: the
   journey ended red there in 0.6.0, and still does. A healer that answered
   and found nothing leaves the same warning as before, as do a run without
-  `--heal` and a spent repair budget. Exit codes are unchanged in every case,
-  with and without `--strict`, and a failed model call is not tried again.
-  What changes:
+  `--heal` and a spent repair budget. Exit codes of `qai run` are unchanged
+  in every case, with and without `--strict`, and a failed model call is not
+  tried again. What changes:
   - `runScenario` no longer rejects when the healer or its provider fails
     during a repair, and `SuiteEntry.report` is no longer `null` with the
-    error in `SuiteEntry.error`: the error is in the failed step.
+    error in `SuiteEntry.error`: the error is in the failed step, as text.
     `ModelHealer.heal` called directly still rejects when its provider fails.
-  - A repair made earlier in the same journey is reported, and written to the
-    resolution file as for any journey that ends failed after a repair. 0.6.0
-    left the file untouched in this one case, because the report was lost.
+  - `--format junit` lists the journey step by step, with `<failure
+    type="assertion">` on the failed step, where it had one test case holding
+    `<failure type="error">`. The text and markdown outputs say `FAILED` and
+    `failed` where they said `ERROR` and `execution error`.
+  - A repair made in an earlier step of the same journey is reported, and
+    written to the resolution file as for any journey that ends failed after
+    a repair. 0.6.0 left the file untouched in this one case, because the
+    report was lost. A repair made earlier in the step that fails is dropped
+    with that step, as for any step that fails after a repair of its own.
   - The error's message is redacted with the secrets of the run, put on one
-    line and cut to 300 characters.
+    line and cut to 300 characters, never inside a `[secret]` mask. A message
+    longer than 256 KiB is not shown: the reason gives its length. An error
+    whose message is empty is reported by its name, its `code` and the first
+    message among the errors it holds or in its cause: `AggregateError
+    (ECONNREFUSED): connect ECONNREFUSED ::1:8080` for a connection Node was
+    refused on both addresses of a host.
   - A `Healer` of your own that resolves to something that is not a result
     (nothing, a `healed` that is neither `true` nor `false`, `healed: true`
     without a `target` object and a `note` string, `healed: false` without a

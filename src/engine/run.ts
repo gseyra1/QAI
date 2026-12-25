@@ -25,6 +25,7 @@ import {
   isFailed,
   InterpolationError,
   interpolateLocator,
+  MASK,
   SecretRegistry,
   usesEnv,
   envValuesIn,
@@ -361,8 +362,70 @@ type Repair =
 const REPAIR_ERROR_LENGTH = 300;
 
 /**
- * The message of what a healer threw, fit for a step's error: redacted, on
- * one line, bounded, never empty.
+ * In UTF-16 units. A message is redacted whole before it is cut, and
+ * redacting costs time and memory in proportion to the text: several
+ * megabytes of it took the process down, and every journey's report with it.
+ * Past this size the message is not shown at all, rather than cut first.
+ */
+const REPAIR_ERROR_READ = 256 * 1024;
+
+function isBlank(text: string): boolean {
+  return text.replace(/[\s\p{Cc}]+/gu, '') === '';
+}
+
+/**
+ * The message a thrown value carries, '' when it carries none. May throw.
+ *
+ * Not every error is an `Error` of this realm: an SDK may throw an object of
+ * its own, or a string. An object without a `message` speaks through its own
+ * `toString`, when it has one that says more than `[object Object]`.
+ */
+function messageOf(thrown: unknown): string {
+  if (typeof thrown === 'string') return thrown;
+  if (thrown === undefined || thrown === null) return '';
+  if (typeof thrown !== 'object') return String(thrown);
+  if ('message' in thrown) {
+    const message: unknown = thrown.message;
+    return typeof message === 'string' ? message : message === undefined || message === null ? '' : String(message);
+  }
+  const written = String(thrown);
+  return /^\[object [^\]]*\]$/.test(written) ? '' : written;
+}
+
+/** How many of the errors an `AggregateError` holds are looked at for a message. */
+const INNER_ERRORS_READ = 8;
+
+/**
+ * What a thrown value says of itself: its message, and when that is empty,
+ * what it still carries. Node rejects a refused connection to a host that has
+ * two addresses with an `AggregateError` whose message is empty: its `code`
+ * and the errors it holds are all there is to read. May throw.
+ */
+function describeThrown(thrown: unknown): string {
+  const message = messageOf(thrown);
+  if (!isBlank(message) || typeof thrown !== 'object' || thrown === null) return message;
+
+  const record = thrown as Record<string, unknown>;
+  const name = record['name'];
+  const code = record['code'];
+  const errors = record['errors'];
+  const kind = typeof name === 'string' && name !== 'Error' && !isBlank(name) ? name : '';
+  const coded =
+    (typeof code === 'string' && !isBlank(code)) || (typeof code === 'number' && Number.isFinite(code)) ? String(code) : '';
+  const identity = kind !== '' && coded !== '' ? `${kind} (${coded})` : `${kind}${coded}`;
+
+  let inner = '';
+  for (const held of [...(Array.isArray(errors) ? errors.slice(0, INNER_ERRORS_READ) : []), record['cause']]) {
+    inner = messageOf(held);
+    if (!isBlank(inner)) break;
+    inner = '';
+  }
+  return identity !== '' && inner !== '' ? `${identity}: ${inner}` : `${identity}${inner}`;
+}
+
+/**
+ * What a healer threw, fit for a step's error: redacted, on one line,
+ * bounded, never empty.
  *
  * Redacted BEFORE it is cut: a secret cut in two would leave a prefix that no
  * later redaction recognises. And once more on the line, since removing the
@@ -371,11 +434,10 @@ const REPAIR_ERROR_LENGTH = 300;
 function repairError(error: unknown, secrets: SecretRegistry): string {
   let line = '';
   try {
-    // Not every error is an `Error` of this realm: an SDK may throw an object
-    // of its own. Its `message` is read when it has one, else what was thrown.
-    const message: unknown =
-      typeof error === 'object' && error !== null && 'message' in error ? error.message : error;
-    const text = typeof message === 'string' ? message : message === undefined || message === null ? '' : String(message);
+    const text = describeThrown(error);
+    if (text.length > REPAIR_ERROR_READ) {
+      return `the healer failed with a message of ${text.length} characters, too long to be redacted and shown`;
+    }
     line = secrets.redact(secrets.redact(text).replace(/[\s\p{Cc}]+/gu, ' ').trim());
   } catch {
     // A message that cannot be read or converted: the fixed wording below.
@@ -386,6 +448,14 @@ function repairError(error: unknown, secrets: SecretRegistry): string {
   for (let points = 0; end < line.length && points < REPAIR_ERROR_LENGTH; points += 1) {
     end += (line.codePointAt(end) as number) > 0xffff ? 2 : 1;
   }
+  // Never inside a mask: "[secr…" no longer says a secret stood there, and
+  // the report would mask "[secret" again when a value is the word "secret".
+  for (let at = Math.max(0, end - MASK.length + 1); at < end && end < line.length; at += 1) {
+    if (line.startsWith(MASK, at)) {
+      end = at + MASK.length;
+      break;
+    }
+  }
   return end < line.length ? `${line.slice(0, end)}…` : line;
 }
 
@@ -394,9 +464,9 @@ function repairError(error: unknown, secrets: SecretRegistry): string {
  *
  * A healer calls a model provider, and may be written by a third party. When
  * it rejects (provider down, spend cap reached, timeout, a bug), the repair
- * failed, not the run: letting the error through rejected `runScenario`, and
- * the steps already played, the repairs already made and the reason itself
- * were lost with the journey's report.
+ * failed, not the run: letting the error through rejected `runScenario`, the
+ * steps already played and the repairs already made were lost with the
+ * journey's report, and the suite was left with the error alone.
  *
  * The type promises a result, a healer written in plain JavaScript does not.
  * Whatever is not a usable result is a repair that failed on an error, never
@@ -418,11 +488,11 @@ async function repair(healer: Healer, request: HealRequest, secrets: SecretRegis
         if (typeof target === 'object' && target !== null && !Array.isArray(target) && typeof note === 'string') {
           return { healed: true, target: target as ResolvedTarget, note, degraded: record['degraded'] === true };
         }
-        unusable = 'the healer returned a repair without both a target and a note';
+        unusable = 'the healer returned a repair without a target object and a note string';
       } else if (healed === false) {
         const reason = record['reason'];
         if (typeof reason === 'string') return { healed: false, reason, errored: false };
-        unusable = 'the healer returned a failed repair without a reason';
+        unusable = 'the healer returned a failed repair whose reason is not a string';
       } else {
         unusable = 'the healer returned a result that says neither healed nor not healed';
       }
