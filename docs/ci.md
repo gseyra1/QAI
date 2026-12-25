@@ -56,8 +56,8 @@ Everything that comes from the journey, the page or a model is shown as code: id
 
 The body stays under 60,000 bytes, below the 65,536 characters GitHub accepts. The headline, the count and the closing lines are always kept; what is cut is counted.
 
-- **The table** lists 200 journeys at most, whatever the size of the body, and fewer when ids are so long that the rows would take the room the detail needs (the rows always get half of it). When it cannot list every journey, those that failed are listed first, then those that were healed, in the order of the suite, and a last row counts the others with their result (`60 more journey(s): 60 passed`).
-- **The detail** goes first to the steps that failed, then to the other steps of the journeys that failed, then to the journeys that passed. A section that does not fit whole ends with `… 12 step(s) not shown`; a section none of whose steps fits is left out; one line counts both (`Report truncated: 3 journey section(s) omitted, 1 shortened — see the run.`).
+- **The table** lists 200 journeys at most, whatever the size of the body, and fewer when ids are so long that the rows would take the room the detail needs (the rows always get half of it). When it cannot list every journey, the journeys that failed take the rows first, then those that were healed; the rows kept stay in the order of the suite, and a last row counts the others with their result (`60 more journey(s): 60 passed`).
+- **The detail** goes first to the steps that failed, then to the other steps of the journeys that failed, then to the journeys that passed. A section that does not fit whole ends with `… 12 step(s) not shown`; a failed journey whose failed step does not fit, or a section none of whose steps fits, is left out; one line counts both (`Report truncated: 3 journey section(s) omitted, 1 shortened — see the run.`).
 
 ## Captures
 

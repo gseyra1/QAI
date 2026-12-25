@@ -140,8 +140,8 @@ function size(lines: string[]): number {
 
 /**
  * When the table cannot list every journey, the rows are chosen by result:
- * a journey that failed is listed before one that passed, wherever it stands
- * in the suite.
+ * a journey that failed takes a row before one that passed, wherever it
+ * stands in the suite. The rows kept stay in the order of the suite.
  */
 const ROW_ORDER: RowLabel[][] = [['execution error', 'failed'], ['healed'], ['passed']];
 

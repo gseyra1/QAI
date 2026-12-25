@@ -667,13 +667,17 @@ describe('markdown report', () => {
     };
   }
 
+  /**
+   * The step that fails, on the same noisy page: it carries the failed
+   * requests and the console errors of its neighbours, so it weighs as much as
+   * they do. A light one would fit in whatever room is left and would tell
+   * nothing of the order in which the room is given.
+   */
   const PAY: StepReport = {
-    stepId: 'pay',
+    ...noisy('pay'),
     intent: 'pay with the test card',
     status: 'failed',
     failures: [{ assertion: 'the order is confirmed', reason: 'no element' }],
-    consoleErrors: ['Uncaught TypeError: order is undefined'],
-    durationMs: 40,
   };
 
   it('shortens a failed journey too large for the comment, and keeps the step that failed', () => {
@@ -683,7 +687,13 @@ describe('markdown report', () => {
     const markdown = formatMarkdown(suite([noisyJourney('checkout', 30, PAY)], 'failed'));
 
     assert.ok(Buffer.byteLength(markdown, 'utf8') <= 60_000, `${Buffer.byteLength(markdown, 'utf8')} bytes`);
-    assert.match(markdown, /^- ❌ `pay` — `pay with the test card`\n {2}- `the order is confirmed` → `no element`\n {2}- ⚡ console: `Uncaught TypeError: order is undefined`$/m);
+    assert.match(markdown, /^- ❌ `pay` — `pay with the test card`\n {2}- `the order is confirmed` → `no element`\n {2}- ⚠️ `3 failed request\(s\)`$/m);
+    // Shown whole: its failure, two warnings, three requests, three console errors.
+    const lines = markdown.split('\n');
+    const pay = lines.findIndex((line) => line.startsWith('- ❌ `pay`'));
+    const own = lines.slice(pay + 1, lines.findIndex((line, index) => index > pay && !line.startsWith('  - ')));
+    assert.equal(own.length, 9);
+    assert.ok(Buffer.byteLength(own.join('\n'), 'utf8') > 8_000, 'the step that failed weighs as much as any other');
 
     const shown = markdown.split('\n').filter((line) => line.startsWith('- ✅ `s')).length;
     assert.ok(shown > 0 && shown < 30, `${shown} of the 30 other steps are shown`);
@@ -716,6 +726,28 @@ describe('markdown report', () => {
     assert.doesNotMatch(markdown, /^### `(sign-in|search)`$/m, 'a green journey takes no room a failed one needs');
     assert.match(markdown, /^> Report truncated: 2 journey section\(s\) omitted, 3 shortened — see the run\.$/m);
     assertInert(markdown);
+  });
+
+  it('leaves out a failed journey whose failed step does not fit, rather than showing it without it', () => {
+    // Eight failed journeys of a light step that passed with a warning and a
+    // heavy one that failed: the last two have room for the first step only.
+    // Shown with it alone, a red journey would read as a green step.
+    const warned: StepReport = { stepId: 's1', intent: 'open the cart', status: 'passed', failures: [], warnings: ['1 console error(s)'], durationMs: 5 };
+    const entries: SuiteReport['entries'] = Array.from({ length: 8 }, (_unused, index) => ({
+      scenarioId: `checkout-${index}`,
+      resolutionPath: 'r.json',
+      report: scenario({ status: 'failed', steps: [warned, PAY] }),
+    }));
+    const markdown = formatMarkdown(suite(entries, 'failed'));
+
+    assert.ok(Buffer.byteLength(markdown, 'utf8') <= 60_000, `${Buffer.byteLength(markdown, 'utf8')} bytes`);
+    const sections = markdown.split('\n### ').slice(1);
+    assert.equal(sections.length, 6);
+    for (const section of sections) {
+      assert.match(section, /^- ❌ `pay` — `pay with the test card`$/m, `${section.split('\n')[0]} shows the step that failed`);
+    }
+    assert.equal(markdown.split('\n').filter((line) => line.startsWith('| ❌ | `checkout-')).length, 8, 'every failed journey keeps its row');
+    assert.match(markdown, /^> Report truncated: 2 journey section\(s\) omitted — see the run\.$/m);
   });
 
   it('leaves a report that fits untouched', () => {
