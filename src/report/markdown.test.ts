@@ -523,6 +523,16 @@ describe('markdown report', () => {
     const folded = formatMarkdown(failing(step), { runUrl: ' https://ci.example/run/7\n', artifactName: 'qai-captures' });
     assert.match(folded, /from \[the run\]\(https:\/\/ci\.example\/run\/7\)\.\n$/);
 
+    // A caller in plain JavaScript may pass a URL object, or something that
+    // is no address at all: the first is read as its text, the second gives
+    // no link, and neither stops the report.
+    const object = formatMarkdown(failing(step), { runUrl: new URL('https://ci.example/run/7') as unknown as string, artifactName: 'qai-captures' });
+    assert.match(object, /from \[the run\]\(https:\/\/ci\.example\/run\/7\)\.\n$/);
+    for (const runUrl of [42, null, {}, Object.create(null)]) {
+      const markdown = formatMarkdown(failing(step), { runUrl: runUrl as unknown as string, artifactName: 'qai-captures' });
+      assert.doesNotMatch(markdown, /\]\(/);
+    }
+
     for (const runUrl of [
       'javascript:alert(1)',
       'https://ci.example/run) [x](https://evil.example',

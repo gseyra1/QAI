@@ -47,11 +47,19 @@ const LINKABLE = /^https?:\/\/[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+$/;
 /**
  * The run address as the report links it, or nothing when it cannot be
  * linked. Spaces around it are not part of an address: a workflow that folds
- * the value over two lines leaves one.
+ * the value over two lines leaves one. A caller in plain JavaScript may pass
+ * a `URL` object: it is read as its text, as it was when the address was
+ * interpolated as it came.
  */
 export function linkableRunUrl(url: string | undefined): string | undefined {
-  const address = url?.trim();
-  return address !== undefined && address.length <= 2048 && LINKABLE.test(address) ? address : undefined;
+  if (url === undefined || url === null) return undefined;
+  let address: string;
+  try {
+    address = String(url).trim();
+  } catch {
+    return undefined;
+  }
+  return address.length <= 2048 && LINKABLE.test(address) ? address : undefined;
 }
 
 function seconds(ms: number): string {
