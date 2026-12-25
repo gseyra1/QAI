@@ -219,6 +219,20 @@ file (below). What changes:
 
 See Changed.
 
+A driver that fails in the middle of a journey (a browser that crashes, an
+Appium session that ends, a connection lost during a target lookup, a settle
+or a look) no longer leaves the journey with an error and no report: the step
+being played fails with `the step could not be completed: <the error's
+message>`, the steps before it are kept and the steps after it are skipped.
+`qai run` exits 1 as it did. What reads the result has to follow: in the JSON
+output, and in `SuiteEntry` with the Node API, `report` is set where it was
+`null` and the entry has no `error`, so a consumer that tested
+`report === null`, or read `error`, to tell a driver failure must read the
+failed step, whose `error` starts with `the step could not be completed:`.
+`--format junit` lists one test case per step where it had a single one, and
+`runScenario` no longer rejects in that case. A journey that could not start
+is reported as before (see Changed).
+
 `qai run` plays no journey while one file of the suite is refused or
 inconsistent, as it already did for an inconsistency: run `qai check` before
 upgrading QAI in CI. Older resolutions, such as those QAI 0.3.x wrote (its
@@ -587,13 +601,53 @@ a stray key: regenerate them.
   `textContains` or `urlContains` value, once interpolated, fails. Generation
   applies the root net to captures too. A file that reaches these nets loads,
   then its step fails at replay (see the upgrade list above).
+- **A driver that fails while a step is played fails that step, and the
+  journey keeps its report.** An exception thrown during a target lookup, a
+  settle or a look of the assertion window (a browser that crashed, a session
+  that ended, a lost connection), or by the engine itself, rejected
+  `runScenario`: the suite kept the error alone, without the steps that had
+  passed, their warnings or the repairs already made. The step being played
+  now fails, with no assertion failure and the error `the step could not be
+  completed: <the error's message>`, the steps after it are skipped and none
+  of them calls the driver, and the journey ends `failed` with its report.
+  The exit code of `qai run` is unchanged: 1, with and without `--strict`.
+  What changes:
+  - `--json`, and `SuiteEntry` with the Node API: `report` is set where it
+    was `null`, and the entry has no `error`; the message is in the failed
+    step's `error`. `runScenario` resolves to that report where it rejected
+    with the driver's error.
+  - `--format junit` lists the journey step by step, with `<failure
+    type="assertion">` on the failed step, where it had one test case holding
+    `<failure type="error">`. The text and markdown outputs say `FAILED` and
+    `failed`, and list the steps, where they said `ERROR` and `execution
+    error`.
+  - A repair made in an earlier step of the journey is reported, and written
+    to the resolution file by `--heal`, as for any journey that ends failed
+    after a repair; 0.6.0 left the file untouched, because the report was
+    lost. A repair made in the step that could not be completed is dropped
+    with it.
+  - The message is redacted with the secrets of the run, put on one line and
+    cut to 300 characters, never inside a `[secret]` mask; a message over 256
+    KiB is not shown, and one that cannot be read is worded `the driver or
+    the engine failed without a readable message`. No screenshot is attempted
+    for that step; the failed requests and console errors the driver's buffer
+    still holds are attached when they can still be read.
+  - A gesture that throws was already the error of its step, in the driver's
+    words: it still is, without the prefix. A driver that then also throws
+    when its buffer is read no longer rejects the run.
+
+  Unchanged: nothing is retried, and a driver call that never returns is not
+  bounded. A resolution `runScenario` refuses before the first step still
+  throws, and a `launch()` that fails, or a state that cannot be prepared or
+  applied, still leaves the journey with `report: null` and its `error`. See
+  [engine.md](docs/engine.md#when-a-step-cannot-be-completed).
 - **The markdown report shows every value as code, and is capped.**
   `formatMarkdown` and `--format markdown` give another text for the same
   report; the verdict, the exit code, `COMMENT_MARKER` and the other formats
   do not change. A step line reads `` - ❌ `s8` — `pay with the test card` ``
   where it read `- ❌ **s8** — pay with the test card`; an error, a reason, a
   repair note, a warning are code spans too, and the error that stopped a
-  journey outside a step (it could not start, or it threw midway) is a fenced
+  journey before its first step (it could not start) is a fenced
   `text` block that keeps its lines, indented by two spaces. In a code span a
   line break or a tab becomes a space, control characters (C0, C1, DEL,
   bidirectional controls, terminal colour sequences) are removed, and a value

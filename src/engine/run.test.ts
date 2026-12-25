@@ -1165,6 +1165,365 @@ describe('runScenario', () => {
     assert.deepEqual(report.steps[1]?.warnings, [FALLBACK_WARNING.web.replace('Ajouter au panier', 'Pay')]);
   });
 
+  /**
+   * A driver talks to a browser or a device that can crash, or drop the
+   * connection, at any call. When a call throws while a step is played, that
+   * step failed, not the run: the rejection used to cross `runScenario`, and
+   * the suite was left with no report for the journey.
+   */
+  const CLOSED = 'Target page, context or browser has been closed';
+  const NOT_COMPLETED = 'the step could not be completed: ';
+
+  type DriverCall = 'resolve' | 'act' | 'settle' | 'observe';
+
+  /** A driver that is lost at a chosen call: that call throws, and so does every call after it. */
+  class LostDriver extends FakeDriver {
+    lost = false;
+    readonly calls: Record<DriverCall, number> = { resolve: 0, act: 0, settle: 0, observe: 0 };
+
+    readonly #at: DriverCall;
+    readonly #rank: number;
+
+    constructor(at: DriverCall, rank: number) {
+      super(TREE);
+      this.#at = at;
+      this.#rank = rank;
+    }
+
+    #count(call: DriverCall): void {
+      this.calls[call] += 1;
+      if (call === this.#at && this.calls[call] === this.#rank) this.lost = true;
+      if (this.lost) throw new Error(CLOSED);
+    }
+
+    override async resolve(target: ResolvedTarget): Promise<ResolveOutcome> {
+      this.#count('resolve');
+      return super.resolve(target);
+    }
+
+    override async act(action: Action): Promise<void> {
+      this.#count('act');
+      return super.act(action);
+    }
+
+    override async settle(): Promise<void> {
+      this.#count('settle');
+      return super.settle();
+    }
+
+    override async observe(): Promise<UISnapshot> {
+      this.#count('observe');
+      return super.observe();
+    }
+
+    drainObservations(): Observations {
+      if (this.lost) throw new Error(CLOSED);
+      return { network: [], console: [] };
+    }
+  }
+
+  /** Three steps, each a click on the same button. */
+  const threeClicks = (driver: Driver): Promise<ScenarioReport> =>
+    runScenario({
+      driver,
+      scenario: scenario([
+        { id: 's1', do: 'add to the cart' },
+        { id: 's2', do: 'add one more' },
+        { id: 's3', do: 'add a third' },
+      ]),
+      resolution: resolution({
+        s1: { actions: [{ kind: 'click', target: CLICK }] },
+        s2: { actions: [{ kind: 'click', target: CLICK }] },
+        s3: { actions: [{ kind: 'click', target: CLICK }] },
+      }),
+    });
+
+  /** The second step failed on what the driver threw, the first is kept, the third was not played. */
+  function assertSecondStepLost(report: ScenarioReport, error: string): void {
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.steps.map((step) => [step.stepId, step.status]),
+      [
+        ['s1', 'passed'],
+        ['s2', 'failed'],
+        ['s3', 'skipped'],
+      ],
+    );
+    const { durationMs, ...failed } = report.steps[1] as ScenarioReport['steps'][number];
+    assert.deepEqual(failed, { stepId: 's2', intent: 'add one more', status: 'failed', failures: [], error });
+    assert.ok(Number.isFinite(durationMs) && durationMs >= 0);
+  }
+
+  it('a driver that throws in resolve fails the step and keeps the report', async () => {
+    const driver = new LostDriver('resolve', 2);
+    const report = await threeClicks(driver);
+
+    assertSecondStepLost(report, `${NOT_COMPLETED}${CLOSED}`);
+    assert.equal(driver.acted.length, 1, 'no gesture on a target that could not be looked up');
+    assert.deepEqual(driver.calls, { resolve: 2, act: 1, settle: 1, observe: 1 }, 'the driver is not called again');
+  });
+
+  /**
+   * A gesture that throws was already the error of its step. What rejected
+   * the run came next: a driver that is gone also throws when the step that
+   * failed reads what its buffer holds.
+   */
+  it('a driver that throws in a gesture fails the step and keeps the report', async () => {
+    const driver = new LostDriver('act', 2);
+    const report = await threeClicks(driver);
+
+    assertSecondStepLost(report, CLOSED);
+    assert.equal(driver.acted.length, 1);
+  });
+
+  it('a driver that throws in settle after the gestures fails the step and keeps the report', async () => {
+    const driver = new LostDriver('settle', 2);
+    const report = await threeClicks(driver);
+
+    assertSecondStepLost(report, `${NOT_COMPLETED}${CLOSED}`);
+    assert.equal(driver.acted.length, 2, 'the gesture was made before the driver was lost');
+    assert.deepEqual(driver.calls, { resolve: 2, act: 2, settle: 2, observe: 1 }, 'the driver is not called again');
+  });
+
+  it('a driver that throws in observe during the assertion window fails the step and keeps the report', async () => {
+    // The first look of the step shows 1 where 3 is expected: the window
+    // looks again, and the driver is lost on that second look.
+    const driver = new LostDriver('observe', 2);
+    const report = await runScenario({
+      driver,
+      assertTimeoutMs: 60_000,
+      scenario: scenario([{ id: 's1', do: 'add to the cart', expect: 'the cart shows 3' }, { id: 's2', do: 'pay' }]),
+      resolution: resolution({
+        s1: {
+          actions: [{ kind: 'click', target: CLICK }],
+          assertions: { 'the cart shows 3': { check: 'textEquals', target: { role: 'text', name: '1' }, value: '3' } },
+        },
+        s2: { actions: [{ kind: 'click', target: CLICK }] },
+      }),
+    });
+
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.steps.map((step) => [step.stepId, step.status, step.error]),
+      [
+        ['s1', 'failed', `${NOT_COMPLETED}${CLOSED}`],
+        ['s2', 'skipped', undefined],
+      ],
+    );
+    assert.equal(driver.calls.observe, 2, 'the window does not go on looking through a driver that is lost');
+  });
+
+  it('a driver that throws: steps after it are skipped, heals applied before it stay in report.heals', async () => {
+    const OLD: ResolvedTarget = { primary: { role: 'button', name: 'Old name' } };
+    const VIA: ResolvedTarget = { primary: { role: 'button', name: 'Ajouter au panier' }, fallback: { testId: 'add' } };
+    const driver = new FakeDriver(TREE, (target) => {
+      if (target === PAY) throw new Error(CLOSED);
+      return target === OLD ? MISSING : target === VIA ? VIA_FALLBACK : FOUND;
+    });
+    const healer: Healer = {
+      // Nothing better for the target its fallback still reaches: a warning. A repair for the one that is gone.
+      heal: async (request) =>
+        request.stepId === 's1'
+          ? { healed: false, reason: 'nothing better on this screen' }
+          : { healed: true, target: CLICK, note: 'the label changed' },
+    };
+
+    const report = await runScenario({
+      resolveTimeoutMs: 0,
+      driver,
+      healer,
+      scenario: scenario([
+        { id: 's1', do: 'add to the cart' },
+        { id: 's2', do: 'add one more' },
+        { id: 's3', do: 'pay' },
+        { id: 's4', do: 'add a third' },
+        { id: 's5', do: 'add a fourth' },
+      ]),
+      resolution: resolution({
+        s1: { actions: [{ kind: 'click', target: VIA }] },
+        s2: { actions: [{ kind: 'click', target: OLD }] },
+        s3: { actions: [{ kind: 'click', target: PAY }] },
+        s4: { actions: [{ kind: 'click', target: CLICK }] },
+        s5: { actions: [{ kind: 'click', target: CLICK }] },
+      }),
+    });
+
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.steps.map((step) => [step.stepId, step.status]),
+      [
+        ['s1', 'passed'],
+        ['s2', 'healed'],
+        ['s3', 'failed'],
+        ['s4', 'skipped'],
+        ['s5', 'skipped'],
+      ],
+    );
+    assert.equal(report.steps[2]?.error, `${NOT_COMPLETED}${CLOSED}`);
+    assert.deepEqual(report.heals, [
+      { stepId: 's2', actionIndex: 0, target: CLICK, note: 'the label changed', degraded: false },
+    ]);
+    assert.equal(report.healCount, 1);
+    assert.deepEqual(report.steps[1]?.healNotes, ['the label changed']);
+    assert.deepEqual(report.steps[0]?.warnings, [FALLBACK_WARNING.web], 'a warning collected before it is kept');
+    assert.equal(driver.acted.length, 2, 'nothing is played after the step that could not be completed');
+    for (const skipped of report.steps.slice(3)) {
+      assert.deepEqual(skipped, { stepId: skipped.stepId, intent: skipped.intent, status: 'skipped', failures: [], durationMs: 0 });
+    }
+  });
+
+  /**
+   * As for a step whose gestures fail after a repair of its own: the step is
+   * reported without it, and nothing of it would be written.
+   */
+  it('a driver that throws: a repair made in the step that could not be completed is dropped with it', async () => {
+    const OLD: ResolvedTarget = { primary: { role: 'button', name: 'Old name' } };
+    class LostAfterTheGesture extends FakeDriver {
+      override async settle(): Promise<void> {
+        if (this.acted.length > 0) throw new Error(CLOSED);
+        return super.settle();
+      }
+    }
+    const driver = new LostAfterTheGesture(TREE, (target) => (target === OLD ? MISSING : FOUND));
+
+    const report = await runScenario({
+      resolveTimeoutMs: 0,
+      driver,
+      healer: new SpyHealer({ healed: true, target: CLICK, note: 'the label changed' }),
+      scenario: scenario([{ id: 's1', do: 'add to the cart' }]),
+      resolution: resolution({ s1: { actions: [{ kind: 'click', target: OLD }] } }),
+    });
+
+    assert.equal(driver.acted.length, 1, 'the repaired gesture was made');
+    assert.equal(report.status, 'failed');
+    assert.equal(report.steps[0]?.error, `${NOT_COMPLETED}${CLOSED}`);
+    assert.equal(report.steps[0]?.healNotes, undefined);
+    assert.deepEqual(report.heals, []);
+  });
+
+  it('a driver that throws: a secret typed earlier is redacted in the driver\'s message', async () => {
+    process.env['QAI_TEST_PASS'] = 'hunter2';
+    try {
+      /** Loses its session after the second gesture, and says what it had typed. */
+      class TellingDriver extends FakeDriver {
+        override async settle(): Promise<void> {
+          await super.settle();
+          if (this.acted.length < 2) return;
+          const [typed] = this.acted;
+          throw new Error(`session lost\nlast value sent: "${typed?.kind === 'fill' ? typed.value : ''}"`);
+        }
+      }
+
+      const report = await runScenario({
+        driver: new TellingDriver(TREE),
+        scenario: scenario([
+          { id: 's1', do: 'sign in with QAI_TEST_PASS' },
+          { id: 's2', do: 'add to the cart' },
+        ]),
+        resolution: resolution({
+          s1: { actions: [{ kind: 'fill', target: CLICK, value: '{{env.QAI_TEST_PASS}}' }] },
+          s2: { actions: [{ kind: 'click', target: CLICK }] },
+        }),
+      });
+
+      assert.equal(report.status, 'failed');
+      assert.equal(report.steps[1]?.error, `${NOT_COMPLETED}session lost last value sent: "[secret]"`);
+      assert.doesNotMatch(JSON.stringify(report), /hunter2/);
+    } finally {
+      delete process.env['QAI_TEST_PASS'];
+    }
+  });
+
+  /**
+   * The message is made fit for a report as a healer's is: on one line, cut
+   * to 300 characters, and worded when nothing can be read from what was
+   * thrown. Whatever is thrown, and whichever call throws it.
+   */
+  it('a driver that throws: the message is bounded, and worded when it cannot be read', async () => {
+    const lostWith = async (thrown: unknown): Promise<string | undefined> => {
+      class ThrowingDriver extends FakeDriver {
+        takePendingDialogs(): number {
+          if (this.acted.length === 2) throw thrown;
+          return 0;
+        }
+      }
+      const report = await threeClicks(new ThrowingDriver(TREE));
+      assert.deepEqual(
+        report.steps.map((step) => step.status),
+        ['passed', 'failed', 'skipped'],
+      );
+      return report.steps[1]?.error;
+    };
+
+    const long = await lostWith(new Error(`<html>\n${'x'.repeat(5000)}`));
+    assert.equal(long, `${NOT_COMPLETED}<html> ${'x'.repeat(293)}…`);
+
+    const unreadable = `${NOT_COMPLETED}the driver or the engine failed without a readable message`;
+    assert.equal(await lostWith(new Error('')), unreadable);
+    assert.equal(await lostWith(undefined), unreadable);
+    assert.equal(await lostWith({}), unreadable);
+    assert.equal(await lostWith('disconnected'), `${NOT_COMPLETED}disconnected`);
+    assert.equal(
+      await lostWith(Object.assign(new Error(''), { code: 'ECONNRESET' })),
+      `${NOT_COMPLETED}ECONNRESET`,
+    );
+    assert.equal(
+      await lostWith(new Error('y'.repeat(300 * 1024))),
+      `${NOT_COMPLETED}the driver or the engine failed with a message of ${300 * 1024} characters, too long to be redacted and shown`,
+    );
+  });
+
+  /**
+   * Nothing in the engine throws once a step has added its report. Should
+   * that ever change, the step must still be reported once, and red: the
+   * push of its report is made to throw here, after it has stored the report.
+   */
+  it('a driver that throws: an error thrown after the step reported itself is not reported twice', async () => {
+    const push = Array.prototype.push;
+    let thrown = 0;
+    Array.prototype.push = function (this: unknown[], ...items: unknown[]): number {
+      const length = push.apply(this, items);
+      const [item] = items;
+      const isStepReport =
+        typeof item === 'object' && item !== null && 'durationMs' in item && 'stepId' in item && item.stepId === 's1';
+      if (isStepReport && thrown === 0) {
+        thrown += 1;
+        throw new Error('late failure');
+      }
+      return length;
+    };
+
+    let report: ScenarioReport;
+    try {
+      report = await threeClicks(new FakeDriver(TREE));
+    } finally {
+      Array.prototype.push = push;
+    }
+
+    assert.equal(thrown, 1);
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.steps.map((step) => [step.stepId, step.status, step.error]),
+      [
+        ['s1', 'failed', `${NOT_COMPLETED}late failure`],
+        ['s2', 'skipped', undefined],
+        ['s3', 'skipped', undefined],
+      ],
+    );
+  });
+
+  it('a driver that throws: what is refused before the first step still rejects', async () => {
+    const driver = new LostDriver('resolve', 1);
+    await assert.rejects(
+      runScenario({
+        driver,
+        scenario: scenario([{ id: 's1', do: 'add to the cart' }]),
+        resolution: { ...resolution({ s1: { actions: [{ kind: 'click', target: CLICK }] } }), platform: 'ios' },
+      }),
+    );
+    assert.deepEqual(driver.calls, { resolve: 0, act: 0, settle: 0, observe: 0 });
+  });
+
   it('marque ignorées les étapes qui suivent un échec', async () => {
     const driver = new FakeDriver(TREE, () => MISSING);
     const report = await runScenario({
@@ -2051,6 +2410,21 @@ describe('runScenario', () => {
         allow: ['', '/api/eleves', 'TypeError'],
       });
       assert.equal(named.status, 'passed');
+    });
+
+    it('a step the driver was lost in carries the failed requests its buffer still holds', async () => {
+      class LosingDriver extends ObservingDriver {
+        override async settle(): Promise<void> {
+          throw new Error('connection lost');
+        }
+      }
+      const report = await parcours(new LosingDriver(TREE, CASSE), undefined);
+
+      assert.equal(report.steps[0]?.status, 'failed');
+      assert.equal(report.steps[0]?.error, 'the step could not be completed: connection lost');
+      assert.deepEqual(report.steps[0]?.network?.map((entry) => entry.url), ['/api/eleves']);
+      assert.deepEqual(report.steps[0]?.consoleErrors, ['TypeError: x is not a function']);
+      assert.equal(report.steps[0]?.screenshot, undefined);
     });
 
     it('n\'attache le diagnostic qu\'aux étapes qui ont cassé', async () => {
