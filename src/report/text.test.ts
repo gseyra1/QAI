@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { ScenarioReport, StepReport } from '../engine/run.ts';
+import type { AppliedHeal, ScenarioReport, StepReport } from '../engine/run.ts';
 import type { SuiteReport } from '../engine/suite.ts';
 import { formatReport, formatSuite } from './text.ts';
 
@@ -38,7 +38,79 @@ function suite(report: ScenarioReport, status: SuiteReport['status'] = 'passed')
   };
 }
 
+function repair(stepId: string): AppliedHeal {
+  return {
+    stepId,
+    actionIndex: 0,
+    target: { primary: { role: 'button', name: 'Pay now' } },
+    note: 'label changed',
+    degraded: false,
+  };
+}
+
+/** A journey whose two repairs let it end green. */
+const HEALED = scenario({
+  scenarioId: 'sign-in',
+  status: 'healed',
+  heals: [repair('s1'), repair('s2')],
+  healCount: 2,
+  steps: [
+    step({ stepId: 's1', status: 'healed', healNotes: ['label changed'] }),
+    step({ stepId: 's2', status: 'healed', healNotes: ['label changed'] }),
+  ],
+});
+
+/**
+ * A journey that failed after three repairs: one in a step that passed with
+ * it, one in the step whose own check then failed, and one in the same step
+ * that the report holds only in `healCount`, as the engine does for a repair
+ * made before a step gives up on a later gesture.
+ */
+const FAILED_AFTER_REPAIRS = scenario({
+  status: 'failed',
+  heals: [repair('s1'), repair('s2')],
+  healCount: 3,
+  steps: [
+    step({ stepId: 's1', status: 'healed', healNotes: ['label changed'] }),
+    step({
+      stepId: 's2',
+      status: 'failed',
+      healNotes: ['label changed'],
+      failures: [{ assertion: 'the order is confirmed', reason: 'no element matches the target' }],
+    }),
+  ],
+});
+
 describe('formatSuite', () => {
+  it('does not say a repair was written when its journey failed', () => {
+    const alone = formatSuite(suite(FAILED_AFTER_REPAIRS, 'failed'));
+
+    // Nothing was written: there is no diff to review.
+    assert.doesNotMatch(alone, /review the resolution diff/);
+    assert.match(alone, /^3 repair\(s\) tried in a journey that failed: not written\.$/m);
+    // The repair itself stays in the report.
+    assert.match(alone, /healed: label changed/);
+
+    // Next to a journey that ended healed: two counts, two lines.
+    const both = formatSuite({
+      status: 'failed',
+      durationMs: 2000,
+      entries: [
+        { scenarioId: 'sign-in', resolutionPath: 'a.json', report: HEALED },
+        { scenarioId: 'checkout', resolutionPath: 'b.json', report: FAILED_AFTER_REPAIRS },
+        { scenarioId: 'search', resolutionPath: 'c.json', report: null, error: 'the browser did not start' },
+      ],
+    });
+    assert.match(both, /^2 repair\(s\): review the resolution diffs before merging\.$/m);
+    assert.match(both, /^3 repair\(s\) tried in a journey that failed: not written\.$/m);
+
+    // A suite that ended healed says nothing of repairs that were not written.
+    const healed = formatSuite(suite(HEALED, 'healed'));
+    assert.match(healed, /^2 repair\(s\): review the resolution diffs before merging\.$/m);
+    assert.doesNotMatch(healed, /not written/);
+    assert.doesNotMatch(healed, /All green\./);
+  });
+
   /**
    * Le rapport n'a jamais déroulé les étapes vertes, et c'est délibéré : cent
    * lignes de succès ne se lisent pas. Mais un avertissement de sentinelle ne
@@ -148,5 +220,21 @@ describe('formatSuite', () => {
 
     assert.match(output, /⊘ s2/);
     assert.doesNotMatch(output, /verification only/);
+  });
+});
+
+describe('formatReport', () => {
+  it('does not say a repair was written when its journey failed', () => {
+    const failed = formatReport(FAILED_AFTER_REPAIRS);
+
+    assert.doesNotMatch(failed, /review the resolution diff/);
+    assert.match(failed, /^3 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.match(failed, /healed: label changed/);
+
+    const healed = formatReport(HEALED);
+    assert.match(healed, /^2 repair\(s\): review the resolution diff before merging\.$/m);
+    assert.doesNotMatch(healed, /not written/);
+
+    assert.doesNotMatch(formatReport(scenario({ steps: [step({ stepId: 's1' })] })), /repair\(s\)/);
   });
 });

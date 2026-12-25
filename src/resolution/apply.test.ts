@@ -161,21 +161,63 @@ describe('repairsToWrite', () => {
     assert.deepEqual(repairsToWrite(items, entries, ENGINE, AT), { writes: [], skipped: [] });
   });
 
-  it("writes this engine's observation only when the journey ends healed", () => {
-    const items = [
-      item('a', 'Old save', 2),
-      item('b', 'Old send', 2),
-      item('c', 'Old send'),
-    ];
+  it('writes nothing for a journey that failed, whatever it repaired, and does not skip it', () => {
+    const items = [item('a', 'Old save', 2), item('b', 'Old send', 2), item('c', 'Old send')];
     const entries = [
       entry('a/x.web.json', [heal('Save draft')], 'healed'),
-      // A step stayed red after the repair: the file keeps its own observation, or none.
+      // A step stayed red after the repair, or the repaired step failed its
+      // own check: the file is left as it is, with or without an observation.
       entry('b/x.web.json', [heal('Send message')], 'failed'),
       entry('c/x.web.json', [heal('Send message')], 'failed'),
     ];
 
-    const { writes } = repairsToWrite(items, entries, ENGINE, AT);
+    const { writes, skipped } = repairsToWrite(items, entries, ENGINE, AT);
 
-    assert.deepEqual(writes.map((write) => write.observation), [ENGINE, 2, null]);
+    assert.deepEqual(writes, [
+      {
+        path: 'a/x.web.json',
+        resolution: resolution('a', 'Save draft', 2, { note: 'renamed to Save draft' }),
+        observation: ENGINE,
+      },
+    ]);
+    // Not skipped: `skipped` makes the command report a repair that should
+    // have been written and was not. Nothing should have been written here.
+    assert.deepEqual(skipped, []);
+  });
+
+  it('does not skip a failed journey that does not line up with its item', () => {
+    const items = [item('a', 'Old save'), item('b', 'Old send')];
+    const swapped = [
+      entry('b/x.web.json', [heal('Send message')], 'failed'),
+      entry('a/x.web.json', [heal('Save draft')], 'failed'),
+      entry('c/x.web.json', [heal('Send message')], 'failed'),
+    ];
+
+    assert.deepEqual(repairsToWrite(items, swapped, ENGINE, AT), { writes: [], skipped: [] });
+  });
+
+  it('writes nothing for a journey that is not healed, even one that passed', () => {
+    // The engine never reports repairs on a journey that passed: a report
+    // that would is not a reason to write.
+    const items = [item('a', 'Old save')];
+    const entries = [entry('a/x.web.json', [heal('Save draft')], 'passed')];
+
+    assert.deepEqual(repairsToWrite(items, entries, ENGINE, AT), { writes: [], skipped: [] });
+  });
+
+  it("writes every healed journey under this engine's observation, whatever its file was observed under", () => {
+    const items = [item('a', 'Old save', 2), item('b', 'Old send')];
+    const entries = [entry('a/x.web.json', [heal('Save draft')]), entry('b/x.web.json', [heal('Send message')])];
+
+    const { writes, skipped } = repairsToWrite(items, entries, ENGINE, AT);
+
+    assert.deepEqual(skipped, []);
+    assert.deepEqual(writes.map((write) => [write.path, write.observation]), [
+      ['a/x.web.json', ENGINE],
+      ['b/x.web.json', ENGINE],
+    ]);
+    // The observation of the write is not the one of the resolution it carries.
+    assert.equal(writes[0]?.resolution.observation, 2);
+    assert.equal(writes[1]?.resolution.observation, undefined);
   });
 });

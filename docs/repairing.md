@@ -1,8 +1,9 @@
 # Self-repair
 
 When a target no longer resolves, `qai run --heal` asks the model to relocate
-it, **verifies the proposal against the application**, then rewrites the
-resolution file. The developer reviews the diff and merges.
+it, **verifies the proposal against the application**, then, once the journey
+has ended healed, rewrites the resolution file. The developer reviews the diff
+and merges.
 
 ```bash
 npm run qai -- run my-journey.qai.yaml \
@@ -73,6 +74,48 @@ diff lines.
 Unlike tools that repair silently in their cloud, the full history of
 adaptations lives in your repo, reviewable and revertible.
 
+## A repair is written only when the journey ends healed
+
+`qai run --heal` rewrites a resolution file when its journey ends `healed`:
+every step went green, some of them with a repair. A journey that ends
+`failed` leaves its file untouched, byte for byte, whatever it repaired on the
+way:
+
+- the repaired step then fails its own check. The proposal was verified
+  against the application, the gesture went through, and the screen it led to
+  is not the one the step expects: nothing says the repair found the right
+  element;
+- a later step fails, on a check or on a repair that could not be made. The
+  earlier repair may be right, but the run that would vouch for it is red.
+
+The repair stays in the report, on the step that made it (`healed: …`), and
+the report counts it apart:
+
+```
+1 repair(s) tried in a journey that failed: not written.
+```
+
+The markdown comment says the same, next to the count of the repairs that were
+written. The count takes in a repair made in a step that then gave up on a
+later gesture, which the report does not list. `--format json` lists the
+repairs of a journey in `heals` whatever its status, and JUnit carries the
+note of a step that passed with a repair whatever became of the journey:
+neither says anything of the file. Read the journey's `status` to know whether
+its repairs were written.
+
+A red run with a repair therefore leaves no diff. Fix what made the journey
+fail and run again: the repair is tried again then, and written when the
+journey ends healed. That has a cost: while the journey stays red, each run
+with `--heal` pays the model call of that repair again.
+
+With `--strict` a journey that ends healed makes the command exit 1, and its
+repairs are written all the same: the exit code blocks the merge, the diff is
+there to be reviewed.
+
+From code, `applyHeals(resolution, report.heals)` returns the repaired
+resolution and does not look at the report's status: apply it only to a report
+whose `status` is `healed`.
+
 ## Guardrails
 
 - **A settle, then lookups every 100 ms for up to 2 s** (`resolveTimeoutMs`)
@@ -125,11 +168,11 @@ repairs made in the earlier steps of the journey are in the report, which
 what any failed step carries: its screenshot, and the failed requests and
 console errors of the step.
 
-A repair made in an earlier step of the same journey is written to the
-resolution file, as for any journey that ends failed after a repair. A repair
-made earlier in the step that fails is not: a step that fails is reported
-without its repairs, and nothing of it is written, as was already the case
-for any step that fails after a repair of its own.
+A repair made in an earlier step of the same journey is in the report, and
+is not written to the resolution file: the journey ends failed, and
+[a repair is written only when the journey ends healed](#a-repair-is-written-only-when-the-journey-ends-healed).
+A repair made earlier in the step that fails is not listed in `heals` either:
+a step that gives up on a gesture is reported without its repairs.
 
 The error's message is redacted with the secrets of the run, put on one line
 and cut to 300 characters: a gateway that answers with an HTML page does not
@@ -161,7 +204,7 @@ journey, which was listed with that error alone.
 |---|---|---|
 | Exit code of `qai run` | 1 | 1 |
 | The journey in the report | an error, no steps | failed, with every step |
-| A repair made in an earlier step of the same journey | lost with the report, file untouched | reported and written |
+| A repair made in an earlier step of the same journey | lost with the report, file untouched | reported, file untouched |
 | `--format junit` | one test case for the journey, `<failure type="error">` | one test case per step, `<failure type="assertion">` on the failed one |
 | Text and markdown | `ERROR`, `execution error` | `FAILED`, `failed` |
 | `runScenario` (Node API) | rejects with the provider's error | resolves to a failed report |

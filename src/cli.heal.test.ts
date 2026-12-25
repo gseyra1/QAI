@@ -145,8 +145,9 @@ export default { name: 'scripted', async complete(request) {
 
 /**
  * A provider that fails during a repair ends the journey red, with exit 1 as
- * before. The journey keeps its report, so what it repaired before the
- * failure is written like the repairs of any journey that ends failed.
+ * before. The journey keeps its report, which holds what it repaired before
+ * the failure; its resolution file is left untouched, like the file of any
+ * journey that ends failed.
  */
 describe('qai run --heal when the provider fails', () => {
   let dir: string;
@@ -265,9 +266,9 @@ export default { name: 'scripted', async complete(request) {
     }
   });
 
-  it('exits 1 and writes the repair made before the provider failed', async () => {
+  it('exits 1, reports the repair made before the provider failed, and writes nothing', async () => {
     for (const strict of [[], ['--strict']]) {
-      stale();
+      const before = stale();
       const { code, out, err } = await qai([
         'run', 'x.qai.yaml', '--base-url', baseUrl, '--heal', '--provider', provider('half.mjs', 1),
         '--format', 'json', '--out', 'half.json', ...strict,
@@ -280,20 +281,13 @@ export default { name: 'scripted', async complete(request) {
         report.entries[0]?.report?.steps.map((step) => [step.stepId, step.status]),
         [['save', 'healed'], ['send', 'failed']],
       );
+      // The repair of the first step is in the report, and nowhere else.
       assert.deepEqual(report.entries[0]?.report?.heals.map((heal) => heal.stepId), ['save']);
+      assert.match(out, /healed: renamed from Old save/);
+      assert.match(out, /^1 repair\(s\) tried in a journey that failed: not written\.$/m);
+      assert.doesNotMatch(out, /review the resolution diff/);
 
-      const written = (JSON.parse(readFileSync(resolutionPath, 'utf8')) as Written).steps;
-      assert.deepEqual(written['save']?.actions, [
-        { kind: 'navigate', to: '/' },
-        { kind: 'click', target: { primary: { role: 'button', name: 'Save draft' } } },
-      ]);
-      assert.equal(written['save']?.healNote, 'renamed from Old save');
-      assert.deepEqual(
-        written['send']?.actions,
-        [{ kind: 'click', target: { primary: { role: 'button', name: 'Old send' } } }],
-        'the step whose repair failed keeps its target',
-      );
-      assert.equal(written['send']?.healedAt, null);
+      assert.equal(readFileSync(resolutionPath, 'utf8'), before, 'the resolution file is untouched');
     }
   });
 

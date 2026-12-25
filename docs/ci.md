@@ -79,7 +79,9 @@ The engine never writes to disk: it returns bytes and a name, the caller decides
 
 `heal` needs a model provider: the `provider` input, or the `provider` key of your `qai.config.json`. Its API key comes from the job's environment. Without either, the run exits 1 with `--heal requires --provider`.
 
-Repaired resolutions are rewritten in the runner's working copy. What you do with them is up to you: commit them to the PR branch, or publish them as an artifact. The comment flags the repair; the diff is in the rewritten file. Add `strict: 'true'` if a repair should block the merge instead of passing.
+Repaired resolutions are rewritten in the runner's working copy. What you do with them is up to you: commit them to the PR branch, or publish them as an artifact. The comment flags the repair; the diff is in the rewritten file. Add `strict: 'true'` if a repair should block the merge instead of passing: the job fails, and the repaired file is written all the same.
+
+Only a journey that ends healed is rewritten. A journey that fails leaves its resolution file untouched, whatever it repaired before failing: a red job never leaves a repair to commit. The comment counts those repairs on a line of their own (`N repair(s) tried in a journey that failed: not written.`), and each is tried again, and its model call paid again, on every run while the journey stays red. See [repairing.md](repairing.md#a-repair-is-written-only-when-the-journey-ends-healed).
 
 ## Protecting the checks
 
