@@ -122,18 +122,50 @@ journey that loads is played with everything its file says.
 | `expect` | a non-empty string, or a non-empty list of them |
 | `capture` | a map of at least one name to a string |
 
-The message names the step and the field, and shows what it found:
+The message names the step and the field, and says what it found:
 
 ```
 step "s7": "only" must be a non-empty list of web, mobile, ios, android — got "wbe"
 scenario: "tags" must be a list of strings — got "critical", which is not a list
+scenario: "tags" must be a list of strings — got 2026, a number: quote it to write a string
+given: "state" must be a string — got a map
 ```
+
+A text, a number or a boolean is shown, a text cut after 80 characters. A
+list or a map is only named (`a list`, `an empty map`), never written out.
 
 Left out instead, each of these fields changes what is played without a word:
 `only: [wbe]` keeps the step off every platform, `only: web` plays it on all
 of them, `tags: critical` is never selected by `--tags`, `given: anonymous`
 plays the journey without its state. A key with nothing after it (`tags:`) is
 YAML's null, and is refused like any other mistyped value: remove the key.
+
+One item of the wrong kind refuses the whole list, although its other items
+would have applied: `only: [web, Mobile]`, `tags: [smoke, 2026]`.
+
+What YAML reads is what counts, not what the line looks like:
+
+- `2026`, `1.0` and `true` are a number and a boolean, not strings. Quote
+  them where a string is expected: `tags: ["2026"]`, `- id: "1"`.
+- A ` #` after a space starts a comment: `expect: the list shows order #1042`
+  is read as `the list shows order`, a weaker check than the one written, and
+  nothing can tell. Quote a text that holds ` #`:
+  `expect: "the list shows order #1042"`. Quote one that holds `: ` too,
+  which the YAML parser refuses unquoted.
+- A key written twice in the same map (`expect:` twice in a step), a second
+  document after `---` and a tab used as indentation are refused: of two
+  `expect`, neither is kept in place of the other.
+
+Three shapes load and do not do what they may seem to:
+
+- `platforms: []` is not "no restriction": it keeps the journey off every
+  platform, and the CLI reports it as skipped. Remove the key to target all
+  of them.
+- A tag holds no comma. `--tags` splits what it is given on commas, so the
+  single item `- critical, smoke` is one tag that no `--tags` value can
+  name: the journey is left out of every selection. Write one item per tag.
+- A step whose `only` shares no platform with the scenario's `platforms`
+  (`platforms: [web]` and `only: [ios]`) is never played.
 
 The schema also restricts the characters of the scenario id and of step ids.
 The loader does not apply those two patterns yet: keep to them.
@@ -244,12 +276,14 @@ Two mechanisms, both **explicit and visible in review**:
     only: [web]
 ```
 
-Both are lists of `web`, `mobile`, `ios` and `android` (`mobile` covers the
-two others), and `only` names at least one. A platform QAI does not know, or
-`only: web` written without its brackets, stops the load.
+`per_platform` is a map: its keys are among `web`, `mobile`, `ios` and
+`android` (`mobile` covers `ios` and `android`), and it holds at least one.
+`only` is a list of the same four names, and names at least one. A platform
+QAI does not know, or `only: web` written without its brackets, stops the
+load.
 
-A scenario-level `platforms: [web]` keeps the whole journey off other
-platforms. A journey with no step for the platform being run — through
+A scenario-level `platforms: [web]`, a list of the same names, keeps the
+whole journey off other platforms. A journey with no step for the platform being run — through
 `platforms`, or `only` on every step — is skipped by the CLI, which says so,
 never counted as passed: played, it would only skip steps and end green.
 

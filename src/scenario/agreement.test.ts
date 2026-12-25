@@ -90,6 +90,25 @@ const REFUSED_BY_THE_LOADER_ALONE: string[] = [
   '/steps/0/capture name "n"',
 ];
 
+/**
+ * Valid documents the mutations never reach. Each mutation changes one thing
+ * in a base document whose first step holds every field at once, so none of
+ * them is a step that only acts, only verifies or only captures, nor a
+ * scenario without its optional fields: a loader that refused one of those
+ * would agree with the schema on every mutation.
+ */
+const MINIMAL: Record<string, Json> = {
+  'no optional field, a step that only acts': { id: 'a', title: 't', steps: [{ id: 's1', do: 'act' }] },
+  'a step that only acts per platform': { id: 'a', title: 't', steps: [{ id: 's1', per_platform: { web: 'click' } }] },
+  'a step that only verifies': { id: 'a', title: 't', steps: [{ id: 's1', expect: 'the page is shown' }] },
+  'a step that only verifies, as a list': { id: 'a', title: 't', steps: [{ id: 's1', expect: ['the page is shown'] }] },
+  'a step that only captures': { id: 'a', title: 't', steps: [{ id: 's1', capture: { price: 'the price' } }] },
+  'a step restricted to one platform': { id: 'a', title: 't', steps: [{ id: 's1', do: 'act', only: ['android'] }] },
+  'empty optional containers': { id: 'a', title: 't', tags: [], platforms: [], given: {}, steps: [{ id: 's1', do: 'act' }] },
+  'a state alone': { id: 'a', title: 't', given: { state: 'anonymous' }, steps: [{ id: 's1', do: 'act' }] },
+  'fixtures alone': { id: 'a', title: 't', given: { fixtures: [] }, steps: [{ id: 's1', do: 'act' }] },
+};
+
 /** One value of each JSON type, containers both empty and not. */
 const TYPE_SAMPLES: Json[] = ['x', 42, true, null, [], ['x'], {}, { x: 'x' }];
 
@@ -158,6 +177,18 @@ function changed(doc: Json, path: Path, change: (value: Json) => Json): Json {
   return copy;
 }
 
+/**
+ * A pattern is only tried by the fixed strings: one that none of them breaks
+ * would be a rule of the schema no mutation tests.
+ */
+function assertBreakable(pattern: string, candidates: string[], at: string): void {
+  const rule = new RegExp(pattern, 'u');
+  assert.ok(
+    candidates.some((candidate) => !rule.test(candidate)),
+    `${at}: none of the strings tried breaks the pattern ${pattern}, add one that does`,
+  );
+}
+
 /** A plausible typo: the second and third letters swapped (`web` → `wbe`). */
 function misspelled(value: string): string {
   return value.length < 3 ? `${value}x` : `${value[0]}${value[2]}${value[1]}${value.slice(3)}`;
@@ -220,6 +251,7 @@ function mutationsOf(schema: Node): { mutations: Mutation[]; visited: Set<string
 
     if (typeof value === 'string') {
       for (const candidate of STRINGS) if (candidate !== value) replace(path, 'string', candidate);
+      if (typeof node['pattern'] === 'string') assertBreakable(node['pattern'], STRINGS, at);
       if (typeof node['minLength'] === 'number') replace(path, 'minLength', value.slice(0, node['minLength'] - 1));
     }
     if (Array.isArray(node['enum'])) {
@@ -233,6 +265,11 @@ function mutationsOf(schema: Node): { mutations: Mutation[]; visited: Set<string
     if (Array.isArray(value)) {
       replace(path, 'empty', []);
       replace(path, 'items', [42]);
+      // The list written without its brackets: its first item in its place.
+      // It is taken from the document, not from the samples, so that it is a
+      // value the items allow: a loader that wraps a lone value into a list
+      // accepts `only: web`, and still refuses `only: x`.
+      add(path, 'unwrapped', value[0], changed(BASE, path, (list) => (list as Json[])[0] as Json));
       add(path, 'extra-item', 42, changed(BASE, path, (list) => [...(list as Json[]), 42]));
       add(path, 'duplicate-item', 0, changed(BASE, path, (list) => [...(list as Json[]), clone((list as Json[])[0] as Json)]));
       if (typeof node['minItems'] === 'number') replace(path, 'minItems', value.slice(0, node['minItems'] - 1));
@@ -247,7 +284,18 @@ function mutationsOf(schema: Node): { mutations: Mutation[]; visited: Set<string
         if (!Object.hasOwn(value, name)) withEntry(path, 'name', name, first);
       }
       if (node['additionalProperties'] === false) withEntry(path, 'unknown-key', 'zzz', 'x');
-      if (node['propertyNames'] !== undefined) visited.add(`${at}/propertyNames`);
+      if (node['propertyNames'] !== undefined) {
+        // The names tried are a fixed list: all this walk can do with a rule on
+        // names is check that it is a pattern, and that the list breaks it.
+        const names = node['propertyNames'] as Node;
+        visited.add(`${at}/propertyNames`);
+        assert.deepEqual(
+          Object.keys(names).filter((keyword) => keyword !== 'description'),
+          ['pattern'],
+          `${at}/propertyNames: a keyword this walk does not know, teach it before trusting the test`,
+        );
+        assertBreakable(names['pattern'] as string, NAMES, `${at}/propertyNames`);
+      }
       for (const name of (node['required'] ?? []) as string[]) without(path, 'required', [name]);
       for (const name of Object.keys(properties)) {
         // A field the base document does not use is a field nothing mutates.
@@ -355,6 +403,7 @@ describe('scenario loader and published schema', () => {
     const demonstrated = [
       '/steps/0/only/0 enum "wbe"',
       '/steps/0/only type "x"',
+      '/steps/0/only unwrapped "web"',
       '/steps/0/only empty []',
       '/steps/0/capture type ["x"]',
       '/steps/0/capture empty {}',
@@ -363,11 +412,14 @@ describe('scenario loader and published schema', () => {
       '/steps/0/capture/price type 42',
       '/platforms/0 enum "wbe"',
       '/platforms type "x"',
+      '/platforms unwrapped "web"',
       '/tags type "x"',
+      '/tags unwrapped "critical-path"',
       '/tags items [42]',
       '/given type "x"',
       '/given/state type 42',
       '/given/fixtures type "x"',
+      '/given/fixtures unwrapped "standard-catalogue"',
       '/given/fixtures items [42]',
       '/title minLength ""',
     ];
@@ -398,6 +450,15 @@ describe('scenario loader and published schema', () => {
       .sort();
     assert.deepEqual(refused, [...REFUSED_BY_THE_LOADER_ALONE].sort());
     assert.ok(verdicts.filter((verdict) => verdict.schemaAccepts).length >= 100);
+  });
+
+  it('loads the smallest valid documents: a step that only acts, only verifies or only captures', async () => {
+    const { validate } = await judged();
+    for (const [label, doc] of Object.entries(MINIMAL)) {
+      assert.equal(validate(doc), true, `${label}: ${JSON.stringify(validate.errors)}`);
+      assert.equal(refusal(doc), null, label);
+      assert.deepEqual(parseScenario(stringify(doc)), doc, label);
+    }
   });
 
   /**

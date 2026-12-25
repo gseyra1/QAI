@@ -22,8 +22,16 @@ export class ScenarioError extends Error {
  */
 const YAML_BOOLEAN_KEYS = new Set(['true', 'false', 'on', 'off', 'yes', 'no', 'y', 'n']);
 
+/**
+ * A map as YAML writes one: a plain object. A collection written with an
+ * explicit tag (`!!omap`, `!!set`) or a `!!timestamp` is an object too, but
+ * none of its entries is an own key: read as a map, `given: !!omap [state: x]`
+ * would pass every check as an empty block and lose its state.
+ */
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 /** Un texte qui dit quelque chose : ni vide, ni fait que de blancs. */
@@ -80,25 +88,69 @@ function assertKnownKeys(
  * was given, untouched, once it is known to have the shape.
  */
 
-/** A value as a message shows it: as it would be written in JSON, kept short. */
+/** The longest text a message quotes, in characters. */
+const LONGEST_SHOWN = 80;
+
+/**
+ * Characters a terminal does not draw, or draws as a change of direction or a
+ * line break, and that JSON leaves as they are: DEL and the C1 controls, the
+ * soft hyphen, zero-width characters, line and paragraph separators, the
+ * bidirectional controls.
+ */
+const UNSEEN = /[\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+/**
+ * What a message says it found.
+ *
+ * A scalar is shown as JSON writes it, since it is the diagnosis (`"wbe"`
+ * where `web` was meant); a text is cut on a whole character and stays on one
+ * line. A list or a map is only named: its content is not what is wrong, a
+ * file may hold under the wrong key something that has no place in a log,
+ * and a YAML alias can make it contain itself.
+ */
 function shown(value: unknown): string {
-  const text = typeof value === 'number' ? String(value) : JSON.stringify(value) ?? String(value);
-  return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+  if (typeof value === 'string') {
+    const characters = [...value];
+    const kept = characters.length > LONGEST_SHOWN ? `${characters.slice(0, LONGEST_SHOWN).join('')}…` : value;
+    return JSON.stringify(kept).replace(UNSEEN, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  }
+  if (value === null || value === undefined) return 'null';
+  if (typeof value !== 'object') return String(value);
+  if (Array.isArray(value)) return value.length === 0 ? 'an empty list' : 'a list';
+  if (isRecord(value)) return Object.keys(value).length === 0 ? 'an empty map' : 'a map';
+  return 'a value written with a YAML tag';
 }
 
-/** What a message says it got: the first item that does not belong, or the value that is not a list. */
-function offending(value: unknown, belongs: (item: unknown) => boolean): string | null {
+/**
+ * The same, where a text was expected. YAML reads `2026`, `1.0` or `true` as
+ * a number or a boolean, and the value shown is the one it read, not the one
+ * that was written: the message says which, and what to do about it.
+ */
+function shownInsteadOfText(value: unknown): string {
+  if (typeof value !== 'number' && typeof value !== 'boolean') return shown(value);
+  return `${shown(value)}, a ${typeof value}: quote it to write a string`;
+}
+
+/**
+ * What a message says it got in place of a list: the value that is not one,
+ * or its first item that does not belong. `null` when every item belongs.
+ */
+function offending(value: unknown, belongs: (item: unknown) => boolean, items: 'text' | 'names'): string | null {
   if (!Array.isArray(value)) {
-    return typeof value === 'string' ? `${shown(value)}, which is not a list` : shown(value);
+    return typeof value === 'string' ? `got ${shown(value)}, which is not a list` : `got ${shown(value)}`;
   }
   const index = value.findIndex((item) => !belongs(item));
-  return index === -1 ? null : shown(value[index]);
+  if (index === -1) return null;
+  const item: unknown = value[index];
+  // Said to be an item: "must be a list — got a list" would contradict itself.
+  if (typeof item === 'object' && item !== null) return `got an item that is ${shown(item)}`;
+  return `got ${items === 'text' ? shownInsteadOfText(item) : shown(item)}`;
 }
 
 function stringList(value: unknown, where: string, field: string, path: string): string[] {
-  const got = offending(value, (item) => typeof item === 'string');
+  const got = offending(value, (item) => typeof item === 'string', 'text');
   if (got !== null) {
-    throw new ScenarioError(`${where}: "${field}" must be a list of strings — got ${got}`, path);
+    throw new ScenarioError(`${where}: "${field}" must be a list of strings — ${got}`, path);
   }
   return value as string[];
 }
@@ -111,10 +163,11 @@ function platformList(
   size: 'non-empty' | 'any',
 ): TargetPlatform[] {
   const got =
-    offending(value, isPlatform) ?? (size === 'non-empty' && (value as unknown[]).length === 0 ? '[]' : null);
+    offending(value, isPlatform, 'names') ??
+    (size === 'non-empty' && (value as unknown[]).length === 0 ? `got ${shown(value)}` : null);
   if (got !== null) {
     throw new ScenarioError(
-      `${where}: "${field}" must be a ${size === 'non-empty' ? 'non-empty ' : ''}list of ${TARGET_PLATFORMS.join(', ')} — got ${got}`,
+      `${where}: "${field}" must be a ${size === 'non-empty' ? 'non-empty ' : ''}list of ${TARGET_PLATFORMS.join(', ')} — ${got}`,
       path,
     );
   }
@@ -146,7 +199,10 @@ function captureMap(value: unknown, id: string, path: string): Record<string, st
       );
     }
     if (typeof description !== 'string') {
-      throw new ScenarioError(`step "${id}": capture.${name} must be a string — got ${shown(description)}`, path);
+      throw new ScenarioError(
+        `step "${id}": capture.${name} must be a string — got ${shownInsteadOfText(description)}`,
+        path,
+      );
     }
   }
   return value as Record<string, string>;
@@ -159,7 +215,7 @@ function givenBlock(value: unknown, path: string): Given {
   assertKnownKeys(value, GIVEN_KEYS, 'given', path);
   if (value['fixtures'] !== undefined) stringList(value['fixtures'], 'given', 'fixtures', path);
   if (value['state'] !== undefined && typeof value['state'] !== 'string') {
-    throw new ScenarioError(`given: "state" must be a string — got ${shown(value['state'])}`, path);
+    throw new ScenarioError(`given: "state" must be a string — got ${shownInsteadOfText(value['state'])}`, path);
   }
   return value as Given;
 }
@@ -188,7 +244,11 @@ function parseStep(value: unknown, index: number, path: string): Step {
     typeof id === 'string' && id.length > 0 ? `step "${id}"` : `step ${index}`,
     path,
   );
-  if (typeof id !== 'string' || id.length === 0) {
+  // An id of another type is not an absent id: `- id: 1` is a number to YAML.
+  if (id !== undefined && typeof id !== 'string') {
+    throw new ScenarioError(`step ${index}: "id" must be a string — got ${shownInsteadOfText(id)}`, path);
+  }
+  if (id === undefined || id.length === 0) {
     throw new ScenarioError(`step ${index} has no id`, path);
   }
   // The step id keys its resolution, and a resolution refuses this key: the
@@ -282,7 +342,18 @@ function parseStep(value: unknown, index: number, path: string): Step {
 export function parseScenario(raw: string, path = '<inline>'): Scenario {
   assertNoBooleanKeys(raw, path);
 
-  const doc: unknown = parse(raw);
+  /**
+   * What the YAML parser refuses is a refusal of the file like any other, and
+   * is reported the same way, with the file: a key written twice in one map
+   * (neither wins: the second `expect` would replace the first without a
+   * word), a second document after `---`, a tab as indentation.
+   */
+  let doc: unknown;
+  try {
+    doc = parse(raw);
+  } catch (error) {
+    throw new ScenarioError((error instanceof Error ? error.message : String(error)).trimEnd(), path);
+  }
   if (!isRecord(doc)) throw new ScenarioError('the document is empty or malformed', path);
   assertKnownKeys(doc, SCENARIO_KEYS, 'scenario', path);
   const given = doc['given'] === undefined ? undefined : givenBlock(doc['given'], path);
@@ -291,10 +362,13 @@ export function parseScenario(raw: string, path = '<inline>'): Scenario {
   const title = doc['title'];
   const steps = doc['steps'];
 
-  if (typeof id !== 'string') throw new ScenarioError('missing id', path);
+  if (id === undefined) throw new ScenarioError('missing id', path);
+  if (typeof id !== 'string') {
+    throw new ScenarioError(`scenario: "id" must be a string — got ${shownInsteadOfText(id)}`, path);
+  }
   if (title === undefined) throw new ScenarioError('missing title', path);
   if (typeof title !== 'string' || title === '') {
-    throw new ScenarioError(`scenario: "title" must be a non-empty string — got ${shown(title)}`, path);
+    throw new ScenarioError(`scenario: "title" must be a non-empty string — got ${shownInsteadOfText(title)}`, path);
   }
   if (!Array.isArray(steps) || steps.length === 0) {
     throw new ScenarioError('missing or empty steps', path);
