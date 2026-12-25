@@ -1,0 +1,3 @@
+# Files published with earlier releases, kept byte for byte (see
+# fixtures/compat/README.md): no end-of-line conversion, no whitespace fixing.
+fixtures/compat/** -text -whitespace
