@@ -889,11 +889,11 @@ steps:
   });
 
   /**
-   * Une recherche saisie sans Entrée laisse l'écran d'avant, et la phase B, qui
-   * ne propose plus de gestes, n'a plus qu'à affaiblir l'attente ou à échouer.
-   * Le pilote iOS joue Entrée comme le web : la règle vaut partout.
+   * A search typed without Enter leaves the earlier screen, and phase B, which
+   * proposes no gestures, can only weaken the expectation or fail. The iOS
+   * driver plays Enter as the web one does: the rule holds on every platform.
    */
-  it('dit partout qu\'une saisie ne soumet rien', async () => {
+  it('says on every platform that typing is not submitting', async () => {
     for (const platform of ['web', 'ios'] as const) {
       const request = await requestFor(platform);
       assert.match(request.system ?? '', /Typing is not submitting/);
