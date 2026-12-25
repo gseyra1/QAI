@@ -1344,12 +1344,12 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
    * before the first step still throws, above: it describes no step.
    *
    * No screenshot is attempted: the driver just failed. A repair made in that
-   * step is dropped with it, and no longer counted.
+   * step is dropped from `heals` with it; it stays counted in `healCount`,
+   * like any repair tried in a journey that failed, which writes none.
    */
   for (const step of scenario.steps) {
     const began = Date.now();
     const reported = steps.length;
-    const healsBefore = context.healCount;
     const appliedBefore = applied.length;
     stepSoFar = { observed: NO_OBSERVATIONS, warnings: [] };
     try {
@@ -1360,7 +1360,6 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       const failure = `the step could not be completed: ${thrownLine(error, secrets, 'the driver or the engine')}`;
       const own = steps[reported];
       if (own === undefined) {
-        context.healCount = healsBefore;
         applied.length = appliedBefore;
         const report: StepReport = {
           stepId: step.id,

@@ -1374,9 +1374,9 @@ describe('runScenario', () => {
 
   /**
    * As for a step whose gestures fail after a repair of its own: the step is
-   * reported without it, and nothing of it would be written.
+   * reported without it, and the repair, tried and paid, is still counted.
    */
-  it('a driver that throws: a repair made in the step that could not be completed is dropped with it', async () => {
+  it('a driver that throws: a repair made in the step that could not be completed is dropped from heals and counted', async () => {
     const OLD: ResolvedTarget = { primary: { role: 'button', name: 'Old name' } };
     class LostAfterTheGesture extends FakeDriver {
       override async settle(): Promise<void> {
@@ -1399,7 +1399,7 @@ describe('runScenario', () => {
     assert.equal(report.steps[0]?.error, `${NOT_COMPLETED}${CLOSED}`);
     assert.equal(report.steps[0]?.healNotes, undefined);
     assert.deepEqual(report.heals, []);
-    assert.equal(report.healCount, 0, 'a repair that is dropped is not counted: nothing says it was written');
+    assert.equal(report.healCount, 1, 'the repair was tried, as when a gesture fails after it');
   });
 
   it('a driver that throws: a secret typed earlier is redacted in the driver\'s message', async () => {
@@ -1621,8 +1621,12 @@ describe('runScenario', () => {
         this.#forever = forever;
       }
 
+      /** The index of the step being played at each call, by call number. */
+      readonly owners: number[] = [];
+
       #call(_name: Call): void {
         this.count += 1;
+        this.owners[this.count] = playing;
         if (this.count === this.#at || (this.#forever && this.thrownAt !== null)) {
           this.thrownAt ??= this.count;
           throw new Error(CLOSED);
@@ -1661,19 +1665,36 @@ describe('runScenario', () => {
     }
 
     const ids = ['s1', 's2', 's3', 's4'];
-    const play = (driver: CountingDriver): Promise<ScenarioReport> =>
-      runScenario({
+    /** The index of the step the engine is playing, read by the driver at each call. */
+    let playing = -1;
+    const journey = (): Scenario['steps'] => {
+      const steps: Scenario['steps'] = [
+        { id: 's1', do: 'add to the cart' },
+        { id: 's2', do: 'add one more', expect: 'no error is shown' },
+        { id: 's3', expect: 'no call fails' },
+        { id: 's4', do: 'pay', expect: 'the cart shows 1' },
+      ];
+      Object.defineProperty(steps, Symbol.iterator, {
+        value: function* () {
+          for (const [index, step] of steps.entries()) {
+            playing = index;
+            yield step;
+          }
+        },
+      });
+      return steps;
+    };
+    let healer = new SpyHealer({ healed: true, target: CLICK, note: 'the label changed' });
+    const play = (driver: CountingDriver): Promise<ScenarioReport> => {
+      playing = -1;
+      healer = new SpyHealer({ healed: true, target: CLICK, note: 'the label changed' });
+      return runScenario({
         driver,
         resolveTimeoutMs: 0,
         assertTimeoutMs: 20,
-        healer: new SpyHealer({ healed: true, target: CLICK, note: 'the label changed' }),
+        healer,
         watchdogs: { requestFailures: 'fail' },
-        scenario: scenario([
-          { id: 's1', do: 'add to the cart' },
-          { id: 's2', do: 'add one more', expect: 'no error is shown' },
-          { id: 's3', expect: 'no call fails' },
-          { id: 's4', do: 'pay', expect: 'the cart shows 1' },
-        ]),
+        scenario: scenario(journey()),
         resolution: resolution({
           s1: { actions: [{ kind: 'click', target: OLD }] },
           s2: {
@@ -1687,6 +1708,7 @@ describe('runScenario', () => {
           },
         }),
       });
+    };
 
     const control = new CountingDriver(0, false);
     const healthy = await play(control);
@@ -1695,6 +1717,11 @@ describe('runScenario', () => {
       ['healed', 'passed', 'passed', 'passed'],
     );
     assert.ok(control.count > 10);
+    assert.deepEqual(
+      [...new Set(control.owners.slice(1))],
+      [0, 1, 2, 3],
+      'every step calls the driver, in order, and only while it is played',
+    );
 
     for (const forever of [false, true]) {
       for (let at = 1; at <= control.count; at += 1) {
@@ -1705,7 +1732,19 @@ describe('runScenario', () => {
         assert.equal(report.status, 'failed', label);
         assert.deepEqual(report.steps.map((step) => step.stepId), ids, label);
         const lost = report.steps.findIndex((step) => step.status === 'failed');
-        assert.ok(lost >= 0, label);
+        assert.equal(lost, control.owners[at], `${label}: the step that made that call failed`);
+        assert.deepEqual(
+          report.steps.slice(0, lost).map((step) => step.status),
+          healthy.steps.slice(0, lost).map((step) => step.status),
+          `${label}: the steps before it end as they did`,
+        );
+        assert.equal(report.steps[lost]?.healNotes, undefined, label);
+        assert.deepEqual(
+          report.heals,
+          healthy.heals.filter((heal) => ids.indexOf(heal.stepId) < lost),
+          `${label}: the repairs of the steps before it are reported, not the one of that step`,
+        );
+        assert.equal(report.healCount, healer.calls.length, `${label}: every repair tried is counted`);
         assert.ok(
           report.steps.slice(lost + 1).every((step) => step.status === 'skipped'),
           `${label}: the steps after it are skipped`,

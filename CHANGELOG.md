@@ -622,12 +622,12 @@ a stray key: regenerate them.
     `failed` and show the step that failed (with any step that was repaired
     or carries a warning), where they said `ERROR` and `execution error`;
     `--json` and `--format junit` carry every step.
-  - A repair made in an earlier step of the journey is reported, and written
-    to the resolution file by `--heal`, as for any journey that ends failed
-    after a repair; 0.6.0 left the file untouched, because the report was
-    lost. A repair made in the step that could not be completed is dropped
-    with it: it is not in `heals`, not counted in `healCount`, and not
-    written.
+  - A repair made in an earlier step of the journey is now reported (`heals`,
+    `healNotes`), where 0.6.0 lost it with the report. It is not written: the
+    resolution file stays untouched, as in 0.6.0, like the file of any
+    journey that ends failed. A repair made in the step that could not be
+    completed is dropped with it: it is not in `heals`, and it is counted in
+    `healCount` like any repair tried in a journey that failed.
   - The message is redacted with the secrets of the run, put on one line and
     cut to 300 characters, never inside a `[secret]` mask; a message over 256
     KiB is not shown, and one that cannot be read is worded `the driver or

@@ -424,10 +424,12 @@ is the failure of that step, not of the run:
 - the step is `failed`, with no assertion failure and the error
   `the step could not be completed: <the error's message>`;
 - the steps played before it keep their reports and their warnings, and the
-  repairs they made stay in `heals`: `qai run --heal` writes them, as for any
-  journey that ends failed after a repair. A repair made in the step that
-  could not be completed is dropped with it: it is not in `heals`, not
-  counted in `healCount`, and not written;
+  repairs they made stay in `heals`: reported, not written, since
+  `qai run --heal` writes only a journey that ends healed (see
+  [repairing.md](repairing.md#a-repair-is-written-only-when-the-journey-ends-healed)).
+  A repair made in the step that could not be completed is dropped with it:
+  it is not in `heals`, and it is counted in `healCount` like any repair
+  tried in a journey that failed;
 - the steps after it are `skipped`: none of them calls the driver;
 - `runScenario` resolves to that report. No screenshot is attempted, since
   the driver just failed. The step carries the failed requests and console
