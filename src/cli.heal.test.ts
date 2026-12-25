@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { OBSERVATION_VERSION } from './resolution/types.ts';
+
+const run = promisify(execFile);
+const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
+
+interface Written {
+  steps: Record<string, { actions: unknown[]; assertions?: Record<string, unknown>; healedAt: string | null; healNote?: string }>;
+}
+
+/**
+ * A repair is a diff a developer reviews in a versioned file. Written from
+ * another journey's resolution, it replaces that file's steps with steps the
+ * journey never had: the review diff shows a rewrite nobody asked for, and
+ * the next replay runs the wrong journey.
+ */
+describe('qai run --heal on several journeys', () => {
+  let dir: string;
+  let server: Server;
+  let baseUrl: string;
+
+  const qai = async (args: string[]): Promise<{ code: number; out: string; err: string }> => {
+    try {
+      const { stdout, stderr } = await run(process.execPath, [CLI, ...args], { cwd: dir });
+      return { code: 0, out: stdout, err: stderr };
+    } catch (error) {
+      const failed = error as { code?: number; stdout?: string; stderr?: string };
+      return { code: failed.code ?? -1, out: failed.stdout ?? '', err: failed.stderr ?? '' };
+    }
+  };
+
+  /** One journey per directory, all under the same id: one step, a stale button name. */
+  const journey = (folder: string, stale: string, expectation: string, shown: string): string => {
+    mkdirSync(join(dir, folder, '.qai', 'resolutions'), { recursive: true });
+    writeFileSync(
+      join(dir, folder, 'x.qai.yaml'),
+      `id: x\ntitle: Journey of ${folder}\nsteps:\n  - id: act\n    do: press the button\n    expect: ${expectation}\n`,
+    );
+    const path = join(dir, folder, '.qai', 'resolutions', 'x.web.json');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 2,
+        observation: OBSERVATION_VERSION,
+        scenario: 'x',
+        platform: 'web',
+        recordedAt: '2026-01-01T00:00:00Z',
+        steps: {
+          act: {
+            actions: [
+              { kind: 'navigate', to: '/' },
+              { kind: 'click', target: { primary: { role: 'button', name: stale } } },
+            ],
+            assertions: { [expectation]: { check: 'visible', target: { role: 'button', name: shown } } },
+            healedAt: null,
+          },
+        },
+      }),
+    );
+    return path;
+  };
+
+  const read = (path: string): Written => JSON.parse(readFileSync(path, 'utf8')) as Written;
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'qai-heal-journeys-'));
+    // A scripted provider, no network: it relocates the target it is shown as failing.
+    writeFileSync(
+      join(dir, 'provider.mjs'),
+      `const RENAMED = { 'Old save': 'Save draft', 'Old send': 'Send message' };
+export default { name: 'scripted', async complete(request) {
+  const text = request.messages[0].content[0].text;
+  const failing = JSON.parse(/^Target that no longer works: (.*)$/m.exec(text)[1]);
+  return { output: { target: { primary: { role: 'button', name: RENAMED[failing.name] } }, note: 'renamed from ' + failing.name },
+    usage: { inputTokens: 1, outputTokens: 1 } };
+} };\n`,
+    );
+    server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(
+        '<!doctype html><html lang="en"><body>' +
+          '<button type="button">Save draft</button><button type="button">Send message</button>' +
+          '</body></html>',
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('two journeys with one id, in two directories, are each repaired from their own file', async () => {
+    const a = journey('a', 'Old save', 'the draft can be saved', 'Save draft');
+    const b = journey('b', 'Old send', 'the message can be sent', 'Send message');
+
+    const { code, out, err } = await qai([
+      'run', 'a', 'b', '--base-url', baseUrl, '--heal', '--provider', './provider.mjs', '--workers', '1',
+    ]);
+    assert.equal(code, 0, `${out}\n${err}`);
+
+    const writtenA = read(a).steps;
+    const writtenB = read(b).steps;
+
+    // Each file keeps its own step: its own check, and its own repaired target.
+    assert.deepEqual(Object.keys(writtenB), ['act']);
+    assert.deepEqual(writtenB['act']?.assertions, {
+      'the message can be sent': { check: 'visible', target: { role: 'button', name: 'Send message' } },
+    });
+    assert.deepEqual(writtenB['act']?.actions, [
+      { kind: 'navigate', to: '/' },
+      { kind: 'click', target: { primary: { role: 'button', name: 'Send message' } } },
+    ]);
+    assert.equal(writtenB['act']?.healNote, 'renamed from Old send');
+
+    assert.deepEqual(Object.keys(writtenA), ['act']);
+    assert.deepEqual(writtenA['act']?.assertions, {
+      'the draft can be saved': { check: 'visible', target: { role: 'button', name: 'Save draft' } },
+    });
+    assert.deepEqual(writtenA['act']?.actions, [
+      { kind: 'navigate', to: '/' },
+      { kind: 'click', target: { primary: { role: 'button', name: 'Save draft' } } },
+    ]);
+    assert.equal(writtenA['act']?.healNote, 'renamed from Old save');
+
+    // What the repairs wrote still matches each scenario, and replays without a model.
+    const checked = await qai(['check', 'a', 'b']);
+    assert.equal(checked.code, 0, checked.err);
+    const replayed = await qai(['run', 'a', 'b', '--base-url', baseUrl, '--workers', '1']);
+    assert.equal(replayed.code, 0, `${replayed.out}\n${replayed.err}`);
+    assert.doesNotMatch(replayed.out, /healed/i);
+  });
+});

@@ -362,6 +362,21 @@ a stray key: regenerate them.
   French word list, with an error shown on screen, "no error message is
   displayed", counted as the screen); otherwise it is accepted with a warning,
   so `--strict` writes nothing.
+- **`qai run --heal` rewrote a resolution file from another journey's
+  resolution** when two journeys carried the same scenario id in two
+  directories: the second one's file was rewritten from the first one's
+  resolution (its steps and checks, its record date and app version and,
+  unless the second journey ended healed, its observation), with its own
+  repairs applied when the step ids matched. Each repair is now written from
+  the resolution of the journey it repaired. Should a report entry that
+  carries repairs not line up with its journey, nothing is written for it, the
+  path is reported, and the command exits 1. No verdict changes. A file
+  already rewritten this way is not restored, and `qai check` does not flag it
+  when both journeys share step ids and expectation wording: it then replays
+  on the other journey's checks. The files to look at belong to the journeys
+  listed after the first one of a shared id, with a `healedAt` that is not
+  null: regenerate them with `qai resolve`, or restore them from version
+  control.
 
 ## [0.6.0] - 2026-12-22
 

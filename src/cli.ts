@@ -24,7 +24,7 @@ import { artifactWriter } from './report/artifacts.ts';
 import { formatJUnit } from './report/junit.ts';
 import { formatMarkdown } from './report/markdown.ts';
 import { formatSuite, intentLabel } from './report/text.ts';
-import { applyHeals } from './resolution/apply.ts';
+import { repairsToWrite } from './resolution/apply.ts';
 import { loadResolution, ResolutionError } from './resolution/load.ts';
 import { OBSERVATION_VERSION, observedUnder } from './resolution/types.ts';
 import { saveResolution, saveResolutionUnder } from './resolution/save.ts';
@@ -750,20 +750,19 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(`model spend: ${spend.cost.toFixed(4)} (${spend.calls} calls)\n`);
   }
 
-  for (const entry of report.entries) {
-    const heals = entry.report?.heals ?? [];
-    if (heals.length === 0) continue;
-    const item = items.find((candidate) => candidate.scenario.id === entry.scenarioId);
-    if (item === undefined) continue;
-    // Écrire la résolution réparée est ce qui transforme la réparation en diff
-    // relu en revue plutôt qu'en ajustement invisible. Elle ne porte
-    // l'observation de ce moteur que si chaque étape y est repassée au vert :
-    // sinon une étape rouge ou jamais rejouée perdrait, sans avoir été revue,
-    // l'avertissement qui explique peut-être son rouge.
-    const observation =
-      entry.report?.status === 'healed' ? OBSERVATION_VERSION : (item.resolution.observation ?? null);
-    await saveResolutionUnder(entry.resolutionPath, applyHeals(item.resolution, heals), observation);
+  // Which files a repair rewrites, and with what, is decided in one place.
+  // `runSuite` returns one entry per item, in the order of its items, so no
+  // repair is skipped today: the report below is a guard, should that change.
+  const repairs = repairsToWrite(items, report.entries, OBSERVATION_VERSION);
+  for (const write of repairs.writes) {
+    await saveResolutionUnder(write.path, write.resolution, write.observation);
   }
+  for (const path of repairs.skipped) {
+    process.stderr.write(
+      `${path}: repair not written — the report entry does not line up with the journey it was run from\n`,
+    );
+  }
+  if (repairs.skipped.length > 0) return 1;
 
   if (report.status === 'failed') return 1;
   if (report.status === 'healed' && settings.strict) return 1;
