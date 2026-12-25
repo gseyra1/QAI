@@ -23,27 +23,41 @@ Older refs do not give this guarantee. Tags up to `v0.5.0` predate it and instal
 ## The comment
 
 ```markdown
+<!-- qai-report -->
 ## ❌ QAI — regression detected
 
-1 journey(s) in 6.8 s.
+2 journey(s) in 6.8 s.
 
 | | Journey | Result | Duration |
 |:-:|---|---|---:|
 | ❌ | `checkout-guest` | failed | 6.3 s |
+| ✅ | `sign-in` | passed | 480 ms |
 
 ### `checkout-guest`
 
-- ❌ **s8** — payer avec la carte de test
-  - `la commande est confirmée` → no element matches the target
-  - screenshot: `checkout-guest-s8.png`
+- ❌ `s8` — `pay with the test card`
+  - `the order is confirmed` → `no element matches the target`
+  - [screenshot at the moment of failure](https://github.com/acme/shop/actions/runs/1234567890) (`checkout-guest-s8.png`)
+  - ↯ `POST https://preview.example/api/orders` → 500
+  - ⚡ console: `Uncaught TypeError: order is undefined`
 
-> No repair was applied on an assertion failure: it is an application
-> regression, not a stale test.
+> No repair was applied on an assertion failure: it is an application regression, not a stale test.
+
+Screenshots: artifact `qai-captures` from [the run](https://github.com/acme/shop/actions/runs/1234567890).
 ```
+
+This is the body as QAI writes it. The first line is invisible once rendered: the action finds its own comment by it.
 
 A green journey gets **no** detail section: only what needs action appears.
 
-The final line matters. It tells the reviewer *why* nothing was repaired — the one useful piece of information in front of a red.
+The quoted line matters. It tells the reviewer *why* nothing was repaired — the one useful piece of information in front of a red.
+
+Everything that comes from the journey, the page or a model is shown as code: ids, intents, assertions, reasons, repair notes, warnings, request addresses, console messages. An error that stopped a journey outside a step (it could not start, or it threw midway: no step report is left) is shown as a code block, indented by two spaces. Markdown reads nothing inside code, so a console message or a server error cannot add a heading, a link, a mention or an HTML comment to the pull request. Line breaks in a value become spaces, control characters are removed, a run of more than 16 backticks is cut to 16 followed by `…` (GitHub stops reading a code span fenced by more than 80 backticks, and a block fenced by more than 255), and a value over 500 characters is cut with `…` (4,000 for an error block). The run is linked only when `--run-url` is a plain `http(s)` address; for any other value the report carries no link, and `qai run` says so on stderr.
+
+The body stays under 60,000 bytes, below the 65,536 characters GitHub accepts. The headline, the count and the closing lines are always kept; what is cut is counted.
+
+- **The table** lists 200 journeys at most, whatever the size of the body, and fewer when ids are so long that the rows would take the room the detail needs (the rows always get half of it). When it cannot list every journey, the journeys that failed take the rows first, then those that were healed; the rows kept stay in the order of the suite, and a last row counts the others with their result (`60 more journey(s): 60 passed`).
+- **The detail** goes first to the steps that failed, then to the other steps of the journeys that failed, then to the journeys that passed. A section that does not fit whole ends with `… 12 step(s) not shown`; a failed journey whose failed step does not fit, or a section none of whose steps fits, is left out; one line counts both (`Report truncated: 3 journey section(s) omitted, 1 shortened — see the run.`).
 
 ## Captures
 
