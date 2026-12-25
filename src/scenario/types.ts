@@ -88,8 +88,8 @@ export function isVerificationOnly(step: Step, platform: Platform): boolean {
 /**
  * Ce que l'auteur a écrit et que le modèle reçoit.
  *
- * Une description de capture n'est pas vérifiée au chargement : seul le texte
- * compte ici.
+ * The loader refuses a capture description that is not a string; the filter
+ * below stays for a scenario object built by hand, which no loader read.
  */
 export function authoredTexts(scenario: Scenario, platform: Platform): string[] {
   return scenario.steps
