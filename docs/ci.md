@@ -23,27 +23,38 @@ Older refs do not give this guarantee. Tags up to `v0.5.0` predate it and instal
 ## The comment
 
 ```markdown
+<!-- qai-report -->
 ## ❌ QAI — regression detected
 
-1 journey(s) in 6.8 s.
+2 journey(s) in 6.8 s.
 
 | | Journey | Result | Duration |
 |:-:|---|---|---:|
 | ❌ | `checkout-guest` | failed | 6.3 s |
+| ✅ | `sign-in` | passed | 480 ms |
 
 ### `checkout-guest`
 
-- ❌ **s8** — payer avec la carte de test
-  - `la commande est confirmée` → no element matches the target
-  - screenshot: `checkout-guest-s8.png`
+- ❌ `s8` — `pay with the test card`
+  - `the order is confirmed` → `no element matches the target`
+  - [screenshot at the moment of failure](https://github.com/acme/shop/actions/runs/1234567890) (`checkout-guest-s8.png`)
+  - ↯ `POST https://preview.example/api/orders` → 500
+  - ⚡ console: `Uncaught TypeError: order is undefined`
 
-> No repair was applied on an assertion failure: it is an application
-> regression, not a stale test.
+> No repair was applied on an assertion failure: it is an application regression, not a stale test.
+
+Screenshots: artifact `qai-captures` from [the run](https://github.com/acme/shop/actions/runs/1234567890).
 ```
+
+This is the body as QAI writes it. The first line is invisible once rendered: the action finds its own comment by it.
 
 A green journey gets **no** detail section: only what needs action appears.
 
-The final line matters. It tells the reviewer *why* nothing was repaired — the one useful piece of information in front of a red.
+The quoted line matters. It tells the reviewer *why* nothing was repaired — the one useful piece of information in front of a red.
+
+Everything that comes from the journey, the page or a model is shown as code: ids, intents, assertions, reasons, repair notes, warnings, request addresses, console messages. An error that stopped a journey before it ran is shown as a code block. Markdown reads nothing inside code, so a console message or a server error cannot add a heading, a link, a mention or an HTML comment to the pull request. Line breaks in a value become spaces, control characters are removed, and a value over 500 characters is cut with `…` (4,000 for an error block). The run is linked only when `--run-url` is a plain `http(s)` address.
+
+The body stays under 60,000 bytes, below the 65,536 characters GitHub accepts. On a suite too large for that, the headline, the count and the closing lines are always kept; the table stops at 200 rows and counts the rest with their result (`… 100 more journey(s): 3 failed, 97 passed`); detail sections are dropped, those of failed journeys last, and one line says how many (`Report truncated: 12 journey section(s) omitted — see the run.`).
 
 ## Captures
 

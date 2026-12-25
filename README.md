@@ -139,7 +139,7 @@ iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-
 | `--artifacts <dir>` | `.qai/artifacts` | Where failure screenshots are written. |
 | `--format <f>` | `text` | `text`, `json`, `markdown` or `junit`. Anything else exits 1. |
 | `--out <path>` | stdout | Write the report to a file. |
-| `--run-url <url>` | — | Link to the CI run, inserted into the markdown report. |
+| `--run-url <url>` | — | Link to the CI run, inserted into the markdown report. Ignored unless it is a plain `http(s)` address. |
 | `--json` | — | Alias for `--format json`. |
 | `--strict` | `false` | A repair fails the command instead of passing, and so does an `absent` check that cannot see everything (an unobserved shadow root, frame or new tab in its scope). On `resolve`, a warning does, and nothing is written. |
 | `--headed` | `false` | Show the browser. Refused on iOS. |

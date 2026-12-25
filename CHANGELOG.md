@@ -92,6 +92,22 @@ a stray key: regenerate them.
   (`file:///…/dist/index.html`), the web driver replays only a path that stays
   under the directory of the entry, its sibling pages included: `/etc/passwd`
   or `../..` opened another local file.
+- **The markdown report no longer lets a value rewrite the pull request
+  comment.** A journey id, an intent, a step error, an assertion and its
+  reason, a repair note written by a model, a warning, a screenshot name, a
+  request method and address, a console message and the error of a journey
+  that could not run were written into the comment as they came. A line break
+  followed by `## ✅ QAI — all green` added a second headline under the real
+  one, `- ✅ **s9**` a step line, `@name` notified someone under the account
+  that posts the comment, a link sent the reviewer elsewhere, `<!--` or
+  `<details>` hid what followed, a backtick left the code span of an assertion
+  or a console message, and a `|` in a journey id added a column to the
+  table. The first headline, the exit code and the check stayed right. Every
+  such value is now written as code, where Markdown reads nothing (see
+  Changed), and `--run-url` is linked only when it is a plain `http(s)`
+  address: URL characters only, no space, bracket, parenthesis, quote or
+  backslash, at most 2,048 characters. Any other value is ignored and the
+  report carries no link.
 
 ### Changed
 
@@ -259,6 +275,25 @@ a stray key: regenerate them.
   `textContains` or `urlContains` value, once interpolated, fails. Generation
   applies the root net to captures too. A file that reaches these nets loads,
   then its step fails at replay (see the upgrade list above).
+- **The markdown report shows every value as code, and is capped.**
+  `formatMarkdown` and `--format markdown` give another text for the same
+  report; the verdict, the exit code, `COMMENT_MARKER` and the other formats
+  do not change. A step line reads `` - ❌ `s8` — `pay with the test card` ``
+  where it read `- ❌ **s8** — pay with the test card`; an error, a reason, a
+  repair note, a warning are code spans too, and the error of a journey that
+  could not run is a fenced `text` block that keeps its lines. In a code span
+  a line break or a tab becomes a space, control characters (C0, C1, DEL,
+  bidirectional controls, terminal colour sequences) are removed, and a value
+  over 500 characters is cut with `…`; a block is cut at 4,000 characters and
+  ends with `… (truncated)`. A step with no intent that was skipped shows its
+  id alone. The body stays under 60,000 UTF-8 bytes, since GitHub refuses a
+  comment over 65,536 characters and the action then posted nothing: the
+  headline, the count and the closing lines are always kept, the table stops
+  at 200 rows and counts the others with their result (`… 100 more
+  journey(s): 3 failed, 97 passed`), and detail sections are left out, those
+  of failed journeys last, with one line counting them (`Report truncated: 12
+  journey section(s) omitted — see the run.`). See
+  [ci.md](docs/ci.md#the-comment).
 
 ### Added
 
