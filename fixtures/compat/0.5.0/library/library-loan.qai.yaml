@@ -1,0 +1,35 @@
+# Parcours sur la médiathèque de démonstration, pas sur la boutique : il vit
+# dans son propre dossier pour que `run examples/` ne vise qu'une application.
+#   npm run demo -- --app library --port 8896
+#   npm run qai -- run examples/library/ --base-url http://127.0.0.1:8896/
+
+id: library-loan
+title: Un adhérent emprunte un ouvrage
+tags: [critical-path]
+
+steps:
+  - id: s1
+    do: ouvrir la page d'accueil de la médiathèque
+
+  - id: s2
+    do: chercher "Damasio"
+    expect: la liste des notices contient au moins deux entrées
+
+  - id: s3
+    do: ouvrir la première notice de la liste
+    capture:
+      ouvrage: le titre de l'ouvrage
+      cote: la cote affichée
+
+  - id: s4
+    do: emprunter l'ouvrage
+    expect:
+      - l'emprunt est enregistré
+      - une référence d'emprunt est affichée
+    capture:
+      reference: la référence de l'emprunt
+
+  # Une vérification, pas un geste : sans « do », l'étape relit l'écran laissé
+  # par s4 au lieu d'inventer une action qui serait rejouée comme une preuve.
+  - id: s5
+    expect: la liste des emprunts contient la référence "{{reference}}"
