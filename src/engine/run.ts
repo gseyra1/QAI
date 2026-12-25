@@ -25,6 +25,7 @@ import {
   isFailed,
   InterpolationError,
   interpolateLocator,
+  MASK,
   SecretRegistry,
   usesEnv,
   envValuesIn,
@@ -152,6 +153,11 @@ export type HealResult =
  * *résolution de cible* — jamais sur une assertion fausse. Cette restriction
  * est structurelle et non configurable : un réparateur autorisé à retoucher les
  * assertions apprendrait à faire passer les régressions.
+ *
+ * A repair that cannot be made is `{ healed: false, reason }`. A healer that
+ * rejects instead, or resolves to something that is not a result, does not
+ * reject `runScenario`: the step that needed the repair fails with the
+ * error's message, and the journey keeps its report.
  */
 export interface Healer {
   heal(request: HealRequest): Promise<HealResult>;
@@ -341,6 +347,162 @@ function describeOutcome(outcome: Extract<ResolveOutcome, { found: false }>): st
   return 'target not found';
 }
 
+/**
+ * What a repair came to, as the engine reads it. `errored` tells a repair an
+ * error got in the way of (the healer rejected, or resolved to something that
+ * is not a result) from one the healer answered with "nothing found". It
+ * never leaves this file and is never read from a healer's result: a wrapper
+ * around a healer cannot drop it.
+ */
+type Repair =
+  | { healed: true; target: ResolvedTarget; note: string; degraded: boolean }
+  | { healed: false; reason: string; errored: boolean };
+
+/** In code points. A gateway answers an outage with a whole HTML page. */
+const REPAIR_ERROR_LENGTH = 300;
+
+/**
+ * In UTF-16 units. A message is redacted whole before it is cut, and
+ * redacting costs time and memory in proportion to the text: several
+ * megabytes of it took the process down, and every journey's report with it.
+ * Past this size the message is not shown at all, rather than cut first.
+ */
+const REPAIR_ERROR_READ = 256 * 1024;
+
+function isBlank(text: string): boolean {
+  return text.replace(/[\s\p{Cc}]+/gu, '') === '';
+}
+
+/**
+ * The message a thrown value carries, '' when it carries none. May throw.
+ *
+ * Not every error is an `Error` of this realm: an SDK may throw an object of
+ * its own, or a string. An object without a `message` speaks through its own
+ * `toString`, when it has one that says more than `[object Object]`.
+ */
+function messageOf(thrown: unknown): string {
+  if (typeof thrown === 'string') return thrown;
+  if (thrown === undefined || thrown === null) return '';
+  if (typeof thrown !== 'object') return String(thrown);
+  if ('message' in thrown) {
+    const message: unknown = thrown.message;
+    return typeof message === 'string' ? message : message === undefined || message === null ? '' : String(message);
+  }
+  const written = String(thrown);
+  return /^\[object [^\]]*\]$/.test(written) ? '' : written;
+}
+
+/** How many of the errors an `AggregateError` holds are looked at for a message. */
+const INNER_ERRORS_READ = 8;
+
+/**
+ * What a thrown value says of itself: its message, and when that is empty,
+ * what it still carries. Node rejects a refused connection to a host that has
+ * two addresses with an `AggregateError` whose message is empty: its `code`
+ * and the errors it holds are all there is to read. May throw.
+ */
+function describeThrown(thrown: unknown): string {
+  const message = messageOf(thrown);
+  if (!isBlank(message) || typeof thrown !== 'object' || thrown === null) return message;
+
+  const record = thrown as Record<string, unknown>;
+  const name = record['name'];
+  const code = record['code'];
+  const errors = record['errors'];
+  const kind = typeof name === 'string' && name !== 'Error' && !isBlank(name) ? name : '';
+  const coded =
+    (typeof code === 'string' && !isBlank(code)) || (typeof code === 'number' && Number.isFinite(code)) ? String(code) : '';
+  const identity = kind !== '' && coded !== '' ? `${kind} (${coded})` : `${kind}${coded}`;
+
+  let inner = '';
+  for (const held of [...(Array.isArray(errors) ? errors.slice(0, INNER_ERRORS_READ) : []), record['cause']]) {
+    inner = messageOf(held);
+    if (!isBlank(inner)) break;
+    inner = '';
+  }
+  return identity !== '' && inner !== '' ? `${identity}: ${inner}` : `${identity}${inner}`;
+}
+
+/**
+ * What a healer threw, fit for a step's error: redacted, on one line,
+ * bounded, never empty.
+ *
+ * Redacted BEFORE it is cut: a secret cut in two would leave a prefix that no
+ * later redaction recognises. And once more on the line, since removing the
+ * control characters can join what they kept apart.
+ */
+function repairError(error: unknown, secrets: SecretRegistry): string {
+  let line = '';
+  try {
+    const text = describeThrown(error);
+    if (text.length > REPAIR_ERROR_READ) {
+      return `the healer failed with a message of ${text.length} characters, too long to be redacted and shown`;
+    }
+    line = secrets.redact(secrets.redact(text).replace(/[\s\p{Cc}]+/gu, ' ').trim());
+  } catch {
+    // A message that cannot be read or converted: the fixed wording below.
+  }
+  if (line === '') return 'the healer failed without a readable message';
+
+  let end = 0;
+  for (let points = 0; end < line.length && points < REPAIR_ERROR_LENGTH; points += 1) {
+    end += (line.codePointAt(end) as number) > 0xffff ? 2 : 1;
+  }
+  // Never inside a mask: "[secr…" no longer says a secret stood there, and
+  // the report would mask "[secret" again when a value is the word "secret".
+  for (let at = Math.max(0, end - MASK.length + 1); at < end && end < line.length; at += 1) {
+    if (line.startsWith(MASK, at)) {
+      end = at + MASK.length;
+      break;
+    }
+  }
+  return end < line.length ? `${line.slice(0, end)}…` : line;
+}
+
+/**
+ * Asks the healer, and never rejects.
+ *
+ * A healer calls a model provider, and may be written by a third party. When
+ * it rejects (provider down, spend cap reached, timeout, a bug), the repair
+ * failed, not the run: letting the error through rejected `runScenario`, the
+ * steps already played and the repairs already made were lost with the
+ * journey's report, and the suite was left with the error alone.
+ *
+ * The type promises a result, a healer written in plain JavaScript does not.
+ * Whatever is not a usable result is a repair that failed on an error, never
+ * one that held. The fields are read here, once, inside the protection: a
+ * getter that throws is a healer that throws.
+ */
+async function repair(healer: Healer, request: HealRequest, secrets: SecretRegistry): Promise<Repair> {
+  let unusable: string;
+  try {
+    const result: unknown = await healer.heal(request);
+    if (typeof result !== 'object' || result === null) {
+      unusable = 'the healer returned no result';
+    } else {
+      const record = result as Record<string, unknown>;
+      const healed = record['healed'];
+      if (healed === true) {
+        const target = record['target'];
+        const note = record['note'];
+        if (typeof target === 'object' && target !== null && !Array.isArray(target) && typeof note === 'string') {
+          return { healed: true, target: target as ResolvedTarget, note, degraded: record['degraded'] === true };
+        }
+        unusable = 'the healer returned a repair without a target object and a note string';
+      } else if (healed === false) {
+        const reason = record['reason'];
+        if (typeof reason === 'string') return { healed: false, reason, errored: false };
+        unusable = 'the healer returned a failed repair whose reason is not a string';
+      } else {
+        unusable = 'the healer returned a result that says neither healed nor not healed';
+      }
+    }
+  } catch (error) {
+    return { healed: false, reason: repairError(error, secrets), errored: true };
+  }
+  return { healed: false, reason: unusable, errored: true };
+}
+
 type ActionsOutcome =
   | { ok: true; heals: AppliedHeal[]; warnings: string[] }
   | { ok: false; error: string };
@@ -430,15 +592,19 @@ async function performActions(actions: Action[], context: ActionsContext): Promi
           };
         }
 
-        const healed = await healer.heal({
-          stepId: context.stepId,
-          actionIndex: index,
-          intent: context.intent,
-          target,
-          outcome,
-          snapshot: snapshot ?? (await driver.observe({ screenshot: true })),
-          redact: (text) => secrets.redact(text),
-        });
+        const healed = await repair(
+          healer,
+          {
+            stepId: context.stepId,
+            actionIndex: index,
+            intent: context.intent,
+            target,
+            outcome,
+            snapshot: snapshot ?? (await driver.observe({ screenshot: true })),
+            redact: (text) => secrets.redact(text),
+          },
+          secrets,
+        );
 
         if (!healed.healed) {
           return { ok: false, error: `${failure} — could not repair: ${healed.reason}` };
@@ -450,7 +616,7 @@ async function performActions(actions: Action[], context: ActionsContext): Promi
           actionIndex: index,
           target: healed.target,
           note: healed.note,
-          degraded: healed.degraded === true,
+          degraded: healed.degraded,
         });
         context.healCount += 1;
       } else if (!outcome.found) {
@@ -467,18 +633,22 @@ async function performActions(actions: Action[], context: ActionsContext): Promi
         // taire laisserait chaque locator dégrader vers un identifiant de test,
         // et la portabilité mobile mourir en silence. On répare tant qu'on peut.
         const label = describeTarget(target);
-        const restored =
+        const restored: Repair =
           healer !== undefined && context.healCount < context.healBudget
-            ? await healer.heal({
-                stepId: context.stepId,
-                actionIndex: index,
-                intent: context.intent,
-                target,
-                outcome: { found: false, reason: 'no-match', matches: 0 },
-                snapshot: await driver.observe({ screenshot: true }),
-                redact: (text) => secrets.redact(text),
-              })
-            : { healed: false as const, reason: 'no healer available' };
+            ? await repair(
+                healer,
+                {
+                  stepId: context.stepId,
+                  actionIndex: index,
+                  intent: context.intent,
+                  target,
+                  outcome: { found: false, reason: 'no-match', matches: 0 },
+                  snapshot: await driver.observe({ screenshot: true }),
+                  redact: (text) => secrets.redact(text),
+                },
+                secrets,
+              )
+            : { healed: false, reason: 'no healer available', errored: false };
 
         if (restored.healed) {
           action = withTarget(action, restored.target);
@@ -487,9 +657,19 @@ async function performActions(actions: Action[], context: ActionsContext): Promi
             actionIndex: index,
             target: restored.target,
             note: restored.note,
-            degraded: restored.degraded === true,
+            degraded: restored.degraded,
           });
           context.healCount += 1;
+        } else if (restored.errored) {
+          // The healer did not answer "nothing better": it could not be asked.
+          // Its error used to reject the run here, and the journey ended red.
+          // It still does, on this step and before its gesture: a provider
+          // that is down must not turn into the warning of a healer that
+          // looked and found nothing, on a journey that then passes.
+          return {
+            ok: false,
+            error: `"${label}" is only reached through its technical fallback — could not repair: ${restored.reason}`,
+          };
         } else {
           // La portabilité mobile n'est une menace que vue du web : sur un
           // appareil, annoncer qu'un ciblage « ne survivra pas au portage

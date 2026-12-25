@@ -14,10 +14,12 @@ import type {
   UINode,
   UISnapshot,
 } from '../driver/types.ts';
+import { ModelHealer } from '../heal/ModelHealer.ts';
+import type { ModelProvider } from '../model/types.ts';
 import type { Resolution } from '../resolution/types.ts';
 import type { Scenario } from '../scenario/types.ts';
 import { node } from './fixtures.ts';
-import type { HealRequest, HealResult, Healer } from './run.ts';
+import type { HealRequest, HealResult, Healer, ScenarioReport } from './run.ts';
 import { runScenario } from './run.ts';
 
 const BUTTON = node('button', 'Ajouter au panier');
@@ -293,6 +295,874 @@ describe('runScenario', () => {
     assert.equal(report.steps[0]?.status, 'healed');
     assert.equal(report.steps[1]?.status, 'failed');
     assert.match(report.steps[1]?.error ?? '', /heal budget exhausted/);
+  });
+
+  /**
+   * A healer calls a model provider and may be written by a third party. When
+   * it throws, the repair failed, not the run: the rejection used to cross
+   * `runScenario`, and the suite was left with no report for the journey.
+   */
+  const PAY: ResolvedTarget = { primary: { role: 'button', name: 'Pay' } };
+
+  /** Step 1 passes, step 2 needs a repair its target cannot do without, step 3 would pass. */
+  async function repairNeeded(healer: Healer): Promise<{ report: ScenarioReport; driver: FakeDriver }> {
+    const driver = new FakeDriver(TREE, (target) => (target === PAY ? MISSING : FOUND));
+    const report = await runScenario({
+      resolveTimeoutMs: 0,
+      driver,
+      healer,
+      scenario: scenario([
+        { id: 's1', do: 'add to the cart' },
+        { id: 's2', do: 'pay' },
+        { id: 's3', do: 'add to the cart again' },
+      ]),
+      resolution: resolution({
+        s1: { actions: [{ kind: 'click', target: CLICK }] },
+        s2: { actions: [{ kind: 'click', target: PAY }] },
+        s3: { actions: [{ kind: 'click', target: CLICK }] },
+      }),
+    });
+    return { report, driver };
+  }
+
+  const VIA_FALLBACK: ResolveOutcome = { found: true, node: BUTTON, usedFallback: true };
+  const FALLBACK_WARNING = {
+    web: '"Ajouter au panier" was only reached through its technical fallback: the application\'s accessibility has degraded and this targeting will not survive the mobile port',
+    ios: '"Ajouter au panier" was only reached through its technical fallback: the application\'s accessibility has degraded and this targeting now rests on a technical identifier alone',
+  };
+  const FALLBACK_FAILURE = '"Ajouter au panier" is only reached through its technical fallback — could not repair: ';
+
+  class IosFakeDriver extends FakeDriver {
+    override readonly platform: Platform = 'ios';
+  }
+
+  /** Two steps, each on a target its technical fallback alone still reaches. */
+  async function reachedThroughFallback(
+    healer: Healer | undefined,
+    options: { platform?: 'web' | 'ios'; healBudget?: number } = {},
+  ): Promise<{ report: ScenarioReport; driver: FakeDriver }> {
+    const platform = options.platform ?? 'web';
+    const driver = platform === 'ios' ? new IosFakeDriver(TREE, () => VIA_FALLBACK) : new FakeDriver(TREE, () => VIA_FALLBACK);
+    const report = await runScenario({
+      driver,
+      ...(healer !== undefined ? { healer } : {}),
+      ...(options.healBudget !== undefined ? { healBudget: options.healBudget } : {}),
+      scenario: scenario([
+        { id: 's1', do: 'add to the cart' },
+        { id: 's2', do: 'add to the cart again' },
+      ]),
+      resolution: {
+        ...resolution({
+          s1: { actions: [{ kind: 'click', target: CLICK }] },
+          s2: { actions: [{ kind: 'click', target: CLICK }] },
+        }),
+        platform,
+      },
+    });
+    return { report, driver };
+  }
+
+  it('a failing healer keeps the steps already played', async () => {
+    const calls: HealRequest[] = [];
+    const { report, driver } = await repairNeeded({
+      async heal(request) {
+        calls.push(request);
+        throw new Error('503 Service Unavailable');
+      },
+    });
+
+    assert.equal(calls.length, 1);
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.steps.map((step) => step.status),
+      ['passed', 'failed', 'skipped'],
+    );
+    assert.match(report.steps[1]?.error ?? '', /^target not found.* — could not repair: 503 Service Unavailable$/);
+    assert.equal(report.healCount, 0);
+    assert.equal(driver.acted.length, 1, 'nothing is done on a target that was not repaired');
+  });
+
+  it('a failing healer keeps the repairs made earlier in the journey', async () => {
+    const OLD: ResolvedTarget = { primary: { role: 'button', name: 'Old name' } };
+    const driver = new FakeDriver(TREE, (target) => (target === PAY || target === OLD ? MISSING : FOUND));
+    let calls = 0;
+    const healer: Healer = {
+      async heal() {
+        calls += 1;
+        if (calls === 1) return { healed: true, target: CLICK, note: 'the label changed' };
+        throw new Error('503 Service Unavailable');
+      },
+    };
+
+    const report = await runScenario({
+      resolveTimeoutMs: 0,
+      driver,
+      healer,
+      scenario: scenario([
+        { id: 's1', do: 'add to the cart' },
+        { id: 's2', do: 'pay' },
+      ]),
+      resolution: resolution({
+        s1: { actions: [{ kind: 'click', target: OLD }] },
+        s2: { actions: [{ kind: 'click', target: PAY }] },
+      }),
+    });
+
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.steps.map((step) => step.status),
+      ['healed', 'failed'],
+    );
+    assert.deepEqual(report.heals, [
+      { stepId: 's1', actionIndex: 0, target: CLICK, note: 'the label changed', degraded: false },
+    ]);
+    assert.equal(report.healCount, 1);
+  });
+
+  /**
+   * On a target its fallback still reaches, the repair is opportunistic, and
+   * a healer that looked and found nothing leaves a warning. A healer that
+   * throws is another matter: its error used to reject the run there, so the
+   * journey ended red. It still does, on that step and before its gesture.
+   */
+  it('a failing healer on a target reached through its fallback fails the step, before its gesture', async () => {
+    for (const platform of ['web', 'ios'] as const) {
+      let calls = 0;
+      const { report, driver } = await reachedThroughFallback(
+        {
+          async heal() {
+            calls += 1;
+            throw new Error('503 Service Unavailable');
+          },
+        },
+        { platform },
+      );
+
+      assert.equal(report.status, 'failed', platform);
+      assert.deepEqual(
+        report.steps.map((step) => step.status),
+        ['failed', 'skipped'],
+        platform,
+      );
+      assert.equal(report.steps[0]?.error, `${FALLBACK_FAILURE}503 Service Unavailable`, platform);
+      assert.equal(report.steps[0]?.warnings, undefined, platform);
+      assert.equal(report.healCount, 0, platform);
+      assert.equal(driver.acted.length, 0, 'the gesture is not played on a repair that could not be carried out');
+      assert.equal(calls, 1, 'the journey ends there: the next target is not sent to a healer that fails');
+    }
+  });
+
+  /**
+   * Step 1 types the secret, so the run knows it; step 2 needs a repair, and
+   * the healer throws. Once where the repair is mandatory, once where the
+   * target is still reached through its fallback.
+   */
+  async function failedRepairsKnowing(secret: string, thrown: unknown): Promise<ScenarioReport[]> {
+    process.env['QAI_TEST_PASS'] = secret;
+    try {
+      const journey = (reached: ResolveOutcome): Promise<ScenarioReport> =>
+        runScenario({
+          resolveTimeoutMs: 0,
+          driver: new FakeDriver(TREE, (target) => (target === PAY ? reached : FOUND)),
+          healer: {
+            async heal() {
+              throw thrown;
+            },
+          },
+          scenario: scenario([
+            { id: 's1', do: 'sign in with QAI_TEST_PASS' },
+            { id: 's2', do: 'pay' },
+          ]),
+          resolution: resolution({
+            s1: { actions: [{ kind: 'fill', target: CLICK, value: '{{env.QAI_TEST_PASS}}' }] },
+            s2: { actions: [{ kind: 'click', target: PAY }] },
+          }),
+        });
+      const reports = [await journey(MISSING), await journey(VIA_FALLBACK)];
+      for (const report of reports) {
+        assert.deepEqual(
+          report.steps.map((step) => step.status),
+          ['passed', 'failed'],
+        );
+      }
+      return reports;
+    } finally {
+      delete process.env['QAI_TEST_PASS'];
+    }
+  }
+
+  const reasonOf = (report: ScenarioReport): string =>
+    (report.steps.find((step) => step.status === 'failed')?.error ?? '').split(' — could not repair: ')[1] ?? '';
+
+  it('a failing healer on a target reached through its fallback keeps the steps already played', async () => {
+    const driver = new FakeDriver(TREE, (target) => (target === PAY ? VIA_FALLBACK : FOUND));
+    const report = await runScenario({
+      driver,
+      healer: {
+        async heal() {
+          throw new Error('503 Service Unavailable');
+        },
+      },
+      scenario: scenario([
+        { id: 's1', do: 'add to the cart' },
+        { id: 's2', do: 'pay' },
+        { id: 's3', do: 'add to the cart again' },
+      ]),
+      resolution: resolution({
+        s1: { actions: [{ kind: 'click', target: CLICK }] },
+        s2: { actions: [{ kind: 'click', target: PAY }] },
+        s3: { actions: [{ kind: 'click', target: CLICK }] },
+      }),
+    });
+
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.steps.map((step) => step.status),
+      ['passed', 'failed', 'skipped'],
+    );
+    assert.equal(
+      report.steps[1]?.error,
+      '"Pay" is only reached through its technical fallback — could not repair: 503 Service Unavailable',
+    );
+    assert.deepEqual(driver.acted, [{ kind: 'click', target: CLICK }], 'only the first step was played');
+  });
+
+  /**
+   * A repair belongs to its step: when a later gesture of the same step
+   * fails, the step is reported failed and its repairs go with it, as for any
+   * step that fails after a repair of its own. Nothing of it is written.
+   */
+  it('a failing healer drops the repair made earlier in the same step, with that step', async () => {
+    const OLD: ResolvedTarget = { primary: { role: 'button', name: 'Old name' } };
+    const driver = new FakeDriver(TREE, (target) => (target === PAY || target === OLD ? MISSING : FOUND));
+    let calls = 0;
+
+    const report = await runScenario({
+      resolveTimeoutMs: 0,
+      driver,
+      healer: {
+        async heal() {
+          calls += 1;
+          if (calls === 1) return { healed: true, target: CLICK, note: 'the label changed' };
+          throw new Error('429 Too Many Requests');
+        },
+      },
+      scenario: scenario([
+        { id: 's1', do: 'add to the cart, then pay' },
+        { id: 's2', do: 'add to the cart again' },
+      ]),
+      resolution: resolution({
+        s1: { actions: [{ kind: 'click', target: OLD }, { kind: 'click', target: PAY }] },
+        s2: { actions: [{ kind: 'click', target: CLICK }] },
+      }),
+    });
+
+    assert.equal(calls, 2);
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(
+      report.steps.map((step) => step.status),
+      ['failed', 'skipped'],
+    );
+    assert.match(report.steps[0]?.error ?? '', /^target not found.* — could not repair: 429 Too Many Requests$/);
+    assert.deepEqual(report.heals, []);
+    assert.equal(report.steps[0]?.healNotes, undefined);
+  });
+
+  /**
+   * `ModelHealer` itself is unchanged: called directly, it still rejects
+   * when its provider fails. The run is what turns that into a failed step,
+   * and it does so without reading anything from the healer's result: a
+   * wrapper that rebuilds the result has nothing to drop.
+   */
+  it('ModelHealer.heal still rejects when its provider fails, and the run fails the step through any wrapper', async () => {
+    const provider: ModelProvider = {
+      name: 'down',
+      async complete() {
+        throw new Error('503 Service Unavailable');
+      },
+    };
+    const inner = new ModelHealer({ driver: new FakeDriver(TREE), provider });
+
+    await assert.rejects(
+      inner.heal({
+        stepId: 's2',
+        actionIndex: 0,
+        intent: 'pay',
+        target: PAY,
+        outcome: { found: false, reason: 'no-match', matches: 0 },
+        snapshot: await new FakeDriver(TREE).observe(),
+        redact: (text) => text,
+      }),
+      /^Error: 503 Service Unavailable$/,
+    );
+
+    const wrappers: Healer[] = [
+      inner,
+      { heal: async (request) => ({ ...(await inner.heal(request)) }) },
+      { heal: async (request) => JSON.parse(JSON.stringify(await inner.heal(request))) as HealResult },
+      {
+        async heal(request) {
+          const result = await inner.heal(request);
+          return result.healed
+            ? { healed: true, target: result.target, note: result.note }
+            : { healed: false, reason: result.reason };
+        },
+      },
+    ];
+    for (const [index, healer] of wrappers.entries()) {
+      const mandatory = await repairNeeded(healer);
+      assert.deepEqual(
+        mandatory.report.steps.map((step) => step.status),
+        ['passed', 'failed', 'skipped'],
+        `wrapper ${index}`,
+      );
+      assert.match(
+        mandatory.report.steps[1]?.error ?? '',
+        /^target not found.* — could not repair: 503 Service Unavailable$/,
+        `wrapper ${index}`,
+      );
+
+      const fallback = await reachedThroughFallback(healer);
+      assert.equal(fallback.report.status, 'failed', `wrapper ${index}`);
+      assert.equal(fallback.report.steps[0]?.error, `${FALLBACK_FAILURE}503 Service Unavailable`, `wrapper ${index}`);
+      assert.equal(fallback.driver.acted.length, 0, `wrapper ${index}`);
+    }
+  });
+
+  /**
+   * The message is redacted whole, then cut. The secret is written twice:
+   * once early, and once across the place where the message is cut. Cutting
+   * first would leave "hunt" in the report, a prefix no redaction recognises.
+   */
+  it('redacts a secret from the message of a failing healer', async () => {
+    const SECRET = 'hunter2-s3cret';
+    const message = `401 for "${SECRET}" ${'x'.repeat(271)}${SECRET} and more`;
+    assert.ok(message.indexOf(SECRET, 30) < 300 && message.indexOf(SECRET, 30) + SECRET.length > 300);
+
+    for (const report of await failedRepairsKnowing(SECRET, new Error(message))) {
+      assert.match(
+        report.steps[1]?.error ?? '',
+        /could not repair: 401 for "\[secret\]" x{271}\[secret\] a…$/,
+      );
+      assert.doesNotMatch(JSON.stringify(report), /hunt/);
+    }
+
+    // Read from the error an empty message leaves behind, it is redacted too.
+    const inner = new Error('', { cause: new Error(`401 for ${SECRET}`) });
+    for (const report of await failedRepairsKnowing(SECRET, inner)) {
+      assert.equal(reasonOf(report), '401 for [secret]');
+      assert.doesNotMatch(JSON.stringify(report), /hunt/);
+    }
+  });
+
+  /**
+   * Putting the message on one line can join what control characters kept
+   * apart: a secret of several words, written with a control character where
+   * each space was, only reads as the secret once on the line. It is redacted
+   * again there, before the cut, which falls in the middle of it here.
+   */
+  it('redacts a secret that only reads as one once the message is on one line', async () => {
+    const SECRET = 'correct horse battery';
+    const message = `${'x'.repeat(290)} correct\u0000horse\u0001battery and more text`;
+
+    for (const report of await failedRepairsKnowing(SECRET, new Error(message))) {
+      assert.equal(reasonOf(report), `${'x'.repeat(290)} [secret] …`);
+      assert.doesNotMatch(JSON.stringify(report), /correct h/);
+    }
+
+    // The other way round: a secret that holds a control character no longer
+    // reads as one on the line. It is redacted before that, too.
+    const HELD = 'hunter2\u0001s3cret';
+    for (const report of await failedRepairsKnowing(HELD, new Error(`401 for ${HELD} at the gateway`))) {
+      assert.equal(reasonOf(report), '401 for [secret] at the gateway');
+      assert.doesNotMatch(JSON.stringify(report), /hunter2|s3cret/);
+    }
+  });
+
+  /**
+   * The cut never falls inside a mask. "[secr…" no longer says that a secret
+   * stood there, and when a value is the word "secret" itself, the report
+   * masks a cut "[secret" once more.
+   */
+  it('never cuts a failure message inside the mask of a secret', async () => {
+    for (const secret of ['hunter2-s3cret', 'secret']) {
+      for (let before = 291; before <= 300; before += 1) {
+        const line = `${'x'.repeat(before)}[secret] and more text`;
+        const expected = `${line.slice(0, before >= 300 ? 300 : Math.max(300, before + '[secret]'.length))}…`;
+        const label = `${secret} after ${before} characters`;
+
+        for (const report of await failedRepairsKnowing(secret, new Error(`${'x'.repeat(before)}${secret} and more text`))) {
+          assert.equal(reasonOf(report), expected, label);
+          assert.ok([...reasonOf(report)].length <= 300 + '[secret]'.length, label);
+          if (secret !== 'secret') assert.doesNotMatch(JSON.stringify(report), /hunt/, label);
+        }
+      }
+    }
+  });
+
+  /**
+   * Redacting costs time and memory in proportion to the text, and a message
+   * is never cut before it is redacted: megabytes of it are not shown at all.
+   */
+  it('does not show a failure message too long to be redacted', async () => {
+    const SECRET = 'hunter2-s3cret';
+    const huge = `${'<p>50%\\ upstream</p>\n'.repeat(50_000)}${SECRET}`;
+    assert.ok(huge.length > 1024 * 1024);
+
+    for (const report of await failedRepairsKnowing(SECRET, new Error(huge))) {
+      assert.equal(
+        reasonOf(report),
+        `the healer failed with a message of ${huge.length} characters, too long to be redacted and shown`,
+      );
+      assert.doesNotMatch(JSON.stringify(report), /hunt|upstream/);
+    }
+
+    // The largest message still read, and the first one that is not.
+    const LIMIT = 256 * 1024;
+    const throwing = (length: number): Healer => ({
+      async heal() {
+        throw new Error('y'.repeat(length));
+      },
+    });
+    const read = await repairNeeded(throwing(LIMIT));
+    assert.equal(reasonOf(read.report), `${'y'.repeat(300)}…`);
+    const refused = await repairNeeded(throwing(LIMIT + 1));
+    assert.equal(
+      reasonOf(refused.report),
+      `the healer failed with a message of ${LIMIT + 1} characters, too long to be redacted and shown`,
+    );
+  });
+
+  /**
+   * A gateway answers an outage with a whole HTML page. On one line, and cut
+   * at 300 code points: the 300th is an emoji here, two UTF-16 units that a
+   * cut on units would split.
+   */
+  it('keeps a long failure message on one line, and bounded', async () => {
+    const head = '<html> <body> 502 Bad Gateway ';
+    const page = `<html>\n\t<body>\r\n  502 Bad Gateway\u0085${'a'.repeat(299 - head.length)}😀😀😀${'\n<p>upstream</p>'.repeat(500)}</html>`;
+    const failing: Healer = {
+      async heal() {
+        throw new Error(page);
+      },
+    };
+    const expected = `${head}${'a'.repeat(299 - head.length)}😀…`;
+
+    const mandatory = await repairNeeded(failing);
+    const fallback = await reachedThroughFallback(failing);
+
+    assert.match(mandatory.report.steps[1]?.error ?? '', /^target not found.* — could not repair: /);
+    assert.equal((mandatory.report.steps[1]?.error ?? '').split(' — could not repair: ')[1], expected);
+    assert.equal(fallback.report.steps[0]?.error, `${FALLBACK_FAILURE}${expected}`);
+    assert.equal([...expected].length, 301, '300 code points and the ellipsis');
+    assert.doesNotMatch(mandatory.report.steps[1]?.error ?? '', /[\r\n\t\u0085]/);
+  });
+
+  it('a healer that fails without a readable message still fails the step, with a fixed reason', async () => {
+    const unreadable: unknown[] = [
+      new Error(''),
+      new Error(' \n\t '),
+      Object.assign(new Error('hidden'), { message: undefined }),
+      '',
+      undefined,
+      null,
+      Object.create(null),
+      {
+        toString() {
+          throw new Error('no string for you');
+        },
+      },
+      Object.defineProperty(new Error('hidden'), 'message', {
+        get() {
+          throw new Error('no message for you');
+        },
+      }),
+      // Nothing else to read either: no name of its own, no code, no inner error that speaks.
+      { status: 429 },
+      new Error('', { cause: new Error('') }),
+      new Error('', { cause: { status: 500 } }),
+      Object.assign(new Error(''), { name: 'Error', code: '', errors: 'not a list' }),
+      Object.defineProperty(new Error(''), 'errors', {
+        get() {
+          throw new Error('no errors for you');
+        },
+      }),
+      Object.defineProperty(new Error(''), 'cause', {
+        get() {
+          throw new Error('no cause for you');
+        },
+      }),
+    ];
+
+    for (const [index, thrown] of unreadable.entries()) {
+      const failing: Healer = {
+        async heal() {
+          throw thrown;
+        },
+      };
+      const mandatory = await repairNeeded(failing);
+      assert.deepEqual(
+        mandatory.report.steps.map((step) => step.status),
+        ['passed', 'failed', 'skipped'],
+        `case ${index}`,
+      );
+      assert.match(
+        mandatory.report.steps[1]?.error ?? '',
+        /^target not found.* — could not repair: the healer failed without a readable message$/,
+        `case ${index}`,
+      );
+
+      const fallback = await reachedThroughFallback(failing);
+      assert.equal(
+        fallback.report.steps[0]?.error,
+        `${FALLBACK_FAILURE}the healer failed without a readable message`,
+        `case ${index}`,
+      );
+      assert.equal(fallback.driver.acted.length, 0, `case ${index}`);
+    }
+  });
+
+  /**
+   * Node rejects a refused connection to a host that has two addresses with
+   * an `AggregateError` whose message is empty: the code, and the errors it
+   * holds, are all there is to read. The same goes for an error that only
+   * wraps its cause.
+   */
+  it('a healer that fails with an empty message is reported by what the error still carries', async () => {
+    const refused = Object.assign(
+      new AggregateError(
+        [new Error('connect ECONNREFUSED ::1:9'), new Error('connect ECONNREFUSED 127.0.0.1:9')],
+        '',
+      ),
+      { code: 'ECONNREFUSED' },
+    );
+    const carried: [unknown, string][] = [
+      [refused, 'AggregateError (ECONNREFUSED): connect ECONNREFUSED ::1:9'],
+      [new AggregateError([new Error(''), {}, new Error('second address refused')], ''), 'AggregateError: second address refused'],
+      [new Error('', { cause: new Error('socket hang up') }), 'socket hang up'],
+      [new Error(' \n ', { cause: 'the gateway closed the connection' }), 'the gateway closed the connection'],
+      [Object.assign(new Error(''), { code: 'ETIMEDOUT' }), 'ETIMEDOUT'],
+      [Object.assign(new Error(''), { code: 504 }), '504'],
+      [new TypeError(''), 'TypeError'],
+      [{ name: 'GatewayError', code: 'E_DOWN' }, 'GatewayError (E_DOWN)'],
+      [Object.assign(new RangeError('', { cause: new Error('line 1\nline 2') }), { code: 'E_PARSE' }), 'RangeError (E_PARSE): line 1 line 2'],
+      // A message that says something is the reason, alone: nothing is added to it.
+      [Object.assign(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') }), { code: 'UND_ERR' }), 'fetch failed'],
+    ];
+
+    for (const [thrown, reason] of carried) {
+      const failing: Healer = {
+        async heal() {
+          throw thrown;
+        },
+      };
+
+      const mandatory = await repairNeeded(failing);
+      assert.deepEqual(
+        mandatory.report.steps.map((step) => step.status),
+        ['passed', 'failed', 'skipped'],
+        reason,
+      );
+      assert.ok(mandatory.report.steps[1]?.error?.endsWith(` — could not repair: ${reason}`), reason);
+
+      const fallback = await reachedThroughFallback(failing);
+      assert.equal(fallback.report.steps[0]?.error, `${FALLBACK_FAILURE}${reason}`, reason);
+      assert.equal(fallback.driver.acted.length, 0, reason);
+    }
+  });
+
+  it('a healer that throws something that is not an error fails the step with what was thrown', async () => {
+    const thrown: [unknown, string][] = [
+      ['rate limited', 'rate limited'],
+      [429, '429'],
+      // An error object of an SDK's own, or of another realm.
+      [{ message: '429 Too Many Requests', status: 429 }, '429 Too Many Requests'],
+      // An object that has no message, and says what it is by itself.
+      [{ status: 429, toString: () => 'quota exceeded (429)' }, 'quota exceeded (429)'],
+    ];
+
+    for (const [value, reason] of thrown) {
+      const { report } = await repairNeeded({
+        heal() {
+          // Not even a promise: thrown before one exists.
+          throw value;
+        },
+      });
+
+      assert.deepEqual(
+        report.steps.map((step) => step.status),
+        ['passed', 'failed', 'skipped'],
+        reason,
+      );
+      assert.ok(report.steps[1]?.error?.endsWith(` — could not repair: ${reason}`), reason);
+    }
+  });
+
+  it('a healer that is not one fails the step and keeps the report', async () => {
+    const { report } = await repairNeeded({} as never);
+
+    assert.deepEqual(
+      report.steps.map((step) => step.status),
+      ['passed', 'failed', 'skipped'],
+    );
+    assert.match(report.steps[1]?.error ?? '', /^target not found.* — could not repair: .*heal is not a function$/);
+  });
+
+  /**
+   * The type promises a result; a healer written in plain JavaScript may
+   * resolve to anything. What is not a usable result is a repair that failed
+   * on an error, read inside the run: the report is kept, and nothing is ever
+   * taken as repaired.
+   */
+  it('a healer that resolves to no usable result fails the step and keeps the report', async () => {
+    const NO_RESULT = 'the healer returned no result';
+    const NO_VERDICT = 'the healer returned a result that says neither healed nor not healed';
+    const NO_TARGET = 'the healer returned a repair without a target object and a note string';
+    const NO_REASON = 'the healer returned a failed repair whose reason is not a string';
+    const unusable: [unknown, string][] = [
+      [undefined, NO_RESULT],
+      [null, NO_RESULT],
+      ['healed', NO_RESULT],
+      [42, NO_RESULT],
+      [{}, NO_VERDICT],
+      [{ healed: 'yes', target: CLICK, note: 'a note' }, NO_VERDICT],
+      [{ healed: 1, target: CLICK, note: 'a note' }, NO_VERDICT],
+      [{ healed: true }, NO_TARGET],
+      [{ healed: true, target: CLICK }, NO_TARGET],
+      [{ healed: true, note: 'a note' }, NO_TARGET],
+      [{ healed: true, target: null, note: 'a note' }, NO_TARGET],
+      [{ healed: true, target: 'the button', note: 'a note' }, NO_TARGET],
+      [{ healed: true, target: [CLICK], note: 'a note' }, NO_TARGET],
+      [{ healed: true, target: CLICK, note: 42 }, NO_TARGET],
+      [{ healed: false }, NO_REASON],
+      [{ healed: false, reason: 42 }, NO_REASON],
+      [{ healed: false, reason: new Error('503 Service Unavailable') }, NO_REASON],
+      [
+        {
+          get healed(): boolean {
+            throw new Error('the result cannot be read');
+          },
+        },
+        'the result cannot be read',
+      ],
+      [
+        {
+          healed: true,
+          note: 'a note',
+          get target(): ResolvedTarget {
+            throw new Error('the target cannot be read');
+          },
+        },
+        'the target cannot be read',
+      ],
+    ];
+
+    for (const [index, [result, reason]] of unusable.entries()) {
+      const healer: Healer = { heal: async () => result as never };
+      const label = `case ${index}: ${reason}`;
+
+      const mandatory = await repairNeeded(healer);
+      assert.deepEqual(
+        mandatory.report.steps.map((step) => step.status),
+        ['passed', 'failed', 'skipped'],
+        label,
+      );
+      assert.ok(mandatory.report.steps[1]?.error?.startsWith('target not found'), label);
+      assert.ok(mandatory.report.steps[1]?.error?.endsWith(` — could not repair: ${reason}`), label);
+      assert.equal(mandatory.report.healCount, 0, label);
+      assert.deepEqual(mandatory.report.heals, [], label);
+      assert.equal(mandatory.driver.acted.length, 1, label);
+
+      const fallback = await reachedThroughFallback(healer);
+      assert.equal(fallback.report.status, 'failed', label);
+      assert.deepEqual(
+        fallback.report.steps.map((step) => step.status),
+        ['failed', 'skipped'],
+        label,
+      );
+      assert.equal(fallback.report.steps[0]?.error, `${FALLBACK_FAILURE}${reason}`, label);
+      assert.equal(fallback.report.healCount, 0, label);
+      assert.deepEqual(fallback.report.heals, [], label);
+      assert.equal(fallback.driver.acted.length, 0, label);
+    }
+  });
+
+  /**
+   * What must not move: a healer that answered and found nothing, no healer,
+   * a spent heal budget. The journey goes on, with the sentence 0.6.0 prints.
+   */
+  it('a healer that found nothing on a target its fallback still reaches leaves the warning unchanged', async () => {
+    // Whether a repair failed on an error is the run's own reading, never a
+    // field of the result: one named `errored` changes nothing, nor does any
+    // other field a healer adds to its answer.
+    const answers = [
+      { healed: false, reason: 'no element matches the new target' },
+      { healed: false, reason: 'no element matches the new target', errored: true, error: new Error('503') },
+      { healed: false, reason: '' },
+      Object.freeze({ healed: false, reason: 'no element matches\nthe new target '.repeat(40) }),
+    ] as HealResult[];
+
+    for (const platform of ['web', 'ios'] as const) {
+      for (const [index, answer] of answers.entries()) {
+        const label = `${platform}, answer ${index}`;
+        const healer = new SpyHealer(answer);
+        const { report, driver } = await reachedThroughFallback(healer, { platform });
+
+        assert.equal(report.status, 'passed', label);
+        assert.equal(report.healCount, 0, label);
+        assert.equal(healer.calls.length, 2, label);
+        for (const step of report.steps) {
+          assert.equal(step.status, 'passed', label);
+          assert.deepEqual(step.warnings, [FALLBACK_WARNING[platform]], label);
+        }
+        assert.equal(driver.acted.length, 2, label);
+        assert.deepEqual((driver.acted[0] as { target: ResolvedTarget }).target, CLICK, 'the cached target is the one played');
+      }
+    }
+  });
+
+  /**
+   * And where the repair is mandatory, the reason a healer gives is printed
+   * as it is: neither cut nor put on one line, as before.
+   */
+  it('a healer that found nothing on a target that is gone fails the step with its reason, unchanged', async () => {
+    const reason = 'no element matches\nthe new target '.repeat(40);
+    const { report } = await repairNeeded(
+      new SpyHealer({ healed: false, reason, errored: true } as HealResult),
+    );
+
+    assert.deepEqual(
+      report.steps.map((step) => step.status),
+      ['passed', 'failed', 'skipped'],
+    );
+    assert.ok(report.steps[1]?.error?.startsWith('target not found'));
+    assert.ok(report.steps[1]?.error?.endsWith(` — could not repair: ${reason}`));
+  });
+
+  /**
+   * A result that is one goes through as before, whatever builds it: a plain
+   * object, a frozen one, an instance whose fields are getters, a result with
+   * fields of its own. `degraded` is carried when it is `true`, and only then.
+   */
+  it('a conforming healer result is taken as before', async () => {
+    const NEW: ResolvedTarget = { primary: { role: 'button', name: 'Ajouter' } };
+    const FROZEN = Object.freeze({ primary: Object.freeze({ role: 'button', name: 'Ajouter' }) }) as ResolvedTarget;
+    class Repaired {
+      get healed(): true {
+        return true;
+      }
+      get target(): ResolvedTarget {
+        return NEW;
+      }
+      get note(): string {
+        return 'the label changed';
+      }
+      get degraded(): boolean {
+        return true;
+      }
+    }
+    const results: [string, unknown, ResolvedTarget, string, boolean][] = [
+      ['degraded', { healed: true, target: NEW, note: 'the label changed', degraded: true }, NEW, 'the label changed', true],
+      ['not degraded', { healed: true, target: NEW, note: 'the label changed', degraded: false }, NEW, 'the label changed', false],
+      ['degraded left out', { healed: true, target: NEW, note: 'the label changed' }, NEW, 'the label changed', false],
+      ['degraded that is not a boolean', { healed: true, target: NEW, note: 'the label changed', degraded: 'yes' }, NEW, 'the label changed', false],
+      ['fields of its own', { healed: true, target: NEW, note: 'the label changed', degraded: true, confidence: 0.9, errored: true }, NEW, 'the label changed', true],
+      ['an instance with getters', new Repaired(), NEW, 'the label changed', true],
+      ['frozen', Object.freeze({ healed: true, target: FROZEN, note: 'the label changed', degraded: true }), FROZEN, 'the label changed', true],
+      ['an empty note', { healed: true, target: NEW, note: '' }, NEW, '', false],
+    ];
+
+    for (const [label, result, target, note, degraded] of results) {
+      const healer: Healer = { heal: async () => result as HealResult };
+
+      const mandatory = await repairNeeded(healer);
+      assert.equal(mandatory.report.status, 'healed', label);
+      assert.deepEqual(
+        mandatory.report.steps.map((step) => step.status),
+        ['passed', 'healed', 'passed'],
+        label,
+      );
+      assert.deepEqual(mandatory.report.heals, [{ stepId: 's2', actionIndex: 0, target, note, degraded }], label);
+      assert.equal(mandatory.report.heals[0]?.target, target, `${label}: the healer's own target`);
+      assert.deepEqual(mandatory.driver.acted[1], { kind: 'click', target }, label);
+
+      const fallback = await reachedThroughFallback(healer);
+      assert.equal(fallback.report.status, 'healed', label);
+      assert.deepEqual(
+        fallback.report.heals,
+        [
+          { stepId: 's1', actionIndex: 0, target, note, degraded },
+          { stepId: 's2', actionIndex: 0, target, note, degraded },
+        ],
+        label,
+      );
+      for (const step of fallback.report.steps) {
+        assert.equal(step.status, 'healed', label);
+        assert.equal(step.warnings, undefined, label);
+      }
+      assert.deepEqual(fallback.driver.acted, [{ kind: 'click', target }, { kind: 'click', target }], label);
+    }
+  });
+
+  it('without a healer, the fallback warning is unchanged', async () => {
+    for (const platform of ['web', 'ios'] as const) {
+      const { report, driver } = await reachedThroughFallback(undefined, { platform });
+
+      assert.equal(report.status, 'passed', platform);
+      for (const step of report.steps) assert.deepEqual(step.warnings, [FALLBACK_WARNING[platform]], platform);
+      assert.equal(driver.acted.length, 2, platform);
+    }
+  });
+
+  it('a spent heal budget at the opportunistic site leaves the warning unchanged and calls no healer', async () => {
+    let calls = 0;
+    const failing: Healer = {
+      async heal() {
+        calls += 1;
+        throw new Error('503 Service Unavailable');
+      },
+    };
+
+    for (const platform of ['web', 'ios'] as const) {
+      const { report, driver } = await reachedThroughFallback(failing, { platform, healBudget: 0 });
+
+      assert.equal(report.status, 'passed', platform);
+      for (const step of report.steps) assert.deepEqual(step.warnings, [FALLBACK_WARNING[platform]], platform);
+      assert.equal(driver.acted.length, 2, platform);
+    }
+    assert.equal(calls, 0);
+
+    // The budget spent by a repair made earlier in the same journey.
+    const OLD: ResolvedTarget = { primary: { role: 'button', name: 'Old name' } };
+    const healer: Healer = {
+      async heal() {
+        calls += 1;
+        if (calls === 1) return { healed: true, target: CLICK, note: 'the label changed' };
+        throw new Error('503 Service Unavailable');
+      },
+    };
+    const report = await runScenario({
+      resolveTimeoutMs: 0,
+      driver: new FakeDriver(TREE, (target) => (target === OLD ? MISSING : VIA_FALLBACK)),
+      healer,
+      healBudget: 1,
+      scenario: scenario([
+        { id: 's1', do: 'add to the cart' },
+        { id: 's2', do: 'pay' },
+      ]),
+      resolution: resolution({
+        s1: { actions: [{ kind: 'click', target: OLD }] },
+        s2: { actions: [{ kind: 'click', target: PAY }] },
+      }),
+    });
+
+    assert.equal(calls, 1);
+    assert.equal(report.status, 'healed');
+    assert.deepEqual(
+      report.steps.map((step) => step.status),
+      ['healed', 'passed'],
+    );
+    assert.deepEqual(report.steps[1]?.warnings, [FALLBACK_WARNING.web.replace('Ajouter au panier', 'Pay')]);
   });
 
   it('marque ignorées les étapes qui suivent un échec', async () => {
