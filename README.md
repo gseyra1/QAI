@@ -115,7 +115,7 @@ qai install-browser [--with-deps]   Chromium for the Playwright QAI runs
 iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-url
 ```
 
-`<scenarios…>` accepts files, directories or a shell glob. Everything can also live in `qai.config.json`.
+`<scenarios…>` accepts files, directories or a shell glob. The settings of a project can live in `qai.config.json` (the keys are listed in [docs/configuration.md](docs/configuration.md#rules)); the options of one run (`--heal`, `--format`, `--out`, `--run-url`, `--resolution`, `--json`, `--headed`) are flags only, and the file refuses them as unknown keys.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -204,7 +204,7 @@ See [docs/model.md](docs/model.md) and [examples/provider-example.ts](examples/p
 }
 ```
 
-Paths resolve **relative to the config file**, not the working directory. CLI flags always win. See [docs/configuration.md](docs/configuration.md).
+Paths resolve **relative to the config file**, not the working directory. CLI flags always win. The file is read strictly: an unknown key or a mistyped value stops the command, naming the key. See [docs/configuration.md](docs/configuration.md).
 
 ## TypeScript
 

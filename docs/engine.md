@@ -260,7 +260,11 @@ act on, and the climb would never happen.
 
 `allow` exists for the same reason: a noisy third-party integration must not
 teach the team to switch the watchdog off, which would cost more than never
-having set it.
+having set it. A fragment every entry holds — blank, or for the requests a
+piece of the scheme such as `/`, `http` or `https://` — would do exactly that
+while the level still reads `fail`: `qai.config.json` refuses it (see
+[configuration.md](configuration.md#the-watchdogs)), and the engine ignores it
+in a `watchdogs` object built in code, as it does in a step's own `allow`.
 
 **These checks stay out of the re-evaluation window.** A console error does not
 become false by waiting, and leaving them in would make every noisy step wait

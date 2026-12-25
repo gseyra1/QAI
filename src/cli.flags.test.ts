@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { after, before, beforeEach, describe, it } from 'node:test';
+import { loadConfig } from './config.ts';
 import { FakeAppium, fixture } from './driver/ios/fake-appium.ts';
 
 const run = promisify(execFile);
@@ -60,6 +61,99 @@ describe('numeric flag validation', () => {
     assert.equal(code, 1);
     assert.doesNotMatch(err, /requires/);
     assert.match(err, /no scenarios/);
+  });
+});
+
+/**
+ * The file is read strictly by every command, before anything runs: a dead or
+ * mistyped key stops `run`, `check` and `resolve` alike, on stderr, with the
+ * file and the key.
+ */
+describe('a refused configuration file', () => {
+  let dir: string;
+
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'qai-config-refused-'));
+  });
+
+  after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  for (const command of ['run', 'check', 'resolve']) {
+    it(`stops qai ${command}, naming the file and the key`, async () => {
+      const config = join(dir, `${command}.json`);
+      await writeFile(config, JSON.stringify({ stict: true, maxCost: '0.50', strict: 'true' }));
+      const { code, err } = await qai([command, 'schema', '--config', config]);
+      assert.equal(code, 1);
+      assert.match(err, new RegExp(`${command}\\.json: unknown key "stict" — did you mean "strict"\\?`));
+    });
+  }
+
+  it('stops the command on a file found by walking upward, not only on --config', async () => {
+    const nested = join(dir, 'project', 'qa');
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(dir, 'project', 'qai.config.json'), JSON.stringify({ strict: 'true' }));
+    try {
+      await run(process.execPath, [CLI, 'check', '.'], { cwd: nested });
+      assert.fail('the command must not exit 0');
+    } catch (error) {
+      const failed = error as { code?: number; stderr?: string };
+      assert.equal(failed.code, 1);
+      assert.match(failed.stderr ?? '', /qai\.config\.json: strict must be true or false, got a string/);
+    }
+  });
+
+  it('names the key of the file, not a flag, for a number out of range', async () => {
+    const config = join(dir, 'range.json');
+    await writeFile(config, JSON.stringify({ workers: 0 }));
+    const { code, err } = await qai(['run', 'schema', '--config', config]);
+    assert.equal(code, 1);
+    assert.match(err, /range\.json: workers must be an integer ≥ 1, got 0/);
+    assert.doesNotMatch(err, /--workers/);
+  });
+
+  /**
+   * A value means the same thing in the file and on the command line: what a
+   * flag refuses, its key refuses, and the other way round.
+   */
+  it('applies to the numbers of the file the bounds their flags apply', async () => {
+    const keys: [string, string][] = [
+      ['workers', '--workers'],
+      ['maxCost', '--max-cost'],
+      ['attempts', '--attempts'],
+      ['assertTimeout', '--assert-timeout'],
+    ];
+    // Enough to tell the four rules apart: integer or not (1.5: a number ≥ 1
+    // refuses 0.5 as an integer ≥ 1 does), and ≥ 1, > 0 or ≥ 0.
+    const probes = [-1, 0, 0.5, 1, 1.5];
+    const cases = keys.flatMap(([key, flag]) => probes.map((probe) => ({ key, flag, probe })));
+    // `schema` holds no scenario: an accepted flag ends on "no scenarios".
+    const byFlag = await Promise.all(
+      cases.map(async ({ flag, probe }) => {
+        const { err } = await qai(['run', 'schema', `${flag}=${probe}`]);
+        assert.match(err, / requires |no scenarios/, `${flag}=${probe}`);
+        return !/ requires /.test(err);
+      }),
+    );
+    const config = join(dir, 'bounds.json');
+    for (const [index, { key, flag, probe }] of cases.entries()) {
+      await writeFile(config, JSON.stringify({ [key]: probe }));
+      const byFile = await loadConfig(config).then(
+        () => true,
+        () => false,
+      );
+      const verdict = byFlag[index] === true ? 'accepted' : 'refused';
+      assert.equal(byFile, byFlag[index], `"${key}": ${probe} must be ${verdict}, as ${flag} ${probe} is`);
+    }
+    assert.ok(byFlag.includes(true) && byFlag.includes(false), 'the probes cross the bounds');
+  });
+
+  it('still prints the usage: --help reads no setting', async () => {
+    await mkdir(join(dir, 'help'), { recursive: true });
+    await writeFile(join(dir, 'help', 'qai.config.json'), JSON.stringify({ stict: true }));
+    const { stdout } = await run(process.execPath, [CLI, '--help'], { cwd: join(dir, 'help') });
+    assert.match(stdout, /qai run {5}<scenarios…>/);
   });
 });
 

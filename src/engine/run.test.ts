@@ -1147,6 +1147,42 @@ describe('runScenario', () => {
       assert.match(echoue.steps[0]?.error ?? '', /failed request\(s\)/);
     });
 
+    /**
+     * A fragment every entry holds would tolerate them all. The configuration
+     * loader refuses it; a `Watchdogs` object built in code does not go
+     * through the loader, and must not be switched off by one either.
+     */
+    it('does not let an allow fragment every entry holds switch a watchdog off', async () => {
+      const both = { requestFailures: 'fail', consoleErrors: 'fail' } as const;
+      for (const fragment of ['', ' ', '/', ':']) {
+        const report = await parcours(new ObservingDriver(TREE, CASSE), undefined, { ...both, allow: [fragment] });
+        assert.equal(report.status, 'failed', `allow: [${JSON.stringify(fragment)}]`);
+        assert.match(report.steps[0]?.error ?? '', /failed request\(s\)/, JSON.stringify(fragment));
+      }
+      const blank = await parcours(new ObservingDriver(TREE, CASSE), undefined, {
+        consoleErrors: 'fail',
+        allow: ['', ' '],
+      });
+      assert.equal(blank.status, 'failed');
+      assert.match(blank.steps[0]?.error ?? '', /console error\(s\)/);
+
+      // An item that is not a text, in an object built in plain JavaScript,
+      // names nothing: it tolerates nothing, and does not stop the run.
+      const untyped = await parcours(new ObservingDriver(TREE, CASSE), undefined, {
+        ...both,
+        allow: [42, null, /eleves/, {}] as unknown as string[],
+      });
+      assert.equal(untyped.status, 'failed');
+      assert.match(untyped.steps[0]?.error ?? '', /failed request\(s\)/);
+
+      // What names something is still tolerated, next to one that names nothing.
+      const named = await parcours(new ObservingDriver(TREE, CASSE), undefined, {
+        ...both,
+        allow: ['', '/api/eleves', 'TypeError'],
+      });
+      assert.equal(named.status, 'passed');
+    });
+
     it('n\'attache le diagnostic qu\'aux étapes qui ont cassé', async () => {
       const propre = await parcours(new ObservingDriver(TREE, { network: [], console: [] }), undefined);
       assert.equal(propre.steps[0]?.network, undefined);
