@@ -7,7 +7,7 @@ import type { Check } from '../resolution/types.ts';
 import { parseScenario } from '../scenario/load.ts';
 // Checked against the published schema on every call: see conformance.ts.
 import { generateResolution } from './conformance.ts';
-import { FitWatch } from './fit.ts';
+import { FitWatch, refusalOf } from './fit.ts';
 import { retryMessage, systemPrompt } from './prompt.ts';
 import { speaksOfObservations } from './proposal.ts';
 import { checksProposalSchema, stepProposalSchema } from './schema.ts';
@@ -135,6 +135,23 @@ describe('an expectation fitted to the screen', () => {
     assert.match(step?.contradicted?.[0] ?? '', /countAtLeast 2 became countAtLeast 1/);
     // No further turn: the step ends on the fit.
     assert.equal(provider.requests.length, 2);
+  });
+
+  it('refuses a count an empty placeholder would reach, and ends as contradicted when it is lowered to the shown one', async () => {
+    // The driver prunes nothing: the placeholder is in the tree the model reads.
+    const placeholder = node('group', '', [OPEN, node('list', 'Basket', [node('listitem', 'Chair'), node('listitem', '')])]);
+    const provider = new ScriptedProvider([
+      { actions: [CLICK], assertions: { [TWO_ARTICLES]: items('Basket', 2) } },
+      { assertions: { [TWO_ARTICLES]: items('Basket', 1) } },
+    ]);
+
+    const result = await generateResolution({ scenario: scenarioWith(TWO_ARTICLES), driver: new FakeDriver(placeholder), provider });
+
+    assert.equal(result.status, 'incomplete');
+    assert.equal(result.resolution.steps['s1'], undefined);
+    const told = 'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)';
+    assert.ok(textOfRequest(provider.requests[1]).includes(`false on this screen: ${told}`), textOfRequest(provider.requests[1]));
+    assert.ok((result.steps[0]?.contradicted?.[0] ?? '').includes(`observed: ${told}; then countAtLeast 2 became countAtLeast 1`));
   });
 
   it('ends as contradicted when a count of two that found nothing is lowered on the list the screen shows', async () => {
@@ -920,6 +937,27 @@ describe('FitWatch', () => {
     const key = 'the inbox of user1 holds at least two items';
     watch.record(key, { check: count(2), reason: 'expected at least 2, observed 1', observed: 1, found: true });
     assert.notEqual(watch.fit(key, count(1), stated(key)), null);
+  });
+
+  it('a refused count reports the number of shown elements', () => {
+    // A third-party driver's tree: nothing prunes the leaf without a name.
+    const basket = (...entries: UINode[]): UINode => node('group', '', [node('list', 'Basket', entries)]);
+    const never = (): boolean => false;
+    const reason = 'expected at least 3, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)';
+
+    const refusal = refusalOf(items('Basket', 3), reason, basket(node('listitem', 'Chair'), node('listitem', '')), {}, never);
+    assert.deepEqual(refusal, { check: items('Basket', 3), reason, observed: 1, found: true });
+
+    // Judged on the number the model read: 1 is the observed one, 2 is not.
+    const watch = new FitWatch();
+    const key = 'le panier contient au moins trois articles';
+    watch.record(key, refusal);
+    assert.notEqual(watch.fit(key, items('Basket', 1), stated(key)), null);
+    assert.equal(watch.fit(key, items('Basket', 2), stated(key)), null);
+
+    // Elements that all show nothing: the count found nothing.
+    const hollow = refusalOf(items('Basket', 2), 'r', basket(node('listitem', ''), node('listitem', '', [node('image', '')])), {}, never);
+    assert.deepEqual(hollow, { check: items('Basket', 2), reason: 'r', found: false });
   });
 
   it('keeps the phase A schema and the system prompt free of the contradicted field', () => {

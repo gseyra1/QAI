@@ -154,6 +154,59 @@ files ([resolving.md](resolving.md#loading-a-resolution)); these are the nets
 for a resolution built in code, and for what only the screen tells (the app
 node's name).
 
+### What a count counts
+
+`countAtLeast` counts the matches that show something, not every match. A
+match counts when:
+
+- it is the anchor of an unobserved zone (its content is not read, so nothing
+  says it is empty), or
+- something under it counts, or
+- it is visible, and is a control (button, link, text field, search field,
+  combobox, checkbox, radio, switch, slider, tab, menu item), or has a name
+  (a `group` excepted: named or not, it counts only by what it holds), or has
+  a value that is not blank.
+
+So the empty row a failed load leaves in a list — no name, no value, nothing
+named inside — is not an item, and neither is a hidden leaf: a list left with
+one item and such a placeholder fails `countAtLeast 2`, where 0.6.0 counted
+two. An unnamed wrapper around a named element counts, and so does a wrapper
+the driver reads as hidden around an element it reads as shown. When matches
+were left out, the failure says how many:
+
+```
+expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)
+```
+
+The rule is the one the tree shown to the model is pruned by
+(`src/driver/prune.ts`, see
+[resolving.md](resolving.md#two-trees-must-agree)), plus the value: an element
+of that tree is always counted at replay. The other checks are unchanged:
+`visible`, `absent`, `textContains` and the checks that read the first match
+still match every element of the full tree.
+
+"Shows something" is what the tree says, with its limits:
+
+- on the web, an element takes its name from its text only up to 120
+  characters. A list item, a table cell or a paragraph holding only a longer
+  bare text has no name and no child: it is not counted, although the user
+  reads it. Count what each item holds under a name instead: its title, its
+  button;
+- an image or an icon with no name (an `<img>` without `alt` or with
+  `alt=""`, an `<svg>`, an icon font, an unlabeled iOS image) shows nothing,
+  and neither does an item that holds nothing else. A native `<progress>`
+  without a label has neither name nor value;
+- what shows is what is [rendered](driver.md#what-visible-means), not what is
+  on screen: an element below the fold counts. On iOS, an element XCUITest
+  reports off screen counts as long as the source gives it a non-empty frame;
+  one read as clipped, or with an empty frame and nothing on screen under it,
+  is not rendered, and as a leaf it is not in the tree at all, as before.
+
+A count never counts more than 0.6.0 did. Two shapes of a correct file can
+turn red: a count whose target carries `nth`, when that position lands on an
+empty element of the full tree, and data that went from a short text to a bare
+text of more than 120 characters, or to an image with no name.
+
 Number parsing tolerates French and English formats: `129,00 €`, `$1,234.56`
 and `1 234,56 €` compare without the scenario caring. A dot followed by three
 digits is treated as a thousands separator — the right bet for displayed

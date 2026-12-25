@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { UINode } from '../driver/types.ts';
 import {
+  counted,
   evaluateCheck,
   InterpolationError,
   interpolate,
@@ -599,5 +600,110 @@ describe('absent and unobserved zones', () => {
     // A visible child keeps the node in any tree, zones or not.
     const shown = node('group', 'page', [node('listitem', '', [node('text', 'Kept'), zone('open shadow root of x-icon', [], { state: hidden })], { state: hidden })]);
     assert.equal(matchNodes(shown, { role: 'listitem' }).length, 1);
+  });
+});
+
+describe('countAtLeast counts what is shown', () => {
+  const hidden = { visible: false };
+  const items = { role: 'listitem' as const, within: { role: 'list' as const, name: 'Results' } };
+  const atLeast = (value: number) => ({ check: 'countAtLeast' as const, target: items, value });
+  const page = (...listed: UINode[]): UINode => node('group', 'page', [node('list', 'Results', listed)]);
+
+  it('does not count an element with no name, no value and no content', () => {
+    // One result and the empty placeholder a failed load left behind.
+    const root = page(node('listitem', 'Desk'), node('listitem', ''));
+    assert.equal(matchNodes(root, items).length, 2);
+    assert.equal(evaluateCheck(atLeast(2), on(root)).ok, false);
+    assert.deepEqual(evaluateCheck(atLeast(1), on(root)), { ok: true });
+    // Nothing under it shows anything either: an unnamed image, an unnamed wrapper, a named group left empty.
+    const hollow = page(
+      node('listitem', 'Desk'),
+      node('listitem', '', [node('group', '', [node('image', '')]), node('group', 'Skeleton')]),
+      node('listitem', '', [], { value: '' }),
+      node('listitem', '', [], { value: '  ' }),
+    );
+    assert.deepEqual(counted(matchNodes(hollow, items)).map((each) => each.name), ['Desk']);
+  });
+
+  it('counts an unnamed element that holds a named one', () => {
+    const row = (): UINode => node('listitem', '', [node('group', '', [node('image', ''), node('text', 'Desk')])]);
+    assert.deepEqual(evaluateCheck(atLeast(2), on(page(row(), row()))), { ok: true });
+  });
+
+  it('counts an unnamed control', () => {
+    // An icon button without a label, a bare field: a gesture can aim at them.
+    const root = node('group', 'page', [node('button', ''), node('textbox', ''), node('image', '')]);
+    assert.deepEqual(evaluateCheck({ check: 'countAtLeast', target: { role: 'button' }, value: 1 }, on(root)), { ok: true });
+    assert.deepEqual(evaluateCheck({ check: 'countAtLeast', target: { role: 'textbox' }, value: 1 }, on(root)), { ok: true });
+    assert.equal(evaluateCheck({ check: 'countAtLeast', target: { role: 'image' }, value: 1 }, on(root)).ok, false);
+    const cells = node('group', 'page', [node('row', '', [node('cell', '', [node('checkbox', '')]), node('cell', '')])]);
+    assert.equal(counted(matchNodes(cells, { role: 'cell' })).length, 1);
+  });
+
+  it('counts an element that only carries a value', () => {
+    const bars = node('group', 'page', [
+      node('progressbar', '', [], { value: '40' }),
+      node('progressbar', '', [], { value: '75' }),
+      node('progressbar', ''),
+    ]);
+    const check = (value: number) => ({ check: 'countAtLeast' as const, target: { role: 'progressbar' as const }, value });
+    assert.deepEqual(evaluateCheck(check(2), on(bars)), { ok: true });
+    assert.equal(evaluateCheck(check(3), on(bars)).ok, false);
+    // A value on a hidden element shows nothing.
+    const gone = node('group', 'page', [node('progressbar', '', [], { value: '40', state: hidden })]);
+    assert.equal(evaluateCheck(check(1), on(gone)).ok, false);
+  });
+
+  it('counts a hidden wrapper of a shown element, never a hidden leaf', () => {
+    // A box-less wrapper a driver judges hidden, around a result that is shown.
+    const wrapped = node('listitem', '', [node('text', 'Desk')], { state: hidden });
+    // Hidden leaves, whatever they carry: a name, a control, a value.
+    const leaves = [
+      node('listitem', 'Chair', [], { state: hidden }),
+      node('listitem', '', [node('button', 'Add', [], { state: hidden })], { state: hidden }),
+      node('listitem', '', [node('textbox', '', [], { value: '2', state: hidden })]),
+    ];
+    const root = page(wrapped, ...leaves);
+    assert.equal(matchNodes(root, items).length, 4);
+    assert.deepEqual(counted(matchNodes(root, items)), [wrapped]);
+    assert.equal(evaluateCheck(atLeast(2), on(root)).ok, false);
+    assert.deepEqual(evaluateCheck(atLeast(1), on(root)), { ok: true });
+  });
+
+  it('counts the anchor of an unobserved zone', () => {
+    // Each result is a component whose content the driver does not read:
+    // nothing says it is empty.
+    const card = (state = { visible: true }): UINode => node('listitem', '', [], { unobserved: 'open shadow root of x-card', state });
+    assert.deepEqual(evaluateCheck(atLeast(2), on(page(card(), card()))), { ok: true });
+    // Under an element, too.
+    const holder = (): UINode => node('listitem', '', [node('group', '', [], { unobserved: 'closed shadow root of x-card', state: hidden })]);
+    assert.deepEqual(evaluateCheck(atLeast(2), on(page(holder(), holder()))), { ok: true });
+    // The rule itself keeps an anchor that is not visible, as the pruned tree
+    // does; no locator matches one that is a leaf (see `marksOnly`).
+    assert.equal(counted([card(hidden)]).length, 1);
+    assert.equal(evaluateCheck(atLeast(1), on(page(card(hidden)))).ok, false);
+  });
+
+  it('says how many matches show nothing', () => {
+    const root = page(node('listitem', 'Desk'), node('listitem', ''), node('listitem', '', [node('image', '')]));
+    assert.deepEqual(evaluateCheck(atLeast(2), on(root)), {
+      ok: false,
+      reason: 'expected at least 2, observed 1; 2 more match but show nothing (no name, no value, no named content, or hidden)',
+    });
+    // Nothing is added when every match counts.
+    assert.deepEqual(evaluateCheck(atLeast(2), on(page(node('listitem', 'Desk')))), {
+      ok: false,
+      reason: 'expected at least 2, observed 1',
+    });
+    assert.deepEqual(evaluateCheck(atLeast(2), on(page())), { ok: false, reason: 'expected at least 2, observed 0' });
+  });
+
+  it('judges nested matches once each, and leaves the matches themselves untouched', () => {
+    const inner = node('listitem', '', [node('text', 'Leaf')]);
+    const outer = node('listitem', '', [node('list', '', [inner, node('listitem', '')])]);
+    const root = page(outer);
+    const before = structuredClone(root);
+    assert.deepEqual(counted(matchNodes(root, { role: 'listitem' })), [outer, inner]);
+    assert.deepEqual(root, before);
   });
 });

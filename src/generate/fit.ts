@@ -1,5 +1,5 @@
 import type { Locator, UINode } from '../driver/types.ts';
-import { interpolate, interpolateLocator, textOf, toNumber, usesEnv } from '../engine/assert.ts';
+import { counted, interpolate, interpolateLocator, textOf, toNumber, usesEnv } from '../engine/assert.ts';
 import { matchNodes } from '../engine/match.ts';
 import type { Check } from '../resolution/types.ts';
 import { locatorNames, namedCaptures } from './proposal.ts';
@@ -168,7 +168,9 @@ export function refusalOf(
     return { check, reason, found: false };
   }
   if (check.check === 'countAtLeast') {
-    return matched.length === 0 ? { check, reason, found: false } : { check, reason, observed: matched.length, found: true };
+    // What the count counts, so the number judged here is the one the model read.
+    const shown = counted(matched).length;
+    return shown === 0 ? { check, reason, found: false } : { check, reason, observed: shown, found: true };
   }
   const first = matched[0];
   if (first === undefined) return { check, reason, found: false };

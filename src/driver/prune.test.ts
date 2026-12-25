@@ -7,7 +7,8 @@ import { after, before, describe, it } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { chromium } from 'playwright';
 import states from '../../examples/states-example.ts';
-import { marksOnly } from '../engine/match.ts';
+import { counted } from '../engine/assert.ts';
+import { marksOnly, matchNodes } from '../engine/match.ts';
 import { runScenario } from '../engine/run.ts';
 import { node } from '../engine/fixtures.ts';
 import { renderTree } from '../generate/render.ts';
@@ -16,11 +17,12 @@ import { loadScenario } from '../scenario/load.ts';
 import { FakeAppium, FIXTURES, fixture } from './ios/fake-appium.ts';
 import { IosDriver } from './ios/IosDriver.ts';
 import { readScreen } from './ios/source.ts';
-import { derivesPruned, pruneInteractive } from './prune.ts';
+import { derivesPruned, perceptible, pruneInteractive } from './prune.ts';
 import type {
   Action,
   Driver,
   LaunchTarget,
+  Locator,
   ObserveOptions,
   PreparedState,
   ResolvedTarget,
@@ -37,15 +39,98 @@ function everyNode(root: UINode): UINode[] {
 
 /** Un écran lu des deux façons : l'arbre tiré du complet, et celui que le pilote élague. */
 interface Pair {
+  /** The full tree `derived` was drawn from. */
+  full: UINode;
   derived: UINode;
   pruned: UINode;
 }
 
 function assertSame(pairs: readonly Pair[], where: string): void {
-  for (const [index, { derived, pruned }] of pairs.entries()) {
+  for (const [index, { full, derived, pruned }] of pairs.entries()) {
     assert.deepStrictEqual(derived, pruned, `${where}, screen ${index}`);
     // Ce qui part au modèle, à l'octet près.
     assert.equal(renderTree(derived), renderTree(pruned), `${where}, screen ${index}`);
+    // What a count counts follows the same rules: checked wherever the pruning is.
+    assertCountedOnFull(full, pruned, `${where}, screen ${index}`);
+  }
+}
+
+/** Locators drawn from a tree, without `nth`: each role, name and name fragment, alone and within each container above. */
+function locatorsOf(root: UINode): Locator[] {
+  const out = new Map<string, Locator>();
+  const add = (locator: Locator): void => {
+    out.set(JSON.stringify(locator), locator);
+  };
+  const own = (each: UINode): Locator[] => {
+    if (each.name === '') return [{ role: each.role }];
+    const word = each.name.split(/\s+/).find((part) => part !== '');
+    return [
+      { role: each.role },
+      { role: each.role, name: each.name },
+      { name: each.name },
+      ...(word === undefined ? [] : [{ role: each.role, name: { contains: word } }]),
+    ];
+  };
+  const walk = (current: UINode, above: readonly Locator[]): void => {
+    for (const child of current.children) {
+      for (const locator of own(child)) {
+        add(locator);
+        for (const within of above) add({ ...locator, within });
+      }
+      const container: Locator = child.name === '' ? { role: child.role } : { role: child.role, name: child.name };
+      // Each container above alone, and the whole chain down to this one.
+      const chain = above.at(-1);
+      walk(child, [...above.slice(0, -1), container, chain === undefined ? container : { ...container, within: chain }]);
+    }
+  };
+  walk(root, []);
+  return [...out.values()];
+}
+
+/**
+ * Every match on the pruned tree is counted on the full one.
+ *
+ * `countAtLeast` counts the matches `counted` keeps. Generation judges a count
+ * on the pruned tree, replay on the full one: for a count accepted at
+ * generation to stay green at replay on the same screen, whatever counts on
+ * the pruned tree must count on the full tree. Checked node by node (each
+ * node of the pruned tree is, under the same id, role and name, a node of the
+ * full tree that shows something), then through `matchNodes` and `counted`
+ * themselves, on locators drawn from the pruned tree. The root aside: it is
+ * kept whatever it shows, and a count on it is refused.
+ *
+ * Locators carry no `nth`: a position designates another element on each
+ * tree, which generation refuses on its own (see trees.test.ts).
+ */
+function assertCountedOnFull(full: UINode, pruned: UINode, where: string): void {
+  const told = (each: UINode): string => `${where}: ${each.role} "${each.name}" (${each.id})`;
+  const sources = new Map(everyNode(full).map((each) => [each.id, each] as const));
+  const seen = new Map<UINode, boolean>();
+  for (const shown of everyNode(pruned).slice(1)) {
+    const source = sources.get(shown.id);
+    assert.ok(source !== undefined, `${told(shown)} is on the pruned tree only`);
+    assert.deepEqual([source.role, source.name], [shown.role, shown.name], told(shown));
+    assert.ok(perceptible(source, seen), `${told(shown)} is on the pruned tree, and would not be counted on the full one`);
+  }
+  // And no wider than the pruning, the value aside: a node of the full tree
+  // shows something exactly when it or something under it is on the pruned
+  // tree, or is visible and carries a value.
+  const keptIds = new Set(everyNode(pruned).map((each) => each.id));
+  const exact = (each: UINode): boolean => {
+    let expected = keptIds.has(each.id) || (each.state.visible && each.value !== undefined && each.value.trim() !== '');
+    for (const child of each.children) if (exact(child)) expected = true;
+    assert.equal(perceptible(each, seen), expected, `${told(each)}: shows something, against what the pruning keeps`);
+    return expected;
+  };
+  for (const child of full.children) exact(child);
+  for (const locator of locatorsOf(pruned)) {
+    const onPruned = matchNodes(pruned, locator).filter((each) => each !== pruned);
+    const onFull = new Set(counted(matchNodes(full, locator)).map((each) => each.id));
+    for (const each of onPruned) {
+      assert.ok(onFull.has(each.id), `${told(each)} matches ${JSON.stringify(locator)} on the pruned tree, and is not counted on the full one`);
+    }
+    // On the pruned tree itself, every match counts: the number generation judges is the number of matches shown.
+    assert.equal(counted(onPruned).length, onPruned.length, `${where}: ${JSON.stringify(locator)}`);
   }
 }
 
@@ -58,7 +143,7 @@ async function readBoth(driver: Driver): Promise<Pair> {
     const full = (await driver.observe()).root;
     const pruned = (await driver.observe({ interactiveOnly: true })).root;
     const again = (await driver.observe()).root;
-    if (isDeepStrictEqual(full, again)) return { derived: pruneInteractive(full), pruned };
+    if (isDeepStrictEqual(full, again)) return { full, derived: pruneInteractive(full), pruned };
   }
   return assert.fail('the screen never held still for three readings');
 }
@@ -836,7 +921,7 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
     for (const name of ['Go through an image', 'Caption through an image']) {
       for (const root of [full, pruned]) assert.equal(everyNode(root).find((each) => each.name === name)?.state.visible, true, name);
     }
-    assertSame([{ derived: pruneInteractive(full), pruned }], 'visibility');
+    assertSame([{ full, derived: pruneInteractive(full), pruned }], 'visibility');
   });
 
   it('rend exactement ce qu\'élague readScreen, sur une racine sans nom à enfant unique', () => {
@@ -845,7 +930,7 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
     assert.equal(pruned.name, '');
     assert.equal(pruned.children.length, 1);
     assert.equal(pruned.children[0]?.children.length, 2);
-    assertSame([{ derived: pruneInteractive(full), pruned }], 'bare root');
+    assertSame([{ full, derived: pruneInteractive(full), pruned }], 'bare root');
   });
 
   it('rend exactement ce qu\'élague readScreen, pour chaque type projeté', () => {
@@ -863,7 +948,7 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
     assert.ok(nodes.some((each) => each.testId === ' ' && each.name === '' && each.children.length === 1));
     assert.ok(everyNode(pruned).some((each) => each.name === 'Inherits an id' && each.testId === ' '));
     assert.ok(everyNode(pruned).some((each) => each.name === 'Keeps its id' && each.testId === 'own-id'));
-    assertSame([{ derived: pruneInteractive(full), pruned }], 'matrix');
+    assertSame([{ full, derived: pruneInteractive(full), pruned }], 'matrix');
   });
 
   it('rend exactement ce qu\'élague readScreen, sur chaque source d\'exemple', async () => {
@@ -873,7 +958,7 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
       const xml = fixture(file);
       const full = readScreen(xml, { mode: 'observe' }).root;
       const pruned = readScreen(xml, { mode: 'observe', interactiveOnly: true }).root;
-      assertSame([{ derived: pruneInteractive(full), pruned }], file);
+      assertSame([{ full, derived: pruneInteractive(full), pruned }], file);
     }
   });
 
@@ -898,7 +983,7 @@ describe('l\'arbre élagué tiré du complet, sur les sources iOS', () => {
         fake.source = source;
         const full = (await driver.observe()).root;
         const pruned = (await driver.observe({ interactiveOnly: true })).root;
-        assertSame([{ derived: pruneInteractive(full), pruned }], file);
+        assertSame([{ full, derived: pruneInteractive(full), pruned }], file);
       }
     });
   });
@@ -962,7 +1047,7 @@ describe('the pruned tree derived from the full one, with unobserved zones', () 
       const full = (await driver.observe({ zones: true })).root;
       const pruned = (await driver.observe({ interactiveOnly: true, zones: true })).root;
       const again = (await driver.observe({ zones: true })).root;
-      if (isDeepStrictEqual(full, again)) return { derived: pruneInteractive(full), pruned };
+      if (isDeepStrictEqual(full, again)) return { full, derived: pruneInteractive(full), pruned };
     }
     return assert.fail('the screen never held still for three readings');
   }
@@ -1037,6 +1122,97 @@ describe('the pruned tree derived from the full one, with unobserved zones', () 
     const pages = (await readdir('fixtures/visibility')).filter((name) => name.endsWith('.html')).sort();
     for (const name of pages) {
       await compare(await serveHtml(await readFile(`fixtures/visibility/${name}`, 'utf8')), name);
+    }
+  });
+});
+
+/**
+ * The property itself, on trees built by hand for each rule; `assertSame`
+ * checks it on every screen this file reads: each screen of the demo
+ * journeys, the pages built on each pruning and visibility rule, the pages
+ * with zones, and every iOS source.
+ */
+describe('every match on the pruned tree is counted on the full one', () => {
+  const hidden = { visible: false };
+  const zone = (children: UINode[] = [], extra: Partial<UINode> = {}): UINode =>
+    node('group', '', children, { unobserved: 'open shadow root of x-card', ...extra });
+
+  /** Each pruning rule, and what goes around it. */
+  const rules = (): UINode =>
+    node('group', 'page', [
+      // Leaves: named, unnamed, a control, a named group, hidden ones.
+      node('text', 'Total'),
+      node('text', ''),
+      node('image', ''),
+      node('button', ''),
+      node('group', 'Named group'),
+      node('text', 'Hidden text', [], { state: hidden }),
+      node('button', 'Hidden button', [], { state: hidden }),
+      // A value alone: counted on the full tree, absent from the pruned one.
+      node('progressbar', '', [], { value: '40' }),
+      node('progressbar', '', [], { value: '' }),
+      node('textbox', '', [], { value: 'typed' }),
+      // Wrappers: flattened, handing down a test id, kept by two children, hidden around a shown child.
+      node('listitem', '', [node('text', 'Flattened')], { testId: 'row' }),
+      node('listitem', '', [node('group', '', [node('group', '', [node('link', 'Deep')])])]),
+      node('listitem', '', [node('text', 'One'), node('text', 'Two')]),
+      node('listitem', '', [node('text', 'Shown inside')], { state: hidden }),
+      node('listitem', '', [node('text', 'Gone', [], { state: hidden })], { state: hidden }),
+      node('listitem', '', [node('image', ''), node('group', '', [node('text', '')])]),
+      node('listitem', 'Named row', [node('image', '')]),
+      node('button', 'Menu', [node('image', '')]),
+      // Containers a count is scoped by.
+      node('list', 'Results', [node('listitem', 'Desk'), node('listitem', ''), node('listitem', '', [node('text', 'Chair'), node('button', 'Add')])]),
+      node('list', '', [node('listitem', ''), node('listitem', '')]),
+      node('table', '', [node('row', '', [node('cell', ''), node('cell', 'Paid')]), node('row', '', [node('cell', ''), node('cell', '')])]),
+      // Zone anchors: visible, hidden, under a hidden wrapper, around light content.
+      zone(),
+      zone([], { state: hidden }),
+      node('group', '', [zone([], { state: hidden })], { state: hidden }),
+      node('listitem', '', [zone([node('text', 'Light child')])]),
+      zone([], { name: 'Named host', role: 'listitem' }),
+    ]);
+
+  it('on a tree built on each pruning rule', () => {
+    const full = rules();
+    const pruned = pruneInteractive(full);
+    // The cases aimed at are there: otherwise the property would prove nothing.
+    assert.ok(everyNode(pruned).length < everyNode(full).length);
+    assert.ok(everyNode(pruned).some((each) => each.testId === 'row' && each.name === 'Flattened'));
+    assert.equal(matchNodes(pruned, { role: 'listitem' }).length < matchNodes(full, { role: 'listitem' }).length, true);
+    assertCountedOnFull(full, pruned, 'rules');
+  });
+
+  it('counts, on the full tree, exactly the list items the pruned tree holds or flattens', () => {
+    const full = rules();
+    const pruned = pruneInteractive(full);
+    const within = { role: 'list' as const, name: 'Results' };
+    assert.equal(matchNodes(full, { role: 'listitem', within }).length, 3);
+    assert.equal(counted(matchNodes(full, { role: 'listitem', within })).length, 2);
+    assert.equal(matchNodes(pruned, { role: 'listitem', within }).length, 2);
+    // A row flattened into its only child is not a match on the pruned tree, and still counts on the full one.
+    assert.equal(counted(matchNodes(full, { role: 'listitem' })).length > matchNodes(pruned, { role: 'listitem' }).length, true);
+  });
+
+  it('is broken by a tree that keeps what a count leaves out', () => {
+    // What a pruning rule changed alone would do: an unnamed leaf kept in the tree shown to the model.
+    const full = node('group', 'page', [node('list', 'Results', [node('listitem', 'Desk'), node('listitem', '')])]);
+    assert.throws(() => assertCountedOnFull(full, full, 'kept'), /would not be counted on the full one/);
+    // …and a count rule changed alone: a named leaf dropped from the tree, which the count still keeps.
+    const dropped = { ...full, children: [{ ...(full.children[0] as UINode), children: [] }] };
+    assert.throws(() => assertCountedOnFull(full, dropped, 'dropped'), /against what the pruning keeps/);
+  });
+
+  it('on every iOS example source, each projected type and each visibility rule', async () => {
+    const files = (await readdir(FIXTURES)).filter((file) => file.endsWith('.xml')).sort();
+    assert.ok(files.length > 0);
+    const sources = [...files.map((file) => [file, fixture(file)] as const), ['matrix', IOS_MATRIX], ['bare root', IOS_BARE_ROOT], ['visibility', IOS_VISIBILITY]] as const;
+    for (const [label, xml] of sources) {
+      for (const mode of ['observe', 'complete'] as const) {
+        const full = readScreen(xml, { mode }).root;
+        // `complete` keeps the unrendered leaves `observe` drops: the rule holds on that tree too.
+        assertCountedOnFull(full, pruneInteractive(full), `${label}, ${mode}`);
+      }
     }
   });
 });

@@ -274,6 +274,37 @@ verified on both:
   what is read.
 - Nothing the pruned tree alone would refuse is accepted.
 
+A count judged on the pruned tree holds on the full one by construction,
+positions aside. `countAtLeast` counts the matches that show something, on
+either tree
+([engine.md](engine.md#what-a-count-counts)): the anchor of an unobserved zone,
+an element that holds one that counts, or a visible element that is a control,
+has a name (a `group` excepted), or has a value. Those are the conditions under
+which pruning keeps an element, plus the value, so every match on the pruned
+tree is counted on the full tree of the same screen: a count accepted while
+resolving stays green at replay on that screen, and the empty row a failed load
+leaves in a list is an item on neither tree. Up to 0.6.0 replay counted it, so
+"at least two items" stayed green on a list left with one item and a
+placeholder. Tests check the property wherever they check the pruning itself:
+on every screen of the demo journeys, the pages built on each pruning and
+visibility rule, the pages with zones, and every iOS source fixture. A pruning
+rule changed without the counting rule, or the reverse, breaks them.
+
+Its limits are those of the tree. On the web a name comes from an element's
+text only up to 120 characters, so a list item, a cell or a paragraph that
+holds only a longer bare text has no name and is not counted, on either tree;
+nor is an image or an icon with no name, or an item holding nothing else. An
+element below the fold counts: what shows is what is rendered, on the web and
+on iOS, where an element XCUITest reports off screen counts as long as the
+source gives it a non-empty frame. A position still designates another element
+on each tree: a count whose target, or its container, carries `nth` is judged
+on both trees, and refused when the full tree contradicts it. The value is the
+one place where the full tree counts more than the model's: an unnamed element
+that only carries a value (a progress bar with `aria-valuenow`) is counted at
+replay and is not on the pruned tree. A third-party driver's tree may keep
+elements that show nothing: a count leaves them out while resolving as at
+replay, and the reason the model reads says how many.
+
 A check false on the model's tree gets the usual reason, read on that tree. A
 check true there that the full tree contradicts gets one fixed message, which
 quotes nothing from the full tree:
@@ -745,6 +776,16 @@ its step is replayed:
 
 `qai run` plays nothing while one of the first seven is in the suite (see
 above): run `qai check` first.
+
+One reading changed without refusing anything: `countAtLeast` counts only the
+matches that show something ([engine.md](engine.md#what-a-count-counts)), where
+0.5.x and 0.6.0 counted every match. A file those versions wrote loads as
+before, and a count in it that held only by an empty element (no name, no
+value, nothing named inside, or a hidden leaf) now fails at replay, with the
+number of matches left out in its reason. The file's format version did not
+rise: nothing it stores changed, and the new reading never counts more than
+the old one. Read by 0.6.0 or earlier, a file written now has its counts
+judged the old way.
 
 Older files, such as those QAI 0.3.x wrote (its generation checked only gesture
 kinds), can be refused for any shape above or for a stray key (a `fallback`

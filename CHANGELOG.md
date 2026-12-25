@@ -115,6 +115,16 @@ with it under `fail` can now fail, and under `warn` gain warnings (see
 Changed). The command line is not concerned: the file that holds such a
 fragment stops it.
 
+`countAtLeast` counts only the matches that show something, so a count that
+held only by an empty element (no name, no value, nothing named inside, or a
+hidden leaf) now fails (see Fixed). It never counts more than 0.6.0 did. Two
+shapes of a correct file can turn red with it: a count whose target carries
+`nth`, when that position lands on an empty element, and items whose only
+content became a bare text of more than 120 characters or an image with no
+name ([engine.md](docs/engine.md#what-a-count-counts)). The format version of
+resolution files did not rise for this reading: read by 0.6.0 or earlier, a
+file written now is counted the old way.
+
 On the web, `absent` no longer passes silently over what the driver does not
 read (the content of shadow roots, frames, and every other open tab or
 window): under `--strict` it fails, otherwise it passes with a warning. What popups and new tabs request,
@@ -560,6 +570,22 @@ a stray key: regenerate them.
   observations** before the step read them (the buffer keeps 200 entries per
   kind). Successful responses and console warnings now give way first, so a
   failed request or a console error stays until its step reads it.
+- **False green: `countAtLeast` counted elements that show nothing.** Replay
+  counted every match of the full tree, so a list left with one item and the
+  empty placeholder a failed load leaves behind still satisfied
+  `countAtLeast 2`. A match now counts when it shows something: the anchor of
+  an unobserved zone, an element that holds one that counts, or a visible
+  element that is a control, has a name (a `group` excepted) or has a value.
+  That is the rule the tree shown to the model is pruned by, plus the value,
+  so a count `qai resolve` accepts stays green at replay on the same screen.
+  The failure says how many matches were left out: `expected at least 2,
+  observed 1; 1 more match but show nothing (no name, no value, no named
+  content, or hidden)`. `qai resolve` judges counts the same way: with a
+  third-party driver whose tree keeps empty elements, a count only they reach
+  is refused, and a count no longer passes for "already true before the
+  gesture" by a placeholder. The limits (a bare text of more than 120
+  characters, an image or an icon with no name) are in
+  [engine.md](docs/engine.md#what-a-count-counts).
 - **`settle(0)` on the web driver no longer waits forever** on a page that
   never reaches network idle: 0 was passed to Playwright, which reads it as
   "no limit". A bound that is not a number now counts as 0, and an

@@ -356,6 +356,42 @@ describe('deux arbres, pilote intégré : une assertion tient sur les deux et y 
     }
   });
 
+  it('accepts a count over a list that starts with an empty placeholder', async () => {
+    // The placeholder is on the full tree only. Replay does not count it
+    // either, so both trees hold the same two items, and the count holds on both.
+    const KEY = 'the cart lists at least 2 products';
+    const cart = (...items: UINode[]): UINode => page(node('list', 'Cart', items));
+    const screen = cart(node('listitem', ''), node('listitem', 'Table'), node('listitem', 'Sofa'));
+    const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Cart' } }, value: 2 };
+    const scenario = expecting(KEY);
+    const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
+
+    const result = await generateResolution({ scenario, driver: new BuiltIn(screen), provider, attemptsPerStep: 1 });
+
+    assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+    assert.deepEqual(result.steps[0]?.rejections, []);
+    const replay = (root: UINode) => runScenario({ scenario, resolution: result.resolution, driver: new BuiltIn(root), assertTimeoutMs: 0 });
+    assert.equal((await replay(screen)).status, 'passed');
+    // The same file on the broken list: one product, and the placeholder.
+    assert.equal((await replay(cart(node('listitem', ''), node('listitem', 'Table')))).status, 'failed');
+  });
+
+  it('refuses a count that only the empty placeholder would reach, with the number shown on both trees', async () => {
+    const KEY = 'the cart lists at least 3 products';
+    const screen = page(node('list', 'Cart', [node('listitem', ''), node('listitem', 'Table'), node('listitem', 'Sofa')]));
+    const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Cart' } }, value: 3 };
+    for (const Driver of [BuiltIn, NoPruning]) {
+      const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
+
+      const result = await generateResolution({ scenario: expecting(KEY), driver: new Driver(screen), provider, attemptsPerStep: 1 });
+
+      assert.equal(result.status, 'incomplete', Driver.name);
+      // A driver that does not prune shows the placeholder to the model: the reason says it is not counted.
+      const left = Driver === NoPruning ? '; 1 more match but show nothing (no name, no value, no named content, or hidden)' : '';
+      assert.deepEqual(result.steps[0]?.rejections, [`assertion "${KEY}" false on this screen: expected at least 3, observed 2${left}`], Driver.name);
+    }
+  });
+
   it('juge en temps linéaire une cible qui correspond à des dizaines de milliers d\'éléments', { timeout: 60_000 }, async () => {
     const KEY = 'le tableau est affiché';
     const cells = Array.from({ length: 80_000 }, (_, index) => node('cell', `C${index}`));
@@ -434,8 +470,28 @@ describe('deux arbres : déjà vraie avant le geste', () => {
     parseScenario(`id: t\ntitle: t\nsteps:\n  - id: s1\n    do: ${intent}\n    expect: ${JSON.stringify(key)}\n`);
 
   it('interroge une assertion déjà vraie avant sur l\'arbre du rejeu seulement', async () => {
+    const KEY = 'le message Enregistré est affiché';
+    // Before the gesture, a named region left empty, which pruning removes:
+    // nothing on the model's tree, a visible match at replay.
+    const driver = new BuiltIn((acted) =>
+      page(node('group', 'Enregistré'), ...(acted.length > 0 ? [node('text', 'Enregistré')] : []), node('button', 'Enregistrer')),
+    );
+    const check: Check = { check: 'visible', target: { name: 'Enregistré' } };
+    const proposal = { actions: [{ kind: 'click', target: { primary: { role: 'button', name: 'Enregistrer' } } }], assertions: { [KEY]: check } };
+    const provider = new ScriptedProvider([proposal, proposal]);
+
+    const result = await generateResolution({ scenario: acting(KEY, 'enregistrer le brouillon'), driver, provider });
+
+    assert.equal(result.status, 'complete');
+    assert.match(result.steps[0]?.rejections[0] ?? '', /is already true on the current screen, before any gesture/);
+    assert.ok(result.steps[0]?.warnings.some((warning) => warning.includes('was already true before the gesture')));
+  });
+
+  it('does not take an empty placeholder for a product listed before the gesture', async () => {
     const KEY = 'la liste montre au moins 3 produits';
-    // Un emplacement vide, que l'élagage retire : 2 produits montrés, 3 au rejeu.
+    // Two products and an empty placeholder before the gesture: replay used to
+    // count three there, so the count passed for "already true". It counts two
+    // on both trees, and the third is the one the gesture adds.
     const driver = new BuiltIn((acted) =>
       page(
         node('list', 'Produits', [
@@ -449,13 +505,13 @@ describe('deux arbres : déjà vraie avant le geste', () => {
     );
     const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Produits' } }, value: 3 };
     const proposal = { actions: [{ kind: 'click', target: { primary: { role: 'button', name: 'Ajouter' } } }], assertions: { [KEY]: check } };
-    const provider = new ScriptedProvider([proposal, proposal]);
+    const provider = new ScriptedProvider([proposal]);
 
     const result = await generateResolution({ scenario: acting(KEY, 'ajouter la lampe'), driver, provider });
 
     assert.equal(result.status, 'complete');
-    assert.match(result.steps[0]?.rejections[0] ?? '', /is already true on the current screen, before any gesture/);
-    assert.ok(result.steps[0]?.warnings.some((warning) => warning.includes('was already true before the gesture')));
+    assert.deepEqual(result.steps[0]?.rejections, []);
+    assert.deepEqual(result.steps[0]?.warnings, []);
   });
 
   it('interroge toujours, comme 0.5.0, une assertion déjà vraie avant sur l\'arbre montré seul', async () => {
@@ -683,6 +739,35 @@ describe('deux arbres, sur un vrai navigateur', () => {
       ]);
     } finally {
       await driver.dispose();
+    }
+  });
+
+  it('accepts a count over a list that starts with an empty placeholder, and replay fails once an item is gone', async () => {
+    const list = (items: string): string => `<ul aria-label="Products"><li style="height:20px;border:1px solid #ccc"></li>${items}</ul>`;
+    const { driver, url } = await open(list('<li>Chair</li><li>Table</li>'));
+    const broken = await open(list('<li>Chair</li>'));
+    try {
+      const KEY = 'the list shows at least 2 products';
+      const scenario = expecting(KEY);
+      const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Products' } }, value: 2 };
+      const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }]);
+
+      const result = await generateResolution({ scenario, driver, provider, baseUrl: url, attemptsPerStep: 1 });
+
+      assert.equal(result.status, 'complete', JSON.stringify(result.steps));
+      assert.deepEqual(result.steps[0]?.rejections, []);
+      const report = await runScenario({ scenario, resolution: result.resolution, driver, baseUrl: url, assertTimeoutMs: 0 });
+      assert.equal(report.status, 'passed');
+      // One product left and the placeholder: two list items on the full tree, one that shows something.
+      const after = await runScenario({ scenario, resolution: result.resolution, driver: broken.driver, baseUrl: broken.url, assertTimeoutMs: 0 });
+      assert.equal(after.status, 'failed');
+      assert.equal(
+        after.steps[0]?.failures[0]?.reason,
+        'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)',
+      );
+    } finally {
+      await driver.dispose();
+      await broken.driver.dispose();
     }
   });
 

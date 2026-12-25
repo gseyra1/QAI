@@ -2334,3 +2334,48 @@ describe('unobserved zones in replay', () => {
     }
   });
 });
+
+describe('replay counts what is shown', () => {
+  const EXPECTATION = 'the basket lists at least two items';
+  const replay = (root: UINode, healer?: Healer) =>
+    runScenario({
+      driver: new FakeDriver(root),
+      assertTimeoutMs: 0,
+      ...(healer !== undefined ? { healer } : {}),
+      scenario: scenario([{ id: 's1', expect: EXPECTATION }]),
+      resolution: resolution({
+        s1: {
+          actions: [],
+          assertions: {
+            [EXPECTATION]: {
+              check: 'countAtLeast',
+              target: { role: 'listitem', within: { role: 'list', name: 'Basket' } },
+              value: 2,
+            },
+          },
+        },
+      }),
+    });
+  const basket = (...items: UINode[]): UINode => node('group', 'page', [node('list', 'Basket', items)]);
+  const item = (name: string): UINode => node('listitem', '', [node('text', name), node('button', 'Remove')]);
+
+  it('a list left with one item and a placeholder fails countAtLeast 2 at replay', async () => {
+    // The second line failed to render: its element is there, and shows nothing.
+    const healer = new SpyHealer({ healed: false, reason: 'never called' });
+    const report = await replay(basket(item('Desk'), node('listitem', '')), healer);
+
+    assert.equal(report.status, 'failed');
+    assert.equal(
+      report.steps[0]?.failures[0]?.reason,
+      'expected at least 2, observed 1; 1 more match but show nothing (no name, no value, no named content, or hidden)',
+    );
+    assert.equal(healer.calls.length, 0, 'a false assertion is a regression, never repaired');
+  });
+
+  it('the same list with its two items passes, placeholder or not', async () => {
+    for (const root of [basket(item('Desk'), item('Chair')), basket(node('listitem', ''), item('Desk'), item('Chair'))]) {
+      const report = await replay(root);
+      assert.equal(report.status, 'passed', JSON.stringify(report.steps[0]?.failures));
+    }
+  });
+});

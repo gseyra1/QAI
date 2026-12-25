@@ -1,3 +1,4 @@
+import { perceptible } from '../driver/prune.ts';
 import type { ConsoleEntry, Locator, NetworkEntry, Observations, UINode } from '../driver/types.ts';
 import type { CaptureSpec, Check, ExtractKind } from '../resolution/types.ts';
 import { hasScheme, isDegenerateUrlValue, resolveAgainstBase } from '../resolution/url.ts';
@@ -588,6 +589,24 @@ export function unprovenAbsence(zones: readonly string[]): string {
   return `cannot prove absence: ${zones.length} unobserved zone(s): ${describeZones(zones)}`;
 }
 
+/**
+ * The matches a count counts: those that show something (`perceptible`).
+ *
+ * A locator matches every node of the full tree, an empty one included: a
+ * list left with one item and an empty placeholder held two list items, and
+ * "at least two" stayed green on it. Generation judges a count on the tree
+ * shown to the model, where an element that shows nothing is not: the rule
+ * here is the one that tree is pruned by, plus the value, so a count accepted
+ * on the pruned tree holds on the full tree of the same screen.
+ *
+ * Only `countAtLeast` reads through this: the other checks read an element,
+ * they do not count.
+ */
+export function counted(matched: readonly UINode[]): UINode[] {
+  const seen = new Map<UINode, boolean>();
+  return matched.filter((node) => perceptible(node, seen));
+}
+
 const STATE_LABEL = { checked: 'checked', disabled: 'disabled', selected: 'selected' } as const;
 
 /**
@@ -795,9 +814,15 @@ function evaluate(check: Check, context: CheckContext): CheckResult {
   }
 
   if (check.check === 'countAtLeast') {
-    return matched.length >= check.value
-      ? { ok: true }
-      : { ok: false, reason: `expected at least ${check.value}, observed ${matched.length}` };
+    const shown = counted(matched);
+    if (shown.length >= check.value) return { ok: true };
+    const silent = matched.length - shown.length;
+    return {
+      ok: false,
+      reason:
+        `expected at least ${check.value}, observed ${shown.length}` +
+        (silent > 0 ? `; ${silent} more match but show nothing (no name, no value, no named content, or hidden)` : ''),
+    };
   }
 
   if (matched.length === 0) return { ok: false, reason: 'no element matches the target' };
