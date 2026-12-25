@@ -142,3 +142,156 @@ export default { name: 'scripted', async complete(request) {
     assert.doesNotMatch(replayed.out, /healed/i);
   });
 });
+
+/**
+ * A provider that fails during a repair ends the journey red, with exit 1 as
+ * before. The journey keeps its report, so what it repaired before the
+ * failure is written like the repairs of any journey that ends failed.
+ */
+describe('qai run --heal when the provider fails', () => {
+  let dir: string;
+  let server: Server;
+  let baseUrl: string;
+  let resolutionPath: string;
+
+  const qai = async (args: string[]): Promise<{ code: number; out: string; err: string }> => {
+    try {
+      const { stdout, stderr } = await run(process.execPath, [CLI, ...args], { cwd: dir });
+      return { code: 0, out: stdout, err: stderr };
+    } catch (error) {
+      const failed = error as { code?: number; stdout?: string; stderr?: string };
+      return { code: failed.code ?? -1, out: failed.stdout ?? '', err: failed.stderr ?? '' };
+    }
+  };
+
+  /** Two steps, each on a button whose name is stale. */
+  const stale = (): string => {
+    const written = JSON.stringify({
+      version: 2,
+      observation: OBSERVATION_VERSION,
+      scenario: 'x',
+      platform: 'web',
+      recordedAt: '2026-01-01T00:00:00Z',
+      steps: {
+        save: {
+          actions: [
+            { kind: 'navigate', to: '/' },
+            { kind: 'click', target: { primary: { role: 'button', name: 'Old save' } } },
+          ],
+          healedAt: null,
+        },
+        send: {
+          actions: [{ kind: 'click', target: { primary: { role: 'button', name: 'Old send' } } }],
+          healedAt: null,
+        },
+      },
+    });
+    writeFileSync(resolutionPath, written);
+    return written;
+  };
+
+  /** A scripted provider that relocates the target for its first `answers` calls, then fails. */
+  const provider = (name: string, answers: number): string => {
+    writeFileSync(
+      join(dir, name),
+      `const RENAMED = { 'Old save': 'Save draft', 'Old send': 'Send message' };
+let calls = 0;
+export default { name: 'scripted', async complete(request) {
+  calls += 1;
+  if (calls > ${answers}) throw new Error('503 Service Unavailable');
+  const text = request.messages[0].content[0].text;
+  const failing = JSON.parse(/^Target that no longer works: (.*)$/m.exec(text)[1]);
+  return { output: { target: { primary: { role: 'button', name: RENAMED[failing.name] } }, note: 'renamed from ' + failing.name },
+    usage: { inputTokens: 1, outputTokens: 1 } };
+} };\n`,
+    );
+    return `./${name}`;
+  };
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'qai-heal-outage-'));
+    mkdirSync(join(dir, '.qai', 'resolutions'), { recursive: true });
+    writeFileSync(
+      join(dir, 'x.qai.yaml'),
+      'id: x\ntitle: Two stale buttons\nsteps:\n  - id: save\n    do: save the draft\n  - id: send\n    do: send the message\n',
+    );
+    resolutionPath = join(dir, '.qai', 'resolutions', 'x.web.json');
+    server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(
+        '<!doctype html><html lang="en"><body>' +
+          '<button type="button">Save draft</button><button type="button">Send message</button>' +
+          '</body></html>',
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  interface Reported {
+    status: string;
+    entries: {
+      error?: string;
+      report: { status: string; heals: { stepId: string }[]; steps: { stepId: string; status: string; error?: string }[] } | null;
+    }[];
+  }
+
+  it('exits 1 with the journey reported, and writes nothing when nothing was repaired', async () => {
+    for (const strict of [[], ['--strict']]) {
+      const before = stale();
+      const { code, out, err } = await qai([
+        'run', 'x.qai.yaml', '--base-url', baseUrl, '--heal', '--provider', provider('down.mjs', 0),
+        '--format', 'json', '--out', 'down.json', ...strict,
+      ]);
+      assert.equal(code, 1, `${out}\n${err}`);
+
+      const report = JSON.parse(readFileSync(join(dir, 'down.json'), 'utf8')) as Reported;
+      assert.equal(report.status, 'failed');
+      assert.equal(report.entries[0]?.error, undefined);
+      assert.deepEqual(
+        report.entries[0]?.report?.steps.map((step) => [step.stepId, step.status]),
+        [['save', 'failed'], ['send', 'skipped']],
+      );
+      assert.match(report.entries[0]?.report?.steps[0]?.error ?? '', /^target not found.* — could not repair: 503 Service Unavailable$/);
+      assert.match(out, /could not repair: 503 Service Unavailable/);
+      assert.equal(readFileSync(resolutionPath, 'utf8'), before, 'the resolution file is untouched');
+    }
+  });
+
+  it('exits 1 and writes the repair made before the provider failed', async () => {
+    for (const strict of [[], ['--strict']]) {
+      stale();
+      const { code, out, err } = await qai([
+        'run', 'x.qai.yaml', '--base-url', baseUrl, '--heal', '--provider', provider('half.mjs', 1),
+        '--format', 'json', '--out', 'half.json', ...strict,
+      ]);
+      assert.equal(code, 1, `${out}\n${err}`);
+
+      const report = JSON.parse(readFileSync(join(dir, 'half.json'), 'utf8')) as Reported;
+      assert.equal(report.status, 'failed');
+      assert.deepEqual(
+        report.entries[0]?.report?.steps.map((step) => [step.stepId, step.status]),
+        [['save', 'healed'], ['send', 'failed']],
+      );
+      assert.deepEqual(report.entries[0]?.report?.heals.map((heal) => heal.stepId), ['save']);
+
+      const written = (JSON.parse(readFileSync(resolutionPath, 'utf8')) as Written).steps;
+      assert.deepEqual(written['save']?.actions, [
+        { kind: 'navigate', to: '/' },
+        { kind: 'click', target: { primary: { role: 'button', name: 'Save draft' } } },
+      ]);
+      assert.equal(written['save']?.healNote, 'renamed from Old save');
+      assert.deepEqual(
+        written['send']?.actions,
+        [{ kind: 'click', target: { primary: { role: 'button', name: 'Old send' } } }],
+        'the step whose repair failed keeps its target',
+      );
+      assert.equal(written['send']?.healedAt, null);
+    }
+  });
+});

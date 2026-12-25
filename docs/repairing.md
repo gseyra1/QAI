@@ -30,7 +30,7 @@ only thing separating a testing tool from a lying one.
 | Situation | Repair | On failure |
 |---|---|---|
 | Target not found, no fallback | mandatory | the step fails |
-| Target reached only through its technical fallback | opportunistic | the journey continues, with a warning |
+| Target reached only through its technical fallback | opportunistic | the journey continues, with a warning (the step fails when the healer or its provider [failed](#when-the-healer-or-its-provider-fails)) |
 
 The second case: when semantic targeting dies but the `data-testid` still
 holds, the journey works — failing would be crying wolf. But staying silent
@@ -46,6 +46,11 @@ warns when it cannot:
 
 On iOS the run is already on mobile, so the last line reads "this targeting
 now rests on a technical identifier alone".
+
+The warning is for a healer that answered and found nothing the application
+confirms, for a run without `--heal`, and for a journey whose repair budget is
+spent. A healer that could not answer is another matter: see
+[When the healer or its provider fails](#when-the-healer-or-its-provider-fails).
 
 ## The diff is the whole argument
 
@@ -80,6 +85,82 @@ adaptations lives in your repo, reviewable and revertible.
   application that changed nature.
 - **A repair can neither add nor remove a step.** Working around what no
   longer passes is the definition of a false negative.
+
+## When the healer or its provider fails
+
+A repair calls your model provider, and a provider can fail: an outage, a
+rate limit, a timeout, the spend cap reached (`--max-cost`). The call is not
+tried again. The first error ends the repair, the step that needed it fails,
+and the journey ends there **with its report**.
+
+Where the repair was mandatory, `qai run` prints:
+
+```
+1 journey(s) — FAILED   4.3 s
+
+  ✖ checkout-guest         FAILED  3.8 s
+    ✖ s6   lancer la commande en tant qu'invité
+          target not found — could not repair: 503 Service Unavailable
+
+1 journey(s) failed.
+```
+
+Where the target is still reached through its technical fallback, the step
+fails too, before its gesture:
+
+```
+    ✖ s4   ajouter l'article au panier
+          "Ajouter au panier" is only reached through its technical fallback — could not repair: 503 Service Unavailable
+```
+
+Nothing was learned about that target: the healer did not look and find
+nothing, it could not be asked. The warning of the opportunistic case is kept
+for a healer that answered. A provider that is down, a revoked key or a spend
+cap reached does not turn into a passing run.
+
+The text output lists the steps that failed, were repaired or carry a
+warning. The steps that passed before, the ones skipped after, and the
+repairs made earlier in the journey are in the report, which `--format json`
+and `--format junit` print whole. A repair made earlier in the same journey
+is written to the resolution file, as for any journey that ends failed after
+a repair.
+
+The error's message is redacted with the secrets of the run, put on one line
+and cut to 300 characters: a gateway that answers with an HTML page does not
+bury the step's error. The redaction knows the values the run read from the
+environment, not what a provider's own error text may carry, such as an
+internal host name.
+
+A spend cap reached is not specific to one step. Every later repair of the
+command fails the same way, each in its own journey report, and the journeys
+that need no repair still replay.
+
+### Exit codes, and what differs from 0.6.0
+
+`qai run` exits 1 in all of these cases, with and without `--strict`, as
+0.6.0 did. What 0.6.0 did not keep is the report: the error crossed the
+journey, which was listed with that error alone.
+
+| | 0.6.0 | now |
+|---|---|---|
+| Exit code of `qai run` | 1 | 1 |
+| The journey in the report | an error, no steps | failed, with every step |
+| A repair made earlier in the same journey | lost with the report, file untouched | reported and written |
+| `runScenario` (Node API) | rejects with the provider's error | resolves to a failed report |
+
+With the Node API, a harness that caught `BudgetExceededError`, or any
+provider error, around `runScenario` or in `SuiteEntry.error` now reads it in
+the failed step's `error`: `… — could not repair: budget exhausted (maxCost)
+— 3 calls, cost 1.0200`. `ModelHealer.heal` called directly still rejects
+when its provider fails.
+
+A `Healer` of your own is taken the same way when it throws. It is also
+taken that way when it resolves to something that is not a result: nothing
+at all, a `healed` that is neither `true` nor `false`, `healed: true` without
+a `target` object and a `note` string, `healed: false` without a `reason`
+string. The step fails, in both contexts, and such a result is never read as
+a repair. 0.6.0 read any truthy `healed` as a repair, and on a target its
+fallback still reaches it read a result without one as "found nothing".
 
 ## Remaining work
 

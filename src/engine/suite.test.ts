@@ -6,10 +6,13 @@ import { after, before, describe, it } from 'node:test';
 import { chromium } from 'playwright';
 import type { Driver } from '../driver/types.ts';
 import { PlaywrightWebDriver } from '../driver/web/PlaywrightWebDriver.ts';
+import { ModelHealer } from '../heal/ModelHealer.ts';
+import { BudgetedProvider } from '../model/budget.ts';
+import type { ModelProvider } from '../model/types.ts';
 import { loadResolution } from '../resolution/load.ts';
 import { loadScenario } from '../scenario/load.ts';
 import type { StateProvider, StateRequest } from '../state/types.ts';
-import type { SuiteItem } from './suite.ts';
+import type { SuiteItem, SuiteReport } from './suite.ts';
 import { runSuite } from './suite.ts';
 
 const SCENARIOS = [
@@ -150,6 +153,135 @@ describe('exécution d\'une suite', () => {
 
     assert.equal(report.status, 'passed');
     assert.equal(report.entries.length, 4);
+  });
+
+  /**
+   * The guest checkout against the shop in a broken mode, with the real
+   * healer and a provider that fails. `rename-guest` renames the guest
+   * checkout button of step s6, which has no fallback: the repair is
+   * mandatory. `rename-add` renames the add-to-cart button of step s4, which
+   * its test id still reaches: the repair is opportunistic.
+   */
+  async function guestCheckoutWith(mode: string, provider: ModelProvider): Promise<SuiteReport> {
+    const broken = (await readFile('fixtures/shop/index.html', 'utf8')).replace(
+      '<head>',
+      `<head><script>window.__QAI_BUG=${JSON.stringify(mode)}</script>`,
+    );
+    const shop = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(broken);
+    });
+    await new Promise<void>((resolve) => shop.listen(0, '127.0.0.1', resolve));
+
+    try {
+      return await runSuite({
+        items: items.filter((item) => item.scenario.id === 'checkout-guest'),
+        baseUrl: `http://127.0.0.1:${(shop.address() as AddressInfo).port}/`,
+        createDriver,
+        createHealer: (driver) => new ModelHealer({ driver, provider }),
+        states: new DemoStates(),
+        workers: 1,
+      });
+    } finally {
+      await new Promise<void>((resolve) => shop.close(() => resolve()));
+    }
+  }
+
+  const SITES = [
+    { mode: 'rename-guest', stepId: 's6', renamed: 'Continuer sans compte', error: /^target not found.* — could not repair: / },
+    {
+      mode: 'rename-add',
+      stepId: 's4',
+      renamed: 'Ajouter',
+      error: /^"Ajouter au panier" is only reached through its technical fallback — could not repair: /,
+    },
+  ];
+
+  /** The journey is red on the step that needed the repair, and its report is whole. */
+  function assertFailedOn(report: SuiteReport, stepId: string, error: RegExp, reason: RegExp, label: string): void {
+    const [entry] = report.entries;
+    assert.equal(report.status, 'failed', label);
+    assert.equal(entry?.error, undefined, label);
+    assert.notEqual(entry?.report ?? null, null, `${label}: the journey report is kept`);
+    assert.equal(entry?.report?.status, 'failed', label);
+    assert.deepEqual(entry?.report?.heals, [], label);
+
+    const steps = entry?.report?.steps ?? [];
+    const failed = steps.findIndex((step) => step.status === 'failed');
+    assert.equal(steps[failed]?.stepId, stepId, label);
+    assert.match(steps[failed]?.error ?? '', error, label);
+    assert.match(steps[failed]?.error ?? '', reason, label);
+    assert.ok(failed > 0, label);
+    assert.deepEqual(
+      steps.map((step) => step.status),
+      steps.map((_step, index) => (index < failed ? 'passed' : index === failed ? 'failed' : 'skipped')),
+      `${label}: the steps played before are reported, the ones after are skipped`,
+    );
+  }
+
+  it('keeps the journey report when the model provider fails during a repair', async () => {
+    for (const { mode, stepId, error } of SITES) {
+      let calls = 0;
+      const report = await guestCheckoutWith(mode, {
+        name: 'down',
+        async complete() {
+          calls += 1;
+          throw new Error('503 Service Unavailable');
+        },
+      });
+
+      assertFailedOn(report, stepId, error, /could not repair: 503 Service Unavailable$/, mode);
+      assert.equal(calls, 1, `${mode}: the journey ends on the first call that fails`);
+    }
+  });
+
+  /**
+   * No retry: a provider that fails once ends the repair and the journey,
+   * even when its next answer would have repaired the target. A journey that
+   * 0.6.0 ends red must not end repaired here.
+   */
+  it('does not call the provider again after a failed call, even when its next answer would repair', async () => {
+    for (const { mode, stepId, renamed, error } of SITES) {
+      let calls = 0;
+      const report = await guestCheckoutWith(mode, {
+        name: 'flaky',
+        async complete() {
+          calls += 1;
+          if (calls === 1) throw new Error('503 Service Unavailable');
+          return {
+            output: { target: { primary: { role: 'button', name: renamed } }, note: 'The label changed.' },
+            usage: { inputTokens: 800, outputTokens: 60 },
+          };
+        },
+      });
+
+      assertFailedOn(report, stepId, error, /could not repair: 503 Service Unavailable$/, mode);
+      assert.equal(calls, 1, `${mode}: exactly one provider call`);
+    }
+  });
+
+  it('keeps the journey report when the spend cap is reached during a repair', async () => {
+    for (const { mode, stepId, renamed, error } of SITES) {
+      let calls = 0;
+      const provider = new BudgetedProvider(
+        {
+          name: 'capped',
+          async complete() {
+            calls += 1;
+            return {
+              output: { target: { primary: { role: 'button', name: renamed } }, note: 'The label changed.' },
+              usage: { inputTokens: 800, outputTokens: 60 },
+            };
+          },
+        },
+        { inputPerMTok: 1, outputPerMTok: 1 },
+        { maxCalls: 0 },
+      );
+      const report = await guestCheckoutWith(mode, provider);
+
+      assertFailedOn(report, stepId, error, /could not repair: budget exhausted \(maxCalls\) — 0 calls, cost 0\.0000$/, mode);
+      assert.equal(calls, 0, `${mode}: the provider behind the cap is not called`);
+    }
   });
 
   it('remonte une erreur de driver sans faire tomber la suite', async () => {
