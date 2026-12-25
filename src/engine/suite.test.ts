@@ -12,6 +12,9 @@ import type { ModelProvider } from '../model/types.ts';
 import { loadResolution } from '../resolution/load.ts';
 import { loadScenario } from '../scenario/load.ts';
 import type { StateProvider, StateRequest } from '../state/types.ts';
+import { formatJUnit } from '../report/junit.ts';
+import { formatMarkdown } from '../report/markdown.ts';
+import { formatSuite } from '../report/text.ts';
 import type { Healer } from './run.ts';
 import type { SuiteItem, SuiteReport } from './suite.ts';
 import { runSuite } from './suite.ts';
@@ -387,6 +390,188 @@ describe('runSuite entry order', () => {
         ['b/x.web.json', 'stopped at second'],
         ['c/x.web.json', 'stopped at third'],
       ],
+    );
+  });
+});
+
+/**
+ * A journey that cannot start has no step to carry its error: the suite keeps
+ * the message of what `launch` or the state provider threw, and every report
+ * renders it. Such a message can copy what the journey was given to sign in
+ * with, and a report ends in a pull request comment, a CI log, an artifact.
+ */
+describe('the error of a journey that could not start', () => {
+  const PASSWORD = 'hunter2-s3cret';
+  const TOKEN = 'tok-9f3a61c7';
+  const saved: Record<string, string | undefined> = {};
+
+  before(() => {
+    for (const [name, value] of [['QAI_PASS', PASSWORD], ['QAI_TOKEN', TOKEN]] as const) {
+      saved[name] = process.env[name];
+      process.env[name] = value;
+    }
+  });
+
+  after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  // No browser: a journey stops at its launch or while its state is prepared.
+  const double = (launch: () => Promise<void> = async () => {}): (() => Driver) => () =>
+    ({ platform: 'web', launch, applyState: async () => {}, dispose: async () => {} }) as unknown as Driver;
+
+  const journey = (id: string, intent: string, actions: unknown[] = []): SuiteItem => ({
+    scenario: { id, title: 'Journey', given: { state: id }, steps: [{ id: 'act', do: intent }] },
+    resolution: {
+      version: 2,
+      scenario: id,
+      platform: 'web',
+      recordedAt: '2026-01-01T00:00:00Z',
+      steps: { act: { actions, healedAt: null } },
+    } as SuiteItem['resolution'],
+    resolutionPath: `${id}.web.json`,
+  });
+
+  /** A state provider that fails with what each journey's `given.state` maps to. */
+  const failing = (messages: Record<string, string>): StateProvider => ({
+    async prepare(request) {
+      throw new Error(messages[request.given.state ?? ''] ?? 'no such state');
+    },
+  });
+
+  /** The entry, and every rendering of the report, hold the mask and never the value. */
+  function assertMasked(report: SuiteReport, value: string, label: string): void {
+    assert.equal(report.status, 'failed', label);
+    for (const entry of report.entries) assert.equal(entry.report, null, label);
+
+    const renderings = {
+      json: JSON.stringify(report),
+      text: formatSuite(report),
+      markdown: formatMarkdown(report),
+      junit: formatJUnit(report),
+    };
+    for (const [format, rendered] of Object.entries(renderings)) {
+      assert.ok(!rendered.includes(value), `${label}: ${format} holds the value`);
+      assert.ok(rendered.includes('[secret]'), `${label}: ${format} holds the mask`);
+    }
+  }
+
+  it('masks an environment value the scenario names in a state provider error', async () => {
+    const report = await runSuite({
+      items: [journey('login', 'sign in with QAI_PASS')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: failing({ login: `login failed for ${process.env['QAI_PASS']}` }),
+      workers: 1,
+    });
+
+    assert.equal(report.entries[0]?.error, 'login failed for [secret]');
+    assertMasked(report, PASSWORD, 'state provider');
+  });
+
+  it('masks an environment value the scenario names in a launch error', async () => {
+    const report = await runSuite({
+      items: [journey('login', 'sign in with QAI_PASS')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(async () => {
+        throw new Error(`cannot open the session of ${process.env['QAI_PASS']}`);
+      }),
+      states: failing({}),
+      workers: 1,
+    });
+
+    assert.equal(report.entries[0]?.error, 'cannot open the session of [secret]');
+    assertMasked(report, PASSWORD, 'launch');
+  });
+
+  it('masks an environment value only the resolution names', async () => {
+    // In a target the template is passed on literally: the replay does not
+    // read the variable, and still learns its value to mask it.
+    const report = await runSuite({
+      items: [
+        journey('open', 'open the account menu', [
+          { kind: 'click', target: { primary: { role: 'button', name: '{{env.QAI_TOKEN}}' } } },
+        ]),
+      ],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: failing({ open: `seeding refused the token ${TOKEN}` }),
+      workers: 1,
+    });
+
+    assert.equal(report.entries[0]?.error, 'seeding refused the token [secret]');
+    assertMasked(report, TOKEN, 'resolution');
+  });
+
+  it("masks a value learned by an earlier journey in a later journey's error", async () => {
+    // One worker, so the journeys run in the order of the items: the second
+    // one names no variable, and its error repeats what the first one named.
+    const learned = new Set<string>();
+    const report = await runSuite({
+      items: [journey('first', 'sign in with QAI_PASS'), journey('second', 'open the account page')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: failing({ first: 'stopped at first', second: `no session left for ${PASSWORD}` }),
+      workers: 1,
+      knownSecrets: learned,
+    });
+
+    assert.deepEqual(
+      report.entries.map((entry) => entry.error),
+      ['stopped at first', 'no session left for [secret]'],
+    );
+    assertMasked(report, PASSWORD, 'later journey');
+    assert.ok(learned.has(PASSWORD), 'the set the caller passed holds what the suite learned');
+  });
+
+  it('masks with the values the caller already knows', async () => {
+    const report = await runSuite({
+      items: [journey('plain', 'open the account page')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: failing({ plain: `no session left for ${PASSWORD}` }),
+      workers: 1,
+      knownSecrets: new Set([PASSWORD]),
+    });
+
+    assert.equal(report.entries[0]?.error, 'no session left for [secret]');
+  });
+
+  it('does not show an error too long to be redacted, and says how long it was', async () => {
+    const long = `${'<p>503 Service Unavailable</p>'.repeat(9000)} ${PASSWORD}`;
+    assert.ok(long.length > 256 * 1024);
+    const report = await runSuite({
+      items: [journey('login', 'sign in with QAI_PASS')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: failing({ login: long }),
+      workers: 1,
+    });
+
+    assert.equal(
+      report.entries[0]?.error,
+      `an error message of ${long.length} characters, too long to be redacted and shown`,
+    );
+    assert.equal(report.status, 'failed');
+  });
+
+  it('leaves the error of a suite that knows no value as it was raised', async () => {
+    const long = '<p>503 Service Unavailable</p>'.repeat(9000);
+    const report = await runSuite({
+      items: [journey('plain', 'open the account page'), journey('other', 'open the cart')],
+      baseUrl: 'http://127.0.0.1:1/',
+      createDriver: double(),
+      states: failing({ plain: `no session left for ${PASSWORD}`, other: long }),
+      workers: 1,
+    });
+
+    // Nothing names QAI_PASS here: QAI cannot know that this text is a secret.
+    assert.deepEqual(
+      report.entries.map((entry) => entry.error),
+      [`no session left for ${PASSWORD}`, long],
     );
   });
 });

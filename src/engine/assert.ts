@@ -408,6 +408,31 @@ export class SecretRegistry {
 }
 
 /**
+ * In UTF-16 units: the longest error message `redactError` redacts and shows.
+ * A message is redacted whole, and redacting costs time and memory in
+ * proportion to the text: a few megabytes take gigabytes, and the process
+ * down with every journey's report. The bound a healer's error already has.
+ */
+const ERROR_READ = 256 * 1024;
+
+/**
+ * The message of an error raised outside a step (a launch, a state provider,
+ * a command that ends on an exception), with the values `secrets` knows
+ * masked.
+ *
+ * With nothing to mask the message is returned as it is, whatever its length.
+ * Past the bound it is not shown at all rather than cut first: a secret cut
+ * in two would leave a prefix that no redaction recognises.
+ */
+export function redactError(message: string, secrets: SecretRegistry): string {
+  if (secrets.size === 0) return message;
+  if (message.length > ERROR_READ) {
+    return `an error message of ${message.length} characters, too long to be redacted and shown`;
+  }
+  return secrets.redact(message);
+}
+
+/**
  * Substitue les captures jusque dans les noms ciblés.
  *
  * Sans ça, « le panier contient {{article}} » ne serait pas exprimable : le nom

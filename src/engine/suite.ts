@@ -2,7 +2,9 @@ import { availableParallelism } from 'node:os';
 import type { Driver } from '../driver/types.ts';
 import type { Resolution } from '../resolution/types.ts';
 import type { Scenario } from '../scenario/types.ts';
+import { authoredTexts } from '../scenario/types.ts';
 import type { StateProvider } from '../state/types.ts';
+import { SecretRegistry, envValuesIn, namedEnvValues, redactError } from './assert.ts';
 import type { Healer, ScenarioReport, Watchdogs } from './run.ts';
 import { runScenario } from './run.ts';
 
@@ -34,6 +36,13 @@ export interface SuiteInput {
   watchdogs?: Watchdogs;
   /** Strict mode for every scenario. See `RunInput.strict`. */
   strict?: boolean;
+  /**
+   * The environment values learned so far, shared with the caller: the suite
+   * masks with what the set holds and adds what its journeys learn, in the
+   * written forms `SecretRegistry` searches for. A command passes its own set
+   * to mask the error it ends on. Default: a fresh set.
+   */
+  knownSecrets?: Set<string>;
 }
 
 export interface SuiteEntry {
@@ -136,6 +145,11 @@ async function runOne(item: SuiteItem, input: SuiteInput, knownSecrets: Set<stri
   }
 
   const driver = input.createDriver();
+  // An error of `launch` or of the state provider is raised before the replay
+  // builds its own registry, and it can copy what it was given: the password
+  // behind "sign in with QAI_PASS" in "login failed for …". No authored text
+  // is kept in clear here: such an error is not keyed by an expectation.
+  const secrets = new SecretRegistry([], knownSecrets);
   const entry: SuiteEntry = {
     scenarioId: item.scenario.id,
     resolutionPath: item.resolutionPath,
@@ -143,6 +157,11 @@ async function runOne(item: SuiteItem, input: SuiteInput, knownSecrets: Set<stri
   };
 
   try {
+    // The sources `runScenario` reads for its own registry, read before the
+    // launch: nothing is masked here that the replay would not learn.
+    secrets.addAll(namedEnvValues(authoredTexts(item.scenario, driver.platform)));
+    secrets.addAll(envValuesIn(JSON.stringify(item.resolution)));
+
     await driver.launch({
       entry: input.baseUrl,
       ...(input.viewport !== undefined ? { viewport: input.viewport } : {}),
@@ -174,7 +193,8 @@ async function runOne(item: SuiteItem, input: SuiteInput, knownSecrets: Set<stri
       baseUrl: input.baseUrl,
     });
   } catch (error) {
-    entry.error = error instanceof Error ? error.message : String(error);
+    // The entry goes as it is to every report: text, markdown, JUnit, JSON.
+    entry.error = redactError(error instanceof Error ? error.message : String(error), secrets);
   } finally {
     await driver.dispose();
   }
@@ -194,7 +214,7 @@ export async function runSuite(input: SuiteInput): Promise<SuiteReport> {
   const workers = Math.max(1, input.workers ?? Math.min(4, availableParallelism()));
   const entries: SuiteEntry[] = new Array<SuiteEntry>(input.items.length);
   // Un seul pour toute la suite : voir `SecretRegistry`.
-  const knownSecrets = new Set<string>();
+  const knownSecrets = input.knownSecrets ?? new Set<string>();
 
   let next = 0;
   const pull = async (): Promise<void> => {

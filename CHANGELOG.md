@@ -249,6 +249,29 @@ a stray key: regenerate them.
   (`file:///…/dist/index.html`), the web driver replays only a path that stays
   under the directory of the entry, its sibling pages included: `/etc/passwd`
   or `../..` opened another local file.
+- **An environment value a scenario names is masked in the error of a journey
+  that could not start, and in the line a command ends on.** What the driver's
+  `launch` or a state provider's `prepare` threw was kept as it came: a
+  seeding API that answers `login failed for <password>` put the password
+  behind `sign in with QAI_PASS` in clear in the text report and the CI log,
+  the pull request comment, the JUnit artifact and the JSON report. `qai
+  resolve`, which ends on such an error, printed it on stderr. The values a
+  journey names were only learned once it was playing, after the launch and
+  the state. They are now known before the launch: those the scenario names
+  on the platform, every `{{env.NAME}}` of the resolution on replay, and what
+  the journeys before it learned in the same command. The entry of the report
+  holds `[secret]`, so every format does, and `qai` masks the message of the
+  exception it ends on with what the command learned. No verdict and no exit
+  code changes. Such a message is redacted whole: when there is a value to
+  mask and the message is longer than 256 KiB, its length is reported in its
+  place. From code, `runSuite` takes an optional `knownSecrets` set, to share
+  what a suite learns with the caller that prints its errors. If a state
+  provider of yours can repeat a credential in its errors and those ran in CI,
+  treat the value as exposed and rotate it. What stays out of reach is a
+  secret QAI was never told about: a value named only by a journey that has
+  not run yet, a model provider's API key repeated in the provider's own error
+  message, a token a state provider reads from the environment on its own
+  ([model.md](docs/model.md#what-reaches-the-provider-and-what-redaction-misses)).
 - **The markdown report no longer lets a value rewrite the pull request
   comment.** A journey id, an intent, a step error, an assertion and its
   reason, a repair note written by a model, a warning, a screenshot name, a

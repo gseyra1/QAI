@@ -11,6 +11,7 @@ import { isAppPath, isBundleId } from './driver/ios/entry.ts';
 import { IosDriver } from './driver/ios/IosDriver.ts';
 import type { Driver, Platform } from './driver/types.ts';
 import { PlaywrightWebDriver } from './driver/web/PlaywrightWebDriver.ts';
+import { SecretRegistry, namedEnvValues, redactError } from './engine/assert.ts';
 import { checkConsistency, formatIssue } from './engine/consistency.ts';
 import { generateResolution } from './generate/generate.ts';
 import type { SuiteItem } from './engine/suite.ts';
@@ -30,7 +31,7 @@ import { OBSERVATION_VERSION, observedUnder } from './resolution/types.ts';
 import { saveResolution, saveResolutionUnder } from './resolution/save.ts';
 import { loadScenario } from './scenario/load.ts';
 import type { Scenario } from './scenario/types.ts';
-import { matchesTags, parseTags, runsOn } from './scenario/types.ts';
+import { authoredTexts, matchesTags, parseTags, runsOn } from './scenario/types.ts';
 import type { StateProvider } from './state/types.ts';
 
 const USAGE = `qai — QA agent
@@ -198,7 +199,24 @@ async function installBrowser(args: string[]): Promise<number> {
 
 const FORMATS: ReadonlySet<string> = new Set(['text', 'json', 'markdown', 'junit']);
 
+/**
+ * A command that ends on an exception prints its message, and that line goes
+ * to the log of a CI: an error of `launch` or of a state provider can copy an
+ * environment value a scenario names. The message is rethrown with the values
+ * the command learned masked, and without `cause`, which would carry the text
+ * as it was raised.
+ */
 export async function main(argv: string[]): Promise<number> {
+  const learned = new Set<string>();
+  try {
+    return await runCommand(argv, learned);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(redactError(message, new SecretRegistry([], learned)));
+  }
+}
+
+async function runCommand(argv: string[], learned: Set<string>): Promise<number> {
   // Avant parseArgs : les options qui suivent sont celles de Playwright.
   if (argv[0] === 'install-browser') return installBrowser(argv.slice(1));
 
@@ -512,7 +530,7 @@ export async function main(argv: string[]): Promise<number> {
 
   if (command === 'resolve') {
     // Un seul pour toute la commande : voir `SecretRegistry`.
-    const knownSecrets = new Set<string>();
+    const knownSecrets = learned;
     const baseUrl = entry;
     if (baseUrl === undefined || settings.provider === undefined) {
       process.stderr.write(`${entryFlag} and --provider are required\n`);
@@ -524,6 +542,10 @@ export async function main(argv: string[]): Promise<number> {
     for (const { path, scenario } of selected) {
       const driver = createDriver();
       try {
+        // Before the launch: an error of `launch` or of the state provider
+        // ends the command before generation has learned anything, and is
+        // masked with what is known by then.
+        new SecretRegistry([], knownSecrets).addAll(namedEnvValues(authoredTexts(scenario, driver.platform)));
         await driver.launch({ entry: baseUrl, ...(viewport !== undefined ? { viewport } : {}) });
 
         // Générer sans installer l'état déclaré produirait une résolution
@@ -727,6 +749,7 @@ export async function main(argv: string[]): Promise<number> {
     items,
     baseUrl,
     createDriver,
+    knownSecrets: learned,
     ...(viewport !== undefined ? { viewport } : {}),
     ...(states !== undefined ? { states } : {}),
     ...(provider !== undefined
