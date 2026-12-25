@@ -362,6 +362,13 @@ a stray key: regenerate them.
   French word list, with an error shown on screen, "no error message is
   displayed", counted as the screen); otherwise it is accepted with a warning,
   so `--strict` writes nothing.
+- **`qai run --heal` rewrote a resolution file with another journey's steps**
+  when two journeys carried the same scenario id in two directories: the
+  second one's file received the first one's steps, with its own repairs
+  applied to them when the step ids matched. Each repair is now written from
+  the resolution of the journey it repaired. Should a report entry not line up
+  with its journey, nothing is written for it, the path is reported, and the
+  command exits 1. No verdict changes.
 
 ## [0.6.0] - 2026-12-22
 
