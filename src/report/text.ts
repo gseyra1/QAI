@@ -1,5 +1,5 @@
 import type { SuiteReport } from '../engine/suite.ts';
-import { unprovenAbsenceCount, warningCount, watchdogsApply } from '../engine/suite.ts';
+import { repairCounts, unprovenAbsenceCount, warningCount, watchdogsApply } from '../engine/suite.ts';
 import type { ScenarioReport, StepReport, StepStatus } from '../engine/run.ts';
 import type { ConsistencyIssue } from '../engine/consistency.ts';
 import { formatIssue } from '../engine/consistency.ts';
@@ -61,6 +61,14 @@ function formatStep(step: StepReport): string[] {
   return lines;
 }
 
+/**
+ * The repairs of a journey that failed are not written to its resolution
+ * file: a report must not ask for the review of a diff that does not exist.
+ */
+function unwrittenRepairs(count: number): string {
+  return `${count} repair(s) tried in a journey that failed: not written.`;
+}
+
 export function formatReport(report: ScenarioReport): string {
   const lines: string[] = [
     `${report.scenarioId} — ${HEADLINE[report.status]}   ${seconds(report.durationMs)}`,
@@ -71,11 +79,11 @@ export function formatReport(report: ScenarioReport): string {
   for (const step of report.steps) lines.push(...formatStep(step));
 
   lines.push('');
-  if (report.healCount > 0) {
-    lines.push(
-      `${report.healCount} repair(s): review the resolution diff before merging.`,
-    );
+  const repairs = repairCounts([report]);
+  if (repairs.written > 0) {
+    lines.push(`${repairs.written} repair(s): review the resolution diff before merging.`);
   }
+  if (repairs.unwritten > 0) lines.push(unwrittenRepairs(repairs.unwritten));
   if (report.status === 'failed') {
     lines.push('No repair applied: a false assertion is a regression.');
   }
@@ -132,12 +140,15 @@ export function formatSuite(report: SuiteReport): string {
   const failures = report.entries.filter(
     (entry) => entry.error !== undefined || entry.report?.status === 'failed',
   ).length;
-  const heals = report.entries.reduce((total, entry) => total + (entry.report?.healCount ?? 0), 0);
+  const repairs = repairCounts(report.entries.map((entry) => entry.report));
   const warnings = warningCount(report);
 
   lines.push('');
   if (failures > 0) lines.push(`${failures} journey(s) failed.`);
-  if (heals > 0) lines.push(`${heals} repair(s): review the resolution diffs before merging.`);
+  if (repairs.written > 0) {
+    lines.push(`${repairs.written} repair(s): review the resolution diffs before merging.`);
+  }
+  if (repairs.unwritten > 0) lines.push(unwrittenRepairs(repairs.unwritten));
   const unproven = unprovenAbsenceCount(report);
   if (unproven > 0) {
     lines.push(`${unproven} warning(s) from absent checks that could not see everything: scope them with within, or replay with --strict to fail them.`);
@@ -153,7 +164,11 @@ export function formatSuite(report: SuiteReport): string {
   // « All green » ne doit pas couvrir un avertissement : annoncer le vert
   // complet sur une exécution qui en porte est précisément ce qui rend le
   // palier `warn` inutile.
-  if (failures === 0 && heals === 0 && warnings === 0) lines.push('All green.');
+  // Nor a repair: a suite that ended healed is never announced as all green,
+  // whatever its repair counts say.
+  if (report.status === 'passed' && failures === 0 && repairs.written === 0 && warnings === 0) {
+    lines.push('All green.');
+  }
 
   return lines.join('\n');
 }

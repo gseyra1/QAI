@@ -853,10 +853,10 @@ a file observed under an older version, or written before the field existed
 red, which is the fix; regenerate with `qai resolve` if one turns red where the
 screen is right. A file that replays green can be kept as is: the next resolve,
 or a heal after which every step replays green, records observation 5; a heal
-in a run that stays red keeps the observation the file had, and so the
-warning. A file observed by a newer QAI is read, and reported. Library code
-compares `OBSERVATION_VERSION` with `observedUnder(resolution)`, never with
-`version`.
+in a journey that ends red writes nothing, so the file keeps the observation
+it had, and the warning. A file observed by a newer QAI is read, and reported.
+Library code compares `OBSERVATION_VERSION` with `observedUnder(resolution)`,
+never with `version`.
 
 `qai resolve --strict` writes nothing when a warning remains, and exits 1.
 Without it, warnings are printed and the file is written. It turns every warning

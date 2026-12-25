@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
-import type { ScenarioReport, StepReport } from '../engine/run.ts';
+import type { AppliedHeal, ScenarioReport, StepReport } from '../engine/run.ts';
 import type { SuiteReport } from '../engine/suite.ts';
 import { COMMENT_MARKER, formatMarkdown } from './markdown.ts';
 import { cells, outsideCode, prose } from './rendered.ts';
@@ -41,6 +41,68 @@ function failing(step: Partial<StepReport>, scenarioId = 'checkout'): SuiteRepor
     ],
     'failed',
   );
+}
+
+function repair(stepId: string): AppliedHeal {
+  return {
+    stepId,
+    actionIndex: 0,
+    target: { primary: { role: 'button', name: 'Pay now' } },
+    note: 'The button label changed.',
+    degraded: false,
+  };
+}
+
+/**
+ * A journey that failed after two repairs, as the engine reports it: one in a
+ * step that passed with it, one in the next step, which then gave up on a
+ * later gesture. Such a step is reported with its error alone, and its repair
+ * is held only in `healCount`.
+ */
+function failedAfterRepairs(scenarioId = 'checkout'): SuiteReport['entries'][number] {
+  return {
+    scenarioId,
+    resolutionPath: 'r.json',
+    report: scenario({
+      status: 'failed',
+      heals: [repair('s6')],
+      healCount: 2,
+      steps: [
+        { stepId: 's6', intent: 'order', status: 'healed', failures: [], healNotes: ['The button label changed.'], durationMs: 30 },
+        {
+          stepId: 's7',
+          intent: 'pay',
+          status: 'failed',
+          failures: [],
+          error: 'target not found — could not repair: 503 Service Unavailable',
+          durationMs: 40,
+        },
+      ],
+    }),
+  };
+}
+
+/** A journey whose only repair is in the step that then failed its own check. */
+function failedOnRepairedStep(scenarioId = 'checkout'): SuiteReport['entries'][number] {
+  return {
+    scenarioId,
+    resolutionPath: 'r.json',
+    report: scenario({
+      status: 'failed',
+      heals: [repair('s7')],
+      healCount: 1,
+      steps: [
+        {
+          stepId: 's7',
+          intent: 'pay',
+          status: 'failed',
+          failures: [{ assertion: 'the order is confirmed', reason: 'no element matches the target' }],
+          healNotes: ['The button label changed.'],
+          durationMs: 40,
+        },
+      ],
+    }),
+  };
 }
 
 /**
@@ -235,6 +297,7 @@ describe('markdown report', () => {
             resolutionPath: 'r.json',
             report: scenario({
               status: 'healed',
+              heals: [repair('s6')],
               healCount: 1,
               steps: [
                 {
@@ -255,7 +318,73 @@ describe('markdown report', () => {
 
     assert.match(markdown, /🟠 QAI — healed/);
     assert.match(markdown, /healed: `The button label changed\.`/);
-    assert.match(markdown, /review the diff before merging/);
+    assert.match(markdown, /^> 1 repair\(s\) written to `\.qai\/resolutions\/` — \*\*review the diff before merging\*\*\.$/m);
+    assert.doesNotMatch(markdown, /not written/);
+  });
+
+  it('does not say a repair was written when its journey failed', () => {
+    const alone = formatMarkdown(suite([failedAfterRepairs()], 'failed'));
+
+    // Nothing was written: there is no diff to review.
+    assert.doesNotMatch(alone, /written to|review the diff/);
+    assert.match(alone, /^> 2 repair\(s\) tried in a journey that failed: not written\.$/m);
+    // The repair itself stays in the report, on the step that made it.
+    assert.match(alone, /^- 🟠 `s6` — `order`\n {2}- healed: `The button label changed\.`$/m);
+
+    // The same when the repaired step is the one that failed, on its own check.
+    const contradicted = formatMarkdown(suite([failedOnRepairedStep()], 'failed'));
+    assert.doesNotMatch(contradicted, /written to|review the diff/);
+    assert.match(contradicted, /^> 1 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.match(contradicted, /^ {2}- healed: `The button label changed\.`$/m);
+
+    // Next to a journey that ended healed: two counts, two lines.
+    const both = formatMarkdown(
+      suite(
+        [
+          {
+            scenarioId: 'sign-in',
+            resolutionPath: 'a.json',
+            report: scenario({
+              status: 'healed',
+              heals: [repair('s1'), repair('s2')],
+              healCount: 2,
+              steps: [
+                { stepId: 's1', intent: 'open', status: 'healed', failures: [], healNotes: ['The button label changed.'], durationMs: 30 },
+                { stepId: 's2', intent: 'sign in', status: 'healed', failures: [], healNotes: ['The button label changed.'], durationMs: 30 },
+              ],
+            }),
+          },
+          failedAfterRepairs(),
+          failedOnRepairedStep('payment'),
+          { scenarioId: 'search', resolutionPath: 'c.json', report: null, error: 'the browser did not start' },
+        ],
+        'failed',
+      ),
+    );
+    assert.match(
+      both,
+      /^> 2 repair\(s\) written to `\.qai\/resolutions\/` — \*\*review the diff before merging\*\*\.\n> 3 repair\(s\) tried in a journey that failed: not written\.$/m,
+    );
+  });
+
+  it('keeps both repair lines in a cut report', () => {
+    const healed: SuiteReport['entries'] = Array.from({ length: 250 }, (_unused, index) => ({
+      scenarioId: `healed-${index}`,
+      resolutionPath: 'r.json',
+      report: scenario({
+        status: 'healed',
+        heals: [repair('s1')],
+        healCount: 1,
+        steps: [{ stepId: 's1', intent: 'order', status: 'healed', failures: [], healNotes: ['n'.repeat(450)], durationMs: 30 }],
+      }),
+    }));
+    const markdown = formatMarkdown(suite([...healed, failedAfterRepairs('the-broken-one')], 'failed'));
+
+    assert.ok(Buffer.byteLength(markdown, 'utf8') <= 60_000);
+    assert.match(markdown, /^> Report truncated: \d+ journey section\(s\) omitted — see the run\.$/m);
+    // What follows the sections is never what gets cut.
+    assert.match(markdown, /^> 250 repair\(s\) written to `\.qai\/resolutions\/` — \*\*review the diff before merging\*\*\.$/m);
+    assert.match(markdown, /^> 2 repair\(s\) tried in a journey that failed: not written\.$/m);
   });
 
   it('reports an execution error without a journey report', () => {

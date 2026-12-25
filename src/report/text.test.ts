@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { ScenarioReport, StepReport } from '../engine/run.ts';
+import type { AppliedHeal, ScenarioReport, StepReport } from '../engine/run.ts';
 import type { SuiteReport } from '../engine/suite.ts';
 import { formatReport, formatSuite } from './text.ts';
 
@@ -38,7 +38,113 @@ function suite(report: ScenarioReport, status: SuiteReport['status'] = 'passed')
   };
 }
 
+function repair(stepId: string): AppliedHeal {
+  return {
+    stepId,
+    actionIndex: 0,
+    target: { primary: { role: 'button', name: 'Pay now' } },
+    note: 'label changed',
+    degraded: false,
+  };
+}
+
+/** A journey whose two repairs let it end green. */
+const HEALED = scenario({
+  scenarioId: 'sign-in',
+  status: 'healed',
+  heals: [repair('s1'), repair('s2')],
+  healCount: 2,
+  steps: [
+    step({ stepId: 's1', status: 'healed', healNotes: ['label changed'] }),
+    step({ stepId: 's2', status: 'healed', healNotes: ['label changed'] }),
+  ],
+});
+
+/**
+ * A journey that failed after two repairs, as the engine reports it: one in a
+ * step that passed with it, one in the next step, which then gave up on a
+ * later gesture. Such a step is reported with its error alone, and its repair
+ * is held only in `healCount`.
+ */
+const FAILED_AFTER_REPAIRS = scenario({
+  status: 'failed',
+  heals: [repair('s1')],
+  healCount: 2,
+  steps: [
+    step({ stepId: 's1', status: 'healed', healNotes: ['label changed'] }),
+    step({ stepId: 's2', status: 'failed', error: 'target not found — heal budget exhausted (1)' }),
+  ],
+});
+
+/** A journey whose only repair is in the step that then failed its own check. */
+const FAILED_ON_REPAIRED_STEP = scenario({
+  scenarioId: 'payment',
+  status: 'failed',
+  heals: [repair('s1')],
+  healCount: 1,
+  steps: [
+    step({
+      stepId: 's1',
+      status: 'failed',
+      healNotes: ['label changed'],
+      failures: [{ assertion: 'the order is confirmed', reason: 'no element matches the target' }],
+    }),
+  ],
+});
+
 describe('formatSuite', () => {
+  it('does not say a repair was written when its journey failed', () => {
+    const alone = formatSuite(suite(FAILED_AFTER_REPAIRS, 'failed'));
+
+    // Nothing was written: there is no diff to review.
+    assert.doesNotMatch(alone, /review the resolution diff/);
+    assert.match(alone, /^2 repair\(s\) tried in a journey that failed: not written\.$/m);
+    // The repair itself stays in the report.
+    assert.match(alone, /healed: label changed/);
+
+    // The same when the repaired step is the one that failed, on its own check.
+    const contradicted = formatSuite(suite(FAILED_ON_REPAIRED_STEP, 'failed'));
+    assert.doesNotMatch(contradicted, /review the resolution diff/);
+    assert.match(contradicted, /^1 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.match(contradicted, /healed: label changed/);
+
+    // Next to a journey that ended healed: two counts, two lines.
+    const both = formatSuite({
+      status: 'failed',
+      durationMs: 2000,
+      entries: [
+        { scenarioId: 'sign-in', resolutionPath: 'a.json', report: HEALED },
+        { scenarioId: 'checkout', resolutionPath: 'b.json', report: FAILED_AFTER_REPAIRS },
+        { scenarioId: 'payment', resolutionPath: 'd.json', report: FAILED_ON_REPAIRED_STEP },
+        { scenarioId: 'search', resolutionPath: 'c.json', report: null, error: 'the browser did not start' },
+      ],
+    });
+    assert.match(both, /^2 repair\(s\): review the resolution diffs before merging\.$/m);
+    assert.match(both, /^3 repair\(s\) tried in a journey that failed: not written\.$/m);
+
+    // A suite that ended healed says nothing of repairs that were not written.
+    const healed = formatSuite(suite(HEALED, 'healed'));
+    assert.match(healed, /^2 repair\(s\): review the resolution diffs before merging\.$/m);
+    assert.doesNotMatch(healed, /not written/);
+    assert.doesNotMatch(healed, /All green\./);
+  });
+
+  /**
+   * The engine gives a healed journey as many `heals` as its `healCount`. A
+   * report built by hand may state the count alone: it keeps its review line
+   * and is not announced as all green under a HEALED headline.
+   */
+  it('does not call a healed suite all green, whatever its repair list holds', () => {
+    const counted = formatSuite(suite(scenario({ status: 'healed', heals: [], healCount: 1 }), 'healed'));
+    assert.match(counted, /^1 repair\(s\): review the resolution diffs before merging\.$/m);
+    assert.doesNotMatch(counted, /All green\./);
+
+    const uncounted = formatSuite(suite(scenario({ status: 'healed', heals: [], healCount: 0 }), 'healed'));
+    assert.doesNotMatch(uncounted, /All green\./);
+
+    assert.match(formatSuite(suite(scenario({}))), /^All green\.$/m);
+  });
+
   /**
    * Le rapport n'a jamais déroulé les étapes vertes, et c'est délibéré : cent
    * lignes de succès ne se lisent pas. Mais un avertissement de sentinelle ne
@@ -148,5 +254,26 @@ describe('formatSuite', () => {
 
     assert.match(output, /⊘ s2/);
     assert.doesNotMatch(output, /verification only/);
+  });
+});
+
+describe('formatReport', () => {
+  it('does not say a repair was written when its journey failed', () => {
+    const failed = formatReport(FAILED_AFTER_REPAIRS);
+
+    assert.doesNotMatch(failed, /review the resolution diff/);
+    assert.match(failed, /^2 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.match(failed, /healed: label changed/);
+
+    const contradicted = formatReport(FAILED_ON_REPAIRED_STEP);
+    assert.doesNotMatch(contradicted, /review the resolution diff/);
+    assert.match(contradicted, /^1 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.match(contradicted, /healed: label changed/);
+
+    const healed = formatReport(HEALED);
+    assert.match(healed, /^2 repair\(s\): review the resolution diff before merging\.$/m);
+    assert.doesNotMatch(healed, /not written/);
+
+    assert.doesNotMatch(formatReport(scenario({ steps: [step({ stepId: 's1' })] })), /repair\(s\)/);
   });
 });

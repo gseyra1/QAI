@@ -130,7 +130,7 @@ iOS (experimental): --platform ios --app <bundle-id|path.app> instead of --base-
 | `--provider <module>` | — | Module default-exporting a `ModelProvider`, and exporting `pricing` when `--max-cost` is set. Required for `resolve` and `--heal`. |
 | `--tags <a,b>` | — | Only the journeys carrying at least one of these tags. |
 | `--workers <n>` | `4` | Journeys replayed in parallel. Each gets a fresh browser. 1 on iOS. |
-| `--heal` | `false` | Repair stale targets and rewrite the resolutions. |
+| `--heal` | `false` | Repair stale targets, and rewrite the resolution of each journey that ends healed. A journey that fails leaves its file untouched. |
 | `--max-cost <n>` | — | Spend cap, in your model's pricing units. |
 | `--attempts <n>` | `5` | Attempts per step during `resolve`. |
 | `--assert-timeout <ms>` | `5000` | Window in which a still-false assertion is re-evaluated. Never loosens what is asserted — it only allows for rendering that finishes after the network is quiet. A passing negative check (`absent`, `noFailedRequests`, `noConsoleErrors`) is confirmed after a second settle even past the window, or with a window of 0: see [engine.md](docs/engine.md#negative-checks-must-hold-twice). |

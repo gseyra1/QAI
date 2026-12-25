@@ -68,9 +68,12 @@ function print(value: unknown, depth: number): string {
 /**
  * Le texte d'un fichier écrit sous une observation donnée ; `null` n'en écrit
  * aucune — un fichier d'avant le champ reste alors lu comme observé sous sa
- * `version`. Interne : une réparation après laquelle une étape reste rouge
- * garde l'observation du fichier, et les fonctions exportées gardent la
- * signature de 0.5.0.
+ * `version`. Interne : les fonctions exportées gardent la signature de 0.5.0.
+ *
+ * The observation is a parameter for the rule decided in `repairsToWrite`,
+ * which today gives every write this engine's observation (a file is written
+ * only when its journey ends healed), and for the frozen corpus, which is
+ * written back under the observation each file carries.
  */
 export function serializeResolutionUnder(resolution: Resolution, observation: number | null): string {
   const document: Record<string, unknown> = {

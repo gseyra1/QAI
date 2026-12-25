@@ -79,7 +79,11 @@ The engine never writes to disk: it returns bytes and a name, the caller decides
 
 `heal` needs a model provider: the `provider` input, or the `provider` key of your `qai.config.json`. Its API key comes from the job's environment. Without either, the run exits 1 with `--heal requires --provider`.
 
-Repaired resolutions are rewritten in the runner's working copy. What you do with them is up to you: commit them to the PR branch, or publish them as an artifact. The comment flags the repair; the diff is in the rewritten file. Add `strict: 'true'` if a repair should block the merge instead of passing.
+Repaired resolutions are rewritten in the runner's working copy. What you do with them is up to you: commit them to the PR branch, or publish them as an artifact. The comment flags the repair; the diff is in the rewritten file. Add `strict: 'true'` if a repair should block the merge instead of passing: the job fails, and the repaired file is written all the same.
+
+Only a journey that ends healed is rewritten. A journey that fails leaves its resolution file untouched, whatever it repaired before failing: it never leaves a repair to commit. The rule is per journey, not per job: a red job still holds the rewritten files of its journeys that ended healed (another journey failed, or `strict`). The action fails the job on a red run, so the step that commits or uploads the repaired files needs a condition such as `if: ${{ !cancelled() }}` to run then.
+
+The comment counts the repairs that were not written on a line of their own (`N repair(s) tried in a journey that failed: not written.`). Each is tried again, and its model call paid again, on every run while the journey stays red, against the spend cap (`maxCost`) too: under a tight cap it can take the calls the other journeys need. A journey that needs more than its three repairs, or more calls than the cap allows, never ends healed by running again: regenerate it with `qai resolve`. See [repairing.md](repairing.md#a-repair-is-written-only-when-the-journey-ends-healed).
 
 ## Protecting the checks
 

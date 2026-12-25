@@ -22,7 +22,7 @@ inputs:
     required: false
     default: ''
   heal:
-    description: Repair stale targets and rewrite the resolutions (needs a provider)
+    description: Repair stale targets and rewrite the resolution of each journey that ends healed (needs a provider)
     required: false
     default: 'false'
   strict:

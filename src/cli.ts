@@ -60,7 +60,8 @@ Options
                         optionally a "pricing" constant
   --tags <a,b>          run only the journeys carrying one of these tags
   --workers <n>         journeys in parallel (default: 4)
-  --heal                repair stale targets and rewrite the resolutions
+  --heal                repair stale targets; rewrite the resolution of each
+                        journey that ends healed
   --max-cost <n>        model spend cap
   --attempts <n>        attempts per step during generation (default 5)
   --assert-timeout <ms> re-evaluation window for an assertion still false,
@@ -766,9 +767,11 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(`model spend: ${spend.cost.toFixed(4)} (${spend.calls} calls)\n`);
   }
 
-  // Which files a repair rewrites, and with what, is decided in one place.
-  // `runSuite` returns one entry per item, in the order of its items, so no
-  // repair is skipped today: the report below is a guard, should that change.
+  // Which files a repair rewrites, and with what, is decided in one place:
+  // only a journey that ended healed is written, a red one leaves its file
+  // untouched. `runSuite` returns one entry per item, in the order of its
+  // items, so no repair is skipped today: the report below is a guard, should
+  // that change.
   const repairs = repairsToWrite(items, report.entries, OBSERVATION_VERSION);
   for (const write of repairs.writes) {
     await saveResolutionUnder(write.path, write.resolution, write.observation);

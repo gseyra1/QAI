@@ -1,6 +1,6 @@
 import type { StepReport } from '../engine/run.ts';
 import type { SuiteReport } from '../engine/suite.ts';
-import { unprovenAbsenceCount, warningCount, watchdogsApply } from '../engine/suite.ts';
+import { repairCounts, unprovenAbsenceCount, warningCount, watchdogsApply } from '../engine/suite.ts';
 import { mdBlock, mdCell, mdCode } from './escape.ts';
 import { intentLabel } from './text.ts';
 
@@ -363,7 +363,7 @@ export function formatMarkdown(report: SuiteReport, options: MarkdownOptions = {
     });
   }
 
-  const heals = report.entries.reduce((total, e) => total + (e.report?.healCount ?? 0), 0);
+  const repairs = repairCounts(report.entries.map((entry) => entry.report));
   const footer: string[] = [];
 
   if (report.status === 'failed') {
@@ -371,10 +371,15 @@ export function formatMarkdown(report: SuiteReport, options: MarkdownOptions = {
       '> No repair was applied on an assertion failure: it is an application regression, not a stale test.',
     );
   }
-  if (heals > 0) {
+  if (repairs.written > 0) {
     footer.push(
-      `> ${heals} repair(s) written to \`.qai/resolutions/\` — **review the diff before merging**.`,
+      `> ${repairs.written} repair(s) written to \`.qai/resolutions/\` — **review the diff before merging**.`,
     );
+  }
+  // A journey that failed leaves its resolution file as it was: its repairs
+  // are counted apart, never among those whose diff is to be reviewed.
+  if (repairs.unwritten > 0) {
+    footer.push(`> ${repairs.unwritten} repair(s) tried in a journey that failed: not written.`);
   }
   const unproven = unprovenAbsenceCount(report);
   if (unproven > 0) {

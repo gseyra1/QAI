@@ -130,12 +130,13 @@ describe('avertissement de résolution périmée', () => {
 });
 
 /**
- * Une réparation réécrit le fichier même quand le rejeu échoue. Lui donner
- * alors l'observation de ce moteur faisait taire l'avertissement pour des
- * étapes rouges ou jamais rejouées — celles, justement, que le changement de
- * visibilité peut avoir fait rougir.
+ * A repair is written only when its journey ends healed, and then under this
+ * engine's observation: every step went green again under it. A journey that
+ * ends red leaves its file as it was, byte for byte: a repair the run itself
+ * contradicts is not versioned, and the file keeps the stale-observation
+ * warning that may explain why a step is red.
  */
-describe('observation écrite après une réparation', () => {
+describe('resolution file after a repair', () => {
   let dir: string;
   let server: Server;
   let baseUrl: string;
@@ -168,13 +169,13 @@ describe('observation écrite après une réparation', () => {
     return path;
   };
 
-  const qai = async (args: string[]): Promise<{ code: number; err: string }> => {
+  const qai = async (args: string[]): Promise<{ code: number; out: string; err: string }> => {
     try {
-      const { stderr } = await run(process.execPath, [CLI, ...args], { cwd: dir });
-      return { code: 0, err: stderr };
+      const { stdout, stderr } = await run(process.execPath, [CLI, ...args], { cwd: dir });
+      return { code: 0, out: stdout, err: stderr };
     } catch (error) {
-      const failed = error as { code?: number; stderr?: string };
-      return { code: failed.code ?? -1, err: failed.stderr ?? '' };
+      const failed = error as { code?: number; stdout?: string; stderr?: string };
+      return { code: failed.code ?? -1, out: failed.stdout ?? '', err: failed.stderr ?? '' };
     }
   };
 
@@ -202,19 +203,70 @@ describe('observation écrite après une réparation', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const heal = (id: string) =>
-    qai(['run', join(dir, `${id}.qai.yaml`), '--base-url', baseUrl, '--heal', '--provider', './provider.mjs']);
+  const heal = (id: string, ...flags: string[]) =>
+    qai(['run', join(dir, `${id}.qai.yaml`), '--base-url', baseUrl, '--heal', '--provider', './provider.mjs', ...flags]);
 
-  it('garde l\'observation du fichier quand une étape reste rouge', async () => {
+  it('writes nothing when a step stays red after a repair', async () => {
     const path = write('red-after-heal', { s1: STEP_HEALED, s2: STEP_RED });
-    const { code } = await heal('red-after-heal');
-    assert.equal(code, 1);
+    const before = readFileSync(path, 'utf8');
 
-    const written = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-    assert.equal((written['steps'] as Record<string, { healedAt: unknown }>)['s1']?.healedAt !== null, true, 'the heal is written');
-    assert.equal('observation' in written, false);
-    const { err } = await qai(['check', join(dir, 'red-after-heal.qai.yaml')]);
-    assert.match(err, /resolution is v2/);
+    const { code, out, err } = await heal('red-after-heal');
+    assert.equal(code, 1, `${out}\n${err}`);
+
+    // The repair was made, and the run says what became of it.
+    assert.match(out, /~ s1 .*\n +healed: label changed/);
+    assert.match(out, /✖ s2 /);
+    assert.match(out, /^1 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.doesNotMatch(out, /review the resolution diff/);
+    // Nothing was to be written: that is not a repair the command failed to write.
+    assert.doesNotMatch(err, /repair not written/);
+
+    assert.equal(readFileSync(path, 'utf8'), before, 'the resolution file is untouched');
+    // Untouched, so still without an observation: the warning stays.
+    const checked = await qai(['check', join(dir, 'red-after-heal.qai.yaml')]);
+    assert.match(checked.err, /resolution is v2/);
+  });
+
+  it('writes nothing when the repaired step fails its own assertion', async () => {
+    // One step: its button is relocated, the gesture goes through, and the
+    // check of that same step is false on the screen the repair led to.
+    const path = write('wrong-repair', { s1: { ...STEP_HEALED, assertions: STEP_RED.assertions } });
+    const before = readFileSync(path, 'utf8');
+
+    const { code, out, err } = await heal('wrong-repair');
+    assert.equal(code, 1, `${out}\n${err}`);
+
+    assert.match(out, /✖ s1 /);
+    assert.match(out, /the farewell shows → /);
+    assert.match(out, /healed: label changed/);
+    assert.match(out, /^1 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.doesNotMatch(out, /review the resolution diff/);
+    assert.doesNotMatch(err, /repair not written/);
+
+    assert.equal(readFileSync(path, 'utf8'), before, 'the resolution file is untouched');
+  });
+
+  it('fails under --strict on a repair and still writes it', async () => {
+    // The journey ends healed: --strict turns that into exit 1, and the
+    // repair is written all the same, for the diff to be reviewed.
+    const path = write('strict-after-heal', { s1: STEP_HEALED });
+
+    const { code, out, err } = await heal('strict-after-heal', '--strict');
+    assert.equal(code, 1, `${out}\n${err}`);
+    assert.match(out, /^1 journey\(s\) — HEALED/);
+    assert.match(out, /^1 repair\(s\): review the resolution diffs before merging\.$/m);
+
+    const written = JSON.parse(readFileSync(path, 'utf8')) as {
+      observation?: number;
+      steps: Record<string, { actions: unknown[]; healedAt: string | null; healNote?: string }>;
+    };
+    assert.deepEqual(written.steps['s1']?.actions, [
+      { kind: 'navigate', to: '/' },
+      { kind: 'click', target: { primary: { role: 'button', name: 'New name' } } },
+    ]);
+    assert.notEqual(written.steps['s1']?.healedAt, null);
+    assert.equal(written.steps['s1']?.healNote, 'label changed');
+    assert.equal(written.observation, OBSERVATION_VERSION);
   });
 
   it('écrit l\'observation de ce moteur quand tout repasse au vert', async () => {
