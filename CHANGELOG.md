@@ -619,19 +619,23 @@ a stray key: regenerate them.
   - `--format junit` lists the journey step by step, with `<failure
     type="assertion">` on the failed step, where it had one test case holding
     `<failure type="error">`. The text and markdown outputs say `FAILED` and
-    `failed`, and list the steps, where they said `ERROR` and `execution
-    error`.
+    `failed` and show the step that failed (with any step that was repaired
+    or carries a warning), where they said `ERROR` and `execution error`;
+    `--json` and `--format junit` carry every step.
   - A repair made in an earlier step of the journey is reported, and written
     to the resolution file by `--heal`, as for any journey that ends failed
     after a repair; 0.6.0 left the file untouched, because the report was
     lost. A repair made in the step that could not be completed is dropped
-    with it.
+    with it: it is not in `heals`, not counted in `healCount`, and not
+    written.
   - The message is redacted with the secrets of the run, put on one line and
     cut to 300 characters, never inside a `[secret]` mask; a message over 256
     KiB is not shown, and one that cannot be read is worded `the driver or
-    the engine failed without a readable message`. No screenshot is attempted
-    for that step; the failed requests and console errors the driver's buffer
-    still holds are attached when they can still be read.
+    the engine failed without a readable message`. The fixed wording before
+    it is never redacted, so it can be matched. No screenshot is attempted
+    for that step. It carries the failed requests and console errors it had
+    already read, then those the driver's buffer still holds when they can
+    still be read, all redacted, and the warnings of its gestures.
   - A gesture that throws was already the error of its step, in the driver's
     words: it still is, without the prefix. A driver that then also throws
     when its buffer is read no longer rejects the run.
@@ -639,7 +643,9 @@ a stray key: regenerate them.
   Unchanged: nothing is retried, and a driver call that never returns is not
   bounded. A resolution `runScenario` refuses before the first step still
   throws, and a `launch()` that fails, or a state that cannot be prepared or
-  applied, still leaves the journey with `report: null` and its `error`. See
+  applied, still leaves the journey with `report: null` and its `error`. A
+  `dispose()` that throws still rejects the run of the suite, as in 0.6.0;
+  the built-in drivers close a lost browser or session without throwing. See
   [engine.md](docs/engine.md#when-a-step-cannot-be-completed).
 - **The markdown report shows every value as code, and is capped.**
   `formatMarkdown` and `--format markdown` give another text for the same

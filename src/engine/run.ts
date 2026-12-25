@@ -925,13 +925,36 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
   let sinceGesture: Observations = NO_OBSERVATIONS;
 
   /**
-   * Attaches what the driver's buffer still holds to the report of a step
-   * that failed. Never throws: the driver may be what just broke, and a
-   * diagnostic that cannot be read must not take the step's report with it.
+   * What the step being played had already read when it could not be
+   * completed: the observations it drained inside its assertion window and
+   * the warnings of its gestures. Reset before each step.
    */
-  const attachDrained = (report: StepReport): void => {
+  let stepSoFar: { observed: Observations; warnings: string[] } = { observed: NO_OBSERVATIONS, warnings: [] };
+
+  /**
+   * Attaches what the driver's buffer still holds, after what the step had
+   * already drained (`before`), to the report of a step that failed. Never
+   * throws: the driver may be what just broke, and a diagnostic that cannot
+   * be read must not take the step's report with it.
+   */
+  const attachDrained = (report: StepReport, before: Observations = NO_OBSERVATIONS): void => {
+    let more: Observations | undefined;
     try {
-      attachObservations(report, driver.drainObservations?.(), secrets);
+      more = driver.drainObservations?.();
+    } catch {
+      // Nothing more to read: what the step had drained is still attached.
+    }
+    try {
+      attachObservations(
+        report,
+        more === undefined && before === NO_OBSERVATIONS
+          ? undefined
+          : {
+              network: [...before.network, ...(more?.network ?? [])],
+              console: [...before.console, ...(more?.console ?? [])],
+            },
+        secrets,
+      );
     } catch {
       // No diagnostic: the report says what failed without it.
     }
@@ -1009,6 +1032,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       await fail(secrets.redact(outcome.error));
       return;
     }
+    stepSoFar.warnings = outcome.warnings;
 
     const settleStarted = Date.now();
     await driver.settle();
@@ -1162,6 +1186,7 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
       const more = driver.drainObservations?.();
       if (more === undefined || observed === null) return;
       observed = { network: [...observed.network, ...more.network], console: [...observed.console, ...more.console] };
+      stepSoFar.observed = observed;
     };
     /**
      * What observation checks read: the step's own observations, plus, for a
@@ -1318,19 +1343,25 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
    * repairs already made were lost with the journey's report. What is refused
    * before the first step still throws, above: it describes no step.
    *
-   * No screenshot is attempted: the driver just failed.
+   * No screenshot is attempted: the driver just failed. A repair made in that
+   * step is dropped with it, and no longer counted.
    */
   for (const step of scenario.steps) {
     const began = Date.now();
     const reported = steps.length;
+    const healsBefore = context.healCount;
+    const appliedBefore = applied.length;
+    stepSoFar = { observed: NO_OBSERVATIONS, warnings: [] };
     try {
       await playStep(step);
     } catch (error) {
-      const failure = secrets.redact(
-        `the step could not be completed: ${thrownLine(error, secrets, 'the driver or the engine')}`,
-      );
+      // The fixed wording is not redacted: consumers match it, and a value
+      // used by the journey may be one of its words. The message is.
+      const failure = `the step could not be completed: ${thrownLine(error, secrets, 'the driver or the engine')}`;
       const own = steps[reported];
       if (own === undefined) {
+        context.healCount = healsBefore;
+        applied.length = appliedBefore;
         const report: StepReport = {
           stepId: step.id,
           intent: intentFor(step, platform),
@@ -1339,7 +1370,9 @@ export async function runScenario(input: RunInput): Promise<ScenarioReport> {
           error: failure,
           durationMs: Date.now() - began,
         };
-        attachDrained(report);
+        const { warnings } = stepSoFar;
+        if (warnings.length > 0) report.warnings = warnings.map((warning) => secrets.redact(warning));
+        attachDrained(report, stepSoFar.observed);
         steps.push(report);
       } else {
         // The step had reported itself before the error: it is not reported
