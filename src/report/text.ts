@@ -164,7 +164,11 @@ export function formatSuite(report: SuiteReport): string {
   // « All green » ne doit pas couvrir un avertissement : annoncer le vert
   // complet sur une exécution qui en porte est précisément ce qui rend le
   // palier `warn` inutile.
-  if (failures === 0 && repairs.written === 0 && warnings === 0) lines.push('All green.');
+  // Nor a repair: a suite that ended healed is never announced as all green,
+  // whatever its repair counts say.
+  if (report.status === 'passed' && failures === 0 && repairs.written === 0 && warnings === 0) {
+    lines.push('All green.');
+  }
 
   return lines.join('\n');
 }

@@ -60,7 +60,8 @@ Options
                         optionally a "pricing" constant
   --tags <a,b>          run only the journeys carrying one of these tags
   --workers <n>         journeys in parallel (default: 4)
-  --heal                repair stale targets and rewrite the resolutions
+  --heal                repair stale targets; rewrite the resolution of each
+                        journey that ends healed
   --max-cost <n>        model spend cap
   --attempts <n>        attempts per step during generation (default 5)
   --assert-timeout <ms> re-evaluation window for an assertion still false,

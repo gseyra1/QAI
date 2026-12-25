@@ -74,6 +74,11 @@ export interface RepairWrite {
  * repair is in the report, and the next run tries it again. Such an entry is
  * not `skipped` either: there is nothing it should have written.
  *
+ * A consequence to keep in mind before changing the rule: a journey that
+ * cannot make all its repairs in one run (more than its heal budget, or than
+ * the spend cap allows) ends failed in every run and never writes any. It is
+ * regenerated, not repaired over several runs.
+ *
  * A repair is applied to the resolution of the journey that was repaired,
  * never to another one's. An entry is paired with its item by position
  * (`runSuite` keeps the order of its items), not by scenario id: two journeys

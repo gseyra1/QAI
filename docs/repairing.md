@@ -103,18 +103,56 @@ note of a step that passed with a repair whatever became of the journey:
 neither says anything of the file. Read the journey's `status` to know whether
 its repairs were written.
 
-A red run with a repair therefore leaves no diff. Fix what made the journey
-fail and run again: the repair is tried again then, and written when the
-journey ends healed. That has a cost: while the journey stays red, each run
-with `--heal` pays the model call of that repair again.
+A journey that ends red therefore leaves no diff. The rule is per journey, not
+per command: in the same run, every journey that ends healed is rewritten,
+whether the command exits 0 or 1 (another journey failed, or `--strict`). A
+red command can leave rewritten files to commit.
+
+When a regression of the application made the journey fail, fix it and run
+again: the repair is tried again then, and written when the journey ends
+healed. That has a cost: while the journey stays red, each run with `--heal`
+pays the model call of that repair again, and that call counts against
+`--max-cost` on every run. Under a tight cap it can take the calls the other
+journeys need, whose repairs then fail on the cap run after run: leave the red
+journey out of the `--heal` run (`--tags`, or the paths you pass) or raise the
+cap until it is fixed.
 
 With `--strict` a journey that ends healed makes the command exit 1, and its
 repairs are written all the same: the exit code blocks the merge, the diff is
 there to be reviewed.
 
-From code, `applyHeals(resolution, report.heals)` returns the repaired
-resolution and does not look at the report's status: apply it only to a report
-whose `status` is `healed`.
+### A journey that cannot end healed
+
+Running again does not help a journey whose repairs cannot all be made in one
+run. A journey is given three repairs, opportunistic ones included (see
+[Guardrails](#guardrails); the CLI has no setting for it). One that needs a
+fourth, on a target nothing else reaches, stops there and ends failed,
+although nothing is wrong in the application:
+
+```
+    ✖ s4   confirm the order
+          target not found — heal budget exhausted (3)
+
+1 journey(s) failed.
+3 repair(s) tried in a journey that failed: not written.
+```
+
+Nothing is written, so the next run starts from the same file, makes the same
+three repairs, pays for them and stops at the same place. The same holds when
+`--max-cost` allows fewer model calls than the journey needs. 0.6.0 wrote the
+three repairs from the red run and a second run finished the job; that no
+longer happens. Regenerate such a journey with `qai resolve`, or raise the
+spend cap when the cap is what stopped it. With the Node API, `runScenario`
+and `runSuite` take a `healBudget`.
+
+### From code
+
+`applyHeals(resolution, report.heals)` returns the repaired resolution and
+does not look at the report's status: apply it only to a report whose `status`
+is `healed`. `formatReport`, `formatSuite` and `formatMarkdown` state the rule
+of `qai run` whoever writes the files (`tried in a journey that failed: not
+written`): a harness that writes resolutions itself should write only for
+`healed` reports, or its report contradicts what it wrote.
 
 ## Guardrails
 
@@ -125,7 +163,9 @@ whose `status` is `healed`.
   ambiguity and must resolve it with `within` or `nth`.
 - **The budget is bounded** — three repairs per journey by default, plus the
   provider's spend cap. Massive drift is not a stale test; it is an
-  application that changed nature.
+  application that changed nature. A journey that stops on the budget ends
+  failed and writes nothing, so running again does not finish the repair:
+  [regenerate it](#a-journey-that-cannot-end-healed).
 - **A repair can neither add nor remove a step.** Working around what no
   longer passes is the definition of a false negative.
 

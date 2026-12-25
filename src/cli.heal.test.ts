@@ -141,6 +141,55 @@ export default { name: 'scripted', async complete(request) {
     assert.equal(replayed.code, 0, `${replayed.out}\n${replayed.err}`);
     assert.doesNotMatch(replayed.out, /healed/i);
   });
+
+  /**
+   * A journey is given three repairs. One that needs a fourth stops on the
+   * budget and ends failed, so nothing is written, and the next run starts
+   * from the same file: it makes the same three repairs and stops at the same
+   * place. Running again does not get it through; the journey has to be
+   * regenerated. This pins that consequence of writing only a healed journey.
+   */
+  it('a journey that needs more repairs than its budget writes nothing, run after run', async () => {
+    mkdirSync(join(dir, 'four', '.qai', 'resolutions'), { recursive: true });
+    const names = ['Old save', 'Old send', 'Old save', 'Old send'];
+    writeFileSync(
+      join(dir, 'four', 'four.qai.yaml'),
+      `id: four\ntitle: Four stale buttons\nsteps:\n${names.map((_name, index) => `  - id: s${index + 1}\n    do: press the button\n`).join('')}`,
+    );
+    const path = join(dir, 'four', '.qai', 'resolutions', 'four.web.json');
+    const before = JSON.stringify({
+      version: 2,
+      observation: OBSERVATION_VERSION,
+      scenario: 'four',
+      platform: 'web',
+      recordedAt: '2026-01-01T00:00:00Z',
+      steps: Object.fromEntries(
+        names.map((name, index) => [
+          `s${index + 1}`,
+          {
+            actions: [
+              ...(index === 0 ? [{ kind: 'navigate', to: '/' }] : []),
+              { kind: 'click', target: { primary: { role: 'button', name } } },
+            ],
+            healedAt: null,
+          },
+        ]),
+      ),
+    });
+    writeFileSync(path, before);
+
+    for (const attempt of ['first run', 'second run']) {
+      const { code, out, err } = await qai([
+        'run', 'four', '--base-url', baseUrl, '--heal', '--provider', './provider.mjs', '--workers', '1',
+      ]);
+      assert.equal(code, 1, `${attempt}\n${out}\n${err}`);
+      assert.match(out, /✖ s4 .*\n +target not found.* — heal budget exhausted \(3\)$/m, attempt);
+      assert.match(out, /^3 repair\(s\) tried in a journey that failed: not written\.$/m, attempt);
+      assert.doesNotMatch(out, /review the resolution diff/, attempt);
+      assert.doesNotMatch(err, /repair not written/, attempt);
+      assert.equal(readFileSync(path, 'utf8'), before, `${attempt}: the resolution file is untouched`);
+    }
+  });
 });
 
 /**
@@ -421,7 +470,7 @@ export default { name: 'scripted', async complete(request) {
     };
 
     for (const strict of [[], ['--strict']]) {
-      journey('first', 'Old save');
+      const first = journey('first', 'Old save');
       const second = journey('second', 'Old send');
       journey('third', 'Save draft');
       const untouched = readFileSync(second, 'utf8');
@@ -444,6 +493,18 @@ export default { name: 'scripted', async complete(request) {
         /^target not found.* — could not repair: budget exhausted \(maxCost\) — 1 calls, cost 1\.0000$/,
       );
       assert.equal(readFileSync(second, 'utf8'), untouched, 'the journey whose repair failed keeps its file');
+
+      // The rule is per journey, not per command: the command is red, and the
+      // journey that ended healed is written all the same.
+      const written = JSON.parse(readFileSync(first, 'utf8')) as Written & { observation?: number };
+      assert.deepEqual(written.steps['act']?.actions, [
+        { kind: 'navigate', to: '/' },
+        { kind: 'click', target: { primary: { role: 'button', name: 'Save draft' } } },
+      ]);
+      assert.notEqual(written.steps['act']?.healedAt, null);
+      assert.equal(written.steps['act']?.healNote, 'renamed from Old save');
+      assert.equal(written.observation, OBSERVATION_VERSION);
+      assert.doesNotMatch(err, /repair not written/);
     }
   });
 });

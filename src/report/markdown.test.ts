@@ -54,10 +54,10 @@ function repair(stepId: string): AppliedHeal {
 }
 
 /**
- * A journey that failed after three repairs: one in a step that passed with
- * it, one in the step whose own check then failed, and one in the same step
- * that the report holds only in `healCount`, as the engine does for a repair
- * made before a step gives up on a later gesture.
+ * A journey that failed after two repairs, as the engine reports it: one in a
+ * step that passed with it, one in the next step, which then gave up on a
+ * later gesture. Such a step is reported with its error alone, and its repair
+ * is held only in `healCount`.
  */
 function failedAfterRepairs(scenarioId = 'checkout'): SuiteReport['entries'][number] {
   return {
@@ -65,10 +65,33 @@ function failedAfterRepairs(scenarioId = 'checkout'): SuiteReport['entries'][num
     resolutionPath: 'r.json',
     report: scenario({
       status: 'failed',
-      heals: [repair('s6'), repair('s7')],
-      healCount: 3,
+      heals: [repair('s6')],
+      healCount: 2,
       steps: [
         { stepId: 's6', intent: 'order', status: 'healed', failures: [], healNotes: ['The button label changed.'], durationMs: 30 },
+        {
+          stepId: 's7',
+          intent: 'pay',
+          status: 'failed',
+          failures: [],
+          error: 'target not found — could not repair: 503 Service Unavailable',
+          durationMs: 40,
+        },
+      ],
+    }),
+  };
+}
+
+/** A journey whose only repair is in the step that then failed its own check. */
+function failedOnRepairedStep(scenarioId = 'checkout'): SuiteReport['entries'][number] {
+  return {
+    scenarioId,
+    resolutionPath: 'r.json',
+    report: scenario({
+      status: 'failed',
+      heals: [repair('s7')],
+      healCount: 1,
+      steps: [
         {
           stepId: 's7',
           intent: 'pay',
@@ -304,9 +327,15 @@ describe('markdown report', () => {
 
     // Nothing was written: there is no diff to review.
     assert.doesNotMatch(alone, /written to|review the diff/);
-    assert.match(alone, /^> 3 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.match(alone, /^> 2 repair\(s\) tried in a journey that failed: not written\.$/m);
     // The repair itself stays in the report, on the step that made it.
     assert.match(alone, /^- 🟠 `s6` — `order`\n {2}- healed: `The button label changed\.`$/m);
+
+    // The same when the repaired step is the one that failed, on its own check.
+    const contradicted = formatMarkdown(suite([failedOnRepairedStep()], 'failed'));
+    assert.doesNotMatch(contradicted, /written to|review the diff/);
+    assert.match(contradicted, /^> 1 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.match(contradicted, /^ {2}- healed: `The button label changed\.`$/m);
 
     // Next to a journey that ended healed: two counts, two lines.
     const both = formatMarkdown(
@@ -326,6 +355,7 @@ describe('markdown report', () => {
             }),
           },
           failedAfterRepairs(),
+          failedOnRepairedStep('payment'),
           { scenarioId: 'search', resolutionPath: 'c.json', report: null, error: 'the browser did not start' },
         ],
         'failed',
@@ -354,7 +384,7 @@ describe('markdown report', () => {
     assert.match(markdown, /^> Report truncated: \d+ journey section\(s\) omitted — see the run\.$/m);
     // What follows the sections is never what gets cut.
     assert.match(markdown, /^> 250 repair\(s\) written to `\.qai\/resolutions\/` — \*\*review the diff before merging\*\*\.$/m);
-    assert.match(markdown, /^> 3 repair\(s\) tried in a journey that failed: not written\.$/m);
+    assert.match(markdown, /^> 2 repair\(s\) tried in a journey that failed: not written\.$/m);
   });
 
   it('reports an execution error without a journey report', () => {

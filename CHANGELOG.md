@@ -193,12 +193,31 @@ pass with the warning (see Fixed).
 journey that failed after a repair still had its resolution file rewritten,
 with a repair the run did not vouch for: the repaired step could be the one
 whose own check then failed. Such a journey now leaves its file untouched,
-byte for byte. No verdict and no exit code change. What does: a red run leaves
-no repair to commit, the reports count those repairs on a line of their own
-(`N repair(s) tried in a journey that failed: not written.`), and the repair
-is tried again, and its model call paid again, on each run while the journey
-stays red. A pipeline that committed the rewritten files of a red run finds
-nothing to commit until the journey ends healed (see Changed).
+byte for byte. One run on the same files gives the same verdict and the same
+exit code as before; the run after it can differ, where 0.6.0 had written a
+file (below). What changes:
+
+- A journey that ends failed leaves no repair to commit. The rule is per
+  journey, not per command: a command that exits 1 still rewrites the files
+  of its journeys that ended healed (another journey failed, or `--strict`).
+  A pipeline that committed the rewritten files of a red run now finds only
+  the files of the journeys that ended healed in that run.
+- The text and markdown reports count the repairs that were not written on a
+  line of their own (`N repair(s) tried in a journey that failed: not
+  written.`).
+- The repair of a journey that stays red is tried again, and its model call
+  paid again, on each run, against `--max-cost` too.
+- A journey that needs more repairs than one run allows is no longer repaired
+  over several runs. Past its three repairs (the CLI has no setting for that
+  budget) it stops on `heal budget exhausted (3)` and ends failed, so nothing
+  is written and every run makes the same three repairs, pays for them and
+  stops at the same place; 0.6.0 wrote them from the red run, and a second
+  run ended healed with exit 0. The same holds for a journey that needs more
+  model calls than `--max-cost` allows. Regenerate such a journey with `qai
+  resolve`, or raise the cap when the cap is what stopped it; with the Node
+  API, raise `healBudget`.
+
+See Changed.
 
 `qai run` plays no journey while one file of the suite is refused or
 inconsistent, as it already did for an inconsistency: run `qai check` before
@@ -254,17 +273,31 @@ a stray key: regenerate them.
   journey that fails leaves its resolution file untouched, whatever it
   repaired before failing: a repair made before a later step failed, or a
   repair the step itself then contradicted by failing its own check, was
-  written to a versioned file from a red run. The repair is tried again, and
-  paid again, on the next run while the journey stays red; it is written by
-  the run in which the journey ends healed, `--strict` or not (under
-  `--strict` that run exits 1, as before). A file is therefore always written
-  under this engine's observation. The text and markdown reports count apart
-  the repairs written and the repairs `tried in a journey that failed: not
-  written`, where they asked for the review of a diff for both. The JSON and
-  JUnit reports are unchanged: they list the repairs of a journey whatever its
-  status, and say nothing of the file. With the Node API, `applyHeals` is
-  unchanged and applies whatever it is given: apply it only to a report whose
-  `status` is `healed`. See
+  written to a versioned file from a red run. The rule is per journey, not
+  per command: a command that exits 1 still rewrites the file of each journey
+  that ended healed, when another journey failed and under `--strict` (where
+  a healed journey exits 1, as before). The repair of a journey that stays
+  red is tried again, and paid again, on each run, against `--max-cost` too;
+  it is written by the run in which the journey ends healed. A journey that
+  cannot end healed in one run does not get there by running again: one that
+  needs more than its three repairs stops on `heal budget exhausted (3)` in
+  every run, and one that needs more model calls than `--max-cost` allows
+  stops on the cap, each time after paying the same first repairs. Regenerate
+  it with `qai resolve` or raise the cap; the Node API takes a `healBudget`.
+  A file is therefore always written under this engine's observation. The
+  text and markdown reports (`formatSuite`, `formatReport`, `formatMarkdown`)
+  count apart the repairs written and the repairs `tried in a journey that
+  failed: not written`, where they asked for the review of a diff for both.
+  Both lines start with `N repair(s)`: a script that reads them should match
+  the whole sentence. The JSON and JUnit reports are unchanged and say
+  nothing of the file: JSON lists the repairs of a journey in `heals`
+  whatever its status (a repair made in a step that then gave up on a later
+  gesture is only in `healCount`), and JUnit carries the note of a step that
+  passed with a repair, whatever became of the journey. With the Node API,
+  `applyHeals` is unchanged and applies whatever it is given: apply it only
+  to a report whose `status` is `healed`. The text and markdown formatters
+  state the rule of `qai run`, so a harness that writes resolutions itself
+  should write only for `healed` reports. See
   [repairing.md](docs/repairing.md#a-repair-is-written-only-when-the-journey-ends-healed).
 - **`qai.config.json` is read strictly.** An unknown top-level key is refused,
   with the nearest known key when it is under three edits away, case aside

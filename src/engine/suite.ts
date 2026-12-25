@@ -75,15 +75,20 @@ export function warningCount(report: SuiteReport): number {
  * not write. Counted here rather than in each format, so that no report says
  * a repair was written when its journey failed.
  *
- * A journey that failed counts every repair it made, those of a step that
- * was then abandoned included (`healCount`): they were all tried, and paid.
+ * Both are read from `healCount`. A journey that failed counts every repair
+ * it made, those of a step that then gave up on a later gesture included,
+ * which `heals` does not list: they were all tried, and paid. A journey that
+ * ended healed has as many `heals` as its `healCount` in every report the
+ * engine produces; a report built by hand that states a count without the
+ * list still gets its review line, as it did before the two were told apart,
+ * rather than none.
  */
 export function repairCounts(reports: readonly (ScenarioReport | null)[]): { written: number; unwritten: number } {
   let written = 0;
   let unwritten = 0;
   for (const report of reports) {
     if (report === null) continue;
-    if (report.status === 'healed') written += report.heals.length;
+    if (report.status === 'healed') written += report.healCount;
     else if (report.status === 'failed') unwritten += report.healCount;
   }
   return { written, unwritten };

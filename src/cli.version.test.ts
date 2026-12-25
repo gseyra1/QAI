@@ -208,7 +208,7 @@ describe('resolution file after a repair', () => {
 
   it('writes nothing when a step stays red after a repair', async () => {
     const path = write('red-after-heal', { s1: STEP_HEALED, s2: STEP_RED });
-    const before = readFileSync(path);
+    const before = readFileSync(path, 'utf8');
 
     const { code, out, err } = await heal('red-after-heal');
     assert.equal(code, 1, `${out}\n${err}`);
@@ -218,8 +218,10 @@ describe('resolution file after a repair', () => {
     assert.match(out, /✖ s2 /);
     assert.match(out, /^1 repair\(s\) tried in a journey that failed: not written\.$/m);
     assert.doesNotMatch(out, /review the resolution diff/);
+    // Nothing was to be written: that is not a repair the command failed to write.
+    assert.doesNotMatch(err, /repair not written/);
 
-    assert.deepEqual(readFileSync(path), before, 'the resolution file is untouched');
+    assert.equal(readFileSync(path, 'utf8'), before, 'the resolution file is untouched');
     // Untouched, so still without an observation: the warning stays.
     const checked = await qai(['check', join(dir, 'red-after-heal.qai.yaml')]);
     assert.match(checked.err, /resolution is v2/);
@@ -229,7 +231,7 @@ describe('resolution file after a repair', () => {
     // One step: its button is relocated, the gesture goes through, and the
     // check of that same step is false on the screen the repair led to.
     const path = write('wrong-repair', { s1: { ...STEP_HEALED, assertions: STEP_RED.assertions } });
-    const before = readFileSync(path);
+    const before = readFileSync(path, 'utf8');
 
     const { code, out, err } = await heal('wrong-repair');
     assert.equal(code, 1, `${out}\n${err}`);
@@ -239,8 +241,9 @@ describe('resolution file after a repair', () => {
     assert.match(out, /healed: label changed/);
     assert.match(out, /^1 repair\(s\) tried in a journey that failed: not written\.$/m);
     assert.doesNotMatch(out, /review the resolution diff/);
+    assert.doesNotMatch(err, /repair not written/);
 
-    assert.deepEqual(readFileSync(path), before, 'the resolution file is untouched');
+    assert.equal(readFileSync(path, 'utf8'), before, 'the resolution file is untouched');
   });
 
   it('fails under --strict on a repair and still writes it', async () => {

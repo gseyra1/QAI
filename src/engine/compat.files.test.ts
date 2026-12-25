@@ -817,8 +817,8 @@ describe('files published with earlier releases', () => {
           differences.push(`${name}: loaded under another version or observation than the file states`);
         }
 
-        // Written back under the observation the file carries — what a repair
-        // that leaves a step red does — the text is the frozen one.
+        // Written back under the observation the file carries, the text is
+        // the frozen one.
         const kept = serializeResolutionUnder(resolution, resolution.observation ?? null);
         const expected = TRAILING_EMPTY_LINE.has(name) ? `${kept}\n` : kept;
         if (expected !== frozen) {

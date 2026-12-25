@@ -314,13 +314,16 @@ let bugs pass.
 Three guardrails complete the rule:
 
 - **A repair is bounded.** Past a set number of repaired steps in a single
-  run, execution stops and escalates to a human. Massive drift means the
-  application changed nature, not that the test went stale.
+  run, execution stops and escalates to a human: the journey ends failed,
+  none of its repairs is written, and it is
+  [regenerated](repairing.md#a-journey-that-cannot-end-healed). Massive drift
+  means the application changed nature, not that the test went stale.
 - **A repair cannot delete a step.** Bypassing a step that no longer passes is
   precisely the definition of a false negative.
-- **A repair is a diff.** It rewrites the resolution file with the reason
-  attached (`healNote`), and that diff is what goes to review. No one has to
-  take the agent's word for it.
+- **A repair is a diff.** Once its journey ends healed, it rewrites the
+  resolution file with the reason attached (`healNote`), and that diff is what
+  goes to review. No one has to take the agent's word for it. A journey that
+  ends failed [writes none](repairing.md#a-repair-is-written-only-when-the-journey-ends-healed).
 
 ## The three execution tiers
 
