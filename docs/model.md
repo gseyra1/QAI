@@ -159,11 +159,12 @@ picked up after it are masked with them too. What only a journey not picked
 up yet names is not known; neither is anything when the states or provider
 module fails while it loads, before any journey: that error is printed as it
 was thrown. A message that is not a string (an error class may set it to the
-parsed body of a response) is read as text first. A value split by a control
-character a report drops is masked as the report would show it. Such a
-message is redacted whole: as soon as the command knows one value, a message
-longer than 262 144 characters is not shown, whether or not it holds that
-value, and its length is given instead.
+parsed body of a response) is read as text first; one that cannot be read as
+text is reported as such. A value split by a control character a report drops
+is masked as the report would show it. Every error message masked this way is
+redacted whole: as soon as the command knows one value, a message longer than
+262 144 characters is not shown, whether or not it holds that value, and its
+length is given instead.
 
 A token the application exposes on its own, never routed through the
 environment, stays out of reach. So does anything the screen shows of its own
