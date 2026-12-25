@@ -5,23 +5,44 @@ Versions follow [SemVer](https://semver.org/); before 1.0, a minor version may b
 
 ## [Unreleased]
 
-**Before upgrading: `qai.config.json` is now read strictly.** A key QAI does
-not know, a value of the wrong type or a number out of range stops `qai run`,
-`qai check` and `qai resolve` with exit code 1, before a scenario is loaded.
-0.6.0 and earlier dropped such a key and went on. The message names the file,
-the key, and the nearest known key:
+**Before upgrading: `qai.config.json` is now read strictly.** `qai run`,
+`qai check` and `qai resolve` stop with exit code 1, before a scenario is
+loaded, on a file that holds any of these. All of them ran on 0.6.0 and
+earlier, where the key was dropped or the last value kept, without a word:
+
+- a key QAI does not know — a typo (`"stict"`), a comment key (`"//"`,
+  `"$comment"`), or the name of a flag that was never a setting (`"heal"`,
+  `"format"`, `"out"`, `"headed"`: they are options of one run);
+- a value of the wrong type (`"strict": "true"`, `"maxCost": "0.50"`,
+  `"platformVersion": 18`), `null`, or an empty string: write `"tags": []` or
+  remove the key where `"tags": ""` meant no filter, and remove a placeholder
+  `"baseUrl": ""` that `--base-url` always overrode;
+- a number out of range that a flag overrode (`"workers": 0` with
+  `--workers 2`). Without the flag it already stopped the command, under the
+  name of the flag (`--workers requires…`);
+- a key written twice in one object, at any depth: JSON kept the last one;
+- in `watchdogs.allow`, a blank fragment or a piece of the scheme (`/`, `:`,
+  `http`, `https://`…); a `tags` item holding only commas.
+
+The message names the file, the key, and the nearest known key:
 `qai.config.json: unknown key "stict" — did you mean "strict"? (allowed: …)`,
 `qai.config.json: maxCost must be a number > 0, got a string`. Fix or remove
 the key it names and run again: one key is reported per run, and `qai check`
-reads the file without a browser or a model. The stop is the whole change: the
-command exits 1 and plays nothing, it never turns a run green. What a dropped
-key did before could: `"stict": true` or `"strict": "true"` left strict mode
-off, so a repair, or an `absent` check over an unobserved zone, passed where
-the file asked for a failure; `"maxCost": "0.50"` left the run without its
-spend cap; a misspelled `watchdogs` left both watchdogs off. Expect the run
-that follows the fix to apply the setting for the first time, and to fail
-where it bites. The examples of [configuration.md](docs/configuration.md) as
-0.6.0 published them load unchanged (see Changed).
+reads the file without a browser or a model. In the GitHub Action the job
+fails at the replay step, the message is in that step's log, and no
+pull-request comment is posted or updated: one left by an earlier run stays as
+it was. The stop is the whole change: the command exits 1 and plays nothing,
+it never turns a run green. What these files did before could: `"stict": true`
+or `"strict": "true"` left strict mode off, so a repair, or an `absent` check
+over an unobserved zone, passed where the file asked for a failure; so did a
+second `"strict": false` further down the file, as a merge of two branches
+writes it without a conflict; `"maxCost": "0.50"` left the run without its
+spend cap; a misspelled `watchdogs` left both watchdogs off, and
+`"allow": [""]` made both pass on a page whose API answered 500, under a level
+that read `fail`. Expect the run that follows the fix to apply the setting for
+the first time, and to fail where it bites. The examples of
+[configuration.md](docs/configuration.md) as 0.6.0 published them load
+unchanged (see Changed).
 
 Some replay verdicts differ from 0.6.0: the web replay now waits for what a
 gesture started before judging, so checks that passed before the application
@@ -132,25 +153,48 @@ a stray key: regenerate them.
 
 - **`qai.config.json` is read strictly.** An unknown top-level key is refused,
   with the nearest known key when it is under three edits away, case aside
-  (`baseURL` → `baseUrl`, `watchdog` → `watchdogs`). Every value is read by
-  type and refused otherwise: a non-empty string for `baseUrl`, `states`,
-  `provider`, `artifacts`, `app`, `device`, `appiumUrl` and `platformVersion`;
-  a non-empty string or an array of non-empty strings for `scenarios` and
-  `tags` (items were not looked at: `[42]` loaded); `true` or `false` for
+  (`baseURL` → `baseUrl`, `maxCots` → `maxCost`, `watchdog` → `watchdogs`); a
+  character outside printable ASCII in the key is shown as its escape, so a
+  look-alike letter or a zero-width space can be told from the key it copies.
+  A key written twice in one object is refused at any depth, `watchdogs` and
+  `capabilities` included: JSON keeps the last occurrence, so
+  `"strict": true` was switched off by a `"strict": false` further down.
+  Every value is read by type and refused otherwise: a non-empty string for
+  `baseUrl`, `states`, `provider`, `artifacts`, `app`, `device`, `appiumUrl`
+  and `platformVersion`; a non-empty string or an array of non-empty strings
+  for `scenarios` and `tags`, each `tags` string naming at least one tag
+  (items were not looked at: `[42]` ended in a `TypeError` that named neither
+  the file nor the key, and `","` filtered nothing); `true` or `false` for
   `strict`; and for the numbers the bounds of their flags, now worded for the
   file — `workers` and `attempts` an integer ≥ 1, `maxCost` a number > 0,
   `assertTimeout` a number of milliseconds ≥ 0 — where a value out of range
   was reported as `--workers requires…`, a flag the command line did not
-  hold. `null`, an empty string and `1e999` are refused like any other
-  mistyped value. `$schema` is accepted as a string and not read. A mistyped
-  value is described (`got a string`), never printed. `watchdogs`, `platform`
-  and `capabilities` were already strict and keep their messages; an unknown
-  `watchdogs` key now also suggests the nearest one. The keys of
-  `capabilities` stay open, minus those QAI sets: they are Appium's.
-  `loadConfig`, exported by the package, throws the same errors: an
-  integrator that fed it a file with extra keys of its own must move them out.
-  `qai --help` now answers before the file is read, as `--version` did. See
+  hold, and was not looked at when a flag overrode it. `null`, an empty
+  string and `1e999` are refused like any other mistyped value. `$schema` is
+  accepted as a non-empty string and not read. A mistyped value is described
+  (`got a string`), never printed. A file that starts with a byte order mark
+  is refused under that name instead of the JSON parser's `Unexpected token`.
+  `platform` and `capabilities` were already strict and keep their messages,
+  and so was `watchdogs` for its keys and levels; an unknown `watchdogs` key
+  now also suggests the nearest one. The keys of `capabilities` stay open,
+  minus those QAI sets: they are Appium's. `loadConfig`, exported by the
+  package, throws the same errors: an integrator that fed it a file with
+  extra keys of its own must move them out. `qai --help` now answers before
+  the file is read, as `--version` did. See
   [configuration.md](docs/configuration.md#rules).
+- **A `watchdogs.allow` fragment that every entry holds is refused.** A blank
+  fragment is in every address and every console message, and a piece of the
+  scheme (`/`, `:`, `http`, `https://`…) in every address: one of them left
+  `"requestFailures": "fail"` in the file with a watchdog that could not fail.
+  `qai.config.json` now stops the command naming the item
+  (`watchdogs.allow[0] is empty…`), whatever the two levels are, and the
+  engine ignores such a fragment in a `watchdogs` object passed in code
+  (`runSuite`, `runScenario`) — a blank one for both watchdogs, a piece of the
+  scheme for the requests —, so the entries it used to silence are reported
+  again. It is the rule the `allow` of a step's `noFailedRequests` and
+  `noConsoleErrors` follows. A fragment that names something still tolerates
+  it, however wide (`api`, `.`). See
+  [configuration.md](docs/configuration.md#the-watchdogs).
 - **`absent` cannot pass silently over an unobserved zone.** The web driver
   reads the light DOM of the page under test only: not what an open or closed
   shadow root holds of its own, not what a visible frame shows, not another

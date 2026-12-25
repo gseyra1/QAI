@@ -15,7 +15,7 @@ import { isObservationCheck, targetOf, valueOf, withTarget, withValue } from '..
 import { checkBaseFor } from '../resolution/url.ts';
 import type { Scenario } from '../scenario/types.ts';
 import { appliesTo, authoredTexts, expectationsOf, intentFor } from '../scenario/types.ts';
-import { ACTION_KINDS, ownEntry, scenarioEnvIssues } from '../resolution/validate.ts';
+import { ACTION_KINDS, ownEntry, scenarioEnvIssues, universalFragment } from '../resolution/validate.ts';
 import { assertValidResolution, ResolutionError } from '../resolution/load.ts';
 import {
   evaluateCheck,
@@ -104,6 +104,10 @@ export interface Watchdogs {
    * fragment écrit pour l'une taira aussi l'autre s'il s'y retrouve. C'est
    * voulu — le même tiers bruyant produit d'ordinaire les deux bruits — mais
    * il faut le savoir pour ne pas élargir la liste plus qu'on ne croit.
+   *
+   * A fragment every entry holds is ignored: a blank one for both watchdogs,
+   * a piece of the scheme (`/`, `http`, `https://`…) for the requests. It
+   * would tolerate everything under a level that still reads `fail`.
    */
   allow?: string[];
 }
@@ -625,13 +629,17 @@ function runWatchdogs(
     return { failures, warnings };
   }
 
-  const tolerated = (text: string): boolean =>
-    watchdogs.allow?.some((pattern) => text.includes(pattern)) === true;
+  // A fragment every entry holds would tolerate them all and leave a
+  // watchdog that reads "fail" unable to fail. The configuration loader
+  // refuses it; ignored here for a `Watchdogs` object built in code, as the
+  // `allow` of a step's own check is.
+  const tolerated = (kind: 'noFailedRequests' | 'noConsoleErrors', text: string): boolean =>
+    watchdogs.allow?.some((pattern) => !universalFragment(kind, pattern) && text.includes(pattern)) === true;
 
   const requests = watchdogs.requestFailures ?? 'off';
   if (requests !== 'off') {
     const failed = observations.network.filter(
-      (entry) => isFailed(entry) && !tolerated(entry.url),
+      (entry) => isFailed(entry) && !tolerated('noFailedRequests', entry.url),
     );
     if (failed.length > 0) {
       const first = failed[0] as NetworkEntry;
@@ -645,7 +653,7 @@ function runWatchdogs(
   const console_ = watchdogs.consoleErrors ?? 'off';
   if (console_ !== 'off') {
     const errors = observations.console.filter(
-      (entry) => entry.level === 'error' && !tolerated(entry.text),
+      (entry) => entry.level === 'error' && !tolerated('noConsoleErrors', entry.text),
     );
     if (errors.length > 0) {
       const message = secrets.redact(

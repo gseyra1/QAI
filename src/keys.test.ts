@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { nearestKey, unknownKey } from './keys.ts';
+import { nearestKey, shownKey, unknownKey } from './keys.ts';
+import { parseScenario } from './scenario/load.ts';
 
 const ALLOWED = ['scenarios', 'baseUrl', 'strict', 'maxCost', 'watchdogs', 'app'];
 
@@ -14,6 +15,23 @@ describe('nearestKey', () => {
   it('sees through a difference of case', () => {
     assert.equal(nearestKey('baseURL', ALLOWED), 'baseUrl');
     assert.equal(nearestKey('STRICT', ALLOWED), 'strict');
+  });
+
+  /**
+   * The capitals of the allowed key are not edits: compared as written, they
+   * left one real edit for a camelCase key where a lower-case one has two.
+   */
+  it('counts two edits against a camelCase key as it does against a lower-case one', () => {
+    const keys = [...ALLOWED, 'assertTimeout', 'platformVersion', 'requestFailures', 'consoleErrors'];
+    assert.equal(nearestKey('maxCots', keys), 'maxCost');
+    assert.equal(nearestKey('maxCsot', keys), 'maxCost');
+    assert.equal(nearestKey('baseUlr', keys), 'baseUrl');
+    assert.equal(nearestKey('assertTiemout', keys), 'assertTimeout');
+    assert.equal(nearestKey('platfromVersion', keys), 'platformVersion');
+    assert.equal(nearestKey('requestFialures', keys), 'requestFailures');
+    assert.equal(nearestKey('consoleErrros', keys), 'consoleErrors');
+    assert.equal(nearestKey('stirct', keys), 'strict');
+    assert.equal(nearestKey('retries', keys), undefined);
   });
 
   it('suggests nothing three edits away or more', () => {
@@ -60,10 +78,50 @@ describe('unknownKey', () => {
     assert.deepEqual(unknownKey(proto, ALLOWED), { key: '__proto__' });
   });
 
+  /**
+   * The scenario loader keeps its own copy of the rule. Asked through the
+   * loader itself, so that a change on either side shows here.
+   */
   it('gives the same suggestion as the scenario loader does for its own keys', () => {
-    // Same rule as the scenario loader: lowered key, under three edits.
-    const steps = ['id', 'do', 'per_platform', 'only', 'expect', 'capture'];
-    assert.deepEqual(unknownKey({ Do: 'click' }, steps), { key: 'Do', near: 'do' });
-    assert.deepEqual(unknownKey({ expects: [] }, steps), { key: 'expects', near: 'expect' });
+    const said = (document: unknown): { near: string | undefined; allowed: string[] } => {
+      try {
+        parseScenario(JSON.stringify(document));
+      } catch (error) {
+        const message = (error as Error).message;
+        const allowed = /\(allowed: ([^)]*)\)/.exec(message)?.[1];
+        assert.ok(/unknown key/.test(message) && allowed !== undefined, message);
+        return { near: /did you mean "([^"]*)"\?/.exec(message)?.[1], allowed: allowed.split(', ') };
+      }
+      return assert.fail(`the scenario loader accepted ${JSON.stringify(document)}`);
+    };
+
+    const scenario = ['Title', 'titel', 'step', 'stpes', 'platform', 'tag', 'givne', 'i', 'timeout', 'x1y2z3'];
+    const step = ['Do', 'expects', 'captur', 'perplatform', 'onyl', 'ID', 'retries'];
+    const suggested: (string | undefined)[] = [];
+    for (const key of scenario) {
+      const { near, allowed } = said({ [key]: 1 });
+      assert.equal(nearestKey(key, allowed), near, `scenario key "${key}"`);
+      suggested.push(near);
+    }
+    for (const key of step) {
+      const { near, allowed } = said({ id: 'a', title: 'A', steps: [{ [key]: 1 }] });
+      assert.equal(nearestKey(key, allowed), near, `step key "${key}"`);
+      suggested.push(near);
+    }
+    assert.ok(suggested.includes(undefined) && suggested.includes('do') && suggested.includes('expect'));
+  });
+});
+
+describe('shownKey', () => {
+  it('leaves a printable ASCII key as it is', () => {
+    assert.equal(shownKey('baseUrl'), 'baseUrl');
+    assert.equal(shownKey('appium:noReset'), 'appium:noReset');
+  });
+
+  it('writes what cannot be told apart on screen as an escape', () => {
+    assert.equal(shownKey('str\u0456ct'), 'str\\u0456ct');
+    assert.equal(shownKey('strict\u200b'), 'strict\\u200b');
+    assert.equal(shownKey('strict\u00a0'), 'strict\\u00a0');
+    assert.equal(shownKey('a\u{1f600}'), 'a\\ud83d\\ude00');
   });
 });

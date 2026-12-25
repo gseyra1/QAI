@@ -28,24 +28,38 @@ function distance(a: string, b: string): number {
 }
 
 /**
- * The allowed key closest to `key`, when one is under three edits away.
+ * The allowed key closest to `key`, when one is under three edits away, case
+ * aside.
  *
- * The key is lowered before comparing and the candidates are not: allowed
- * keys are camelCase, so `baseURL` stays one edit from `baseUrl` while
- * `BASEURL` does too. On a tie, the first allowed key wins.
+ * Both sides are lowered before comparing, and the candidate is returned as
+ * it is written. Lowering the key alone is enough for lower-case keys, but
+ * against a camelCase one each capital of the candidate would cost one of the
+ * two edits: `maxCots`, two edits from `maxCost`, would get no suggestion. On
+ * a tie, the first allowed key wins.
  */
 export function nearestKey(key: string, allowed: readonly string[]): string | undefined {
   const lowered = key.toLowerCase();
   let near: string | undefined;
   let best = NEAR;
   for (const candidate of allowed) {
-    const d = distance(lowered, candidate);
+    const d = distance(lowered, candidate.toLowerCase());
     if (d < best) {
       best = d;
       near = candidate;
     }
   }
   return near;
+}
+
+/**
+ * A key as a message shows it: any character outside printable ASCII is
+ * written as its escape. A Cyrillic `і` or a zero-width space in a key prints
+ * exactly like the key that was meant, and `unknown key "strict" — did you
+ * mean "strict"?` tells the reader nothing.
+ */
+export function shownKey(key: string): string {
+  // No `u` flag: one escape per UTF-16 unit, as JSON writes them.
+  return key.replace(/[^\x20-\x7e]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 /**

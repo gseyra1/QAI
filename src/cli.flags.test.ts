@@ -124,8 +124,9 @@ describe('a refused configuration file', () => {
       ['attempts', '--attempts'],
       ['assertTimeout', '--assert-timeout'],
     ];
-    // Enough to tell the four rules apart: integer or not, and ≥ 1, > 0 or ≥ 0.
-    const probes = [-1, 0, 0.5, 1];
+    // Enough to tell the four rules apart: integer or not (1.5: a number ≥ 1
+    // refuses 0.5 as an integer ≥ 1 does), and ≥ 1, > 0 or ≥ 0.
+    const probes = [-1, 0, 0.5, 1, 1.5];
     const cases = keys.flatMap(([key, flag]) => probes.map((probe) => ({ key, flag, probe })));
     // `schema` holds no scenario: an accepted flag ends on "no scenarios".
     const byFlag = await Promise.all(

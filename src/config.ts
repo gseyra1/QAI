@@ -3,7 +3,9 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { capabilitiesProblem } from './driver/ios/capabilities.ts';
 import { isAppPath } from './driver/ios/entry.ts';
 import type { WatchdogLevel, Watchdogs } from './engine/run.ts';
-import { nearestKey, unknownKey } from './keys.ts';
+import { nearestKey, shownKey, unknownKey } from './keys.ts';
+import { universalFragment } from './resolution/validate.ts';
+import { parseTags } from './scenario/types.ts';
 
 /** Les plateformes que la ligne de commande sait piloter. */
 export type CliPlatform = 'web' | 'ios';
@@ -140,7 +142,7 @@ function parseWatchdogs(raw: Record<string, unknown>, path: string): Watchdogs {
     if (!WATCHDOG_KEYS.has(key)) {
       const near = nearestKey(key, [...WATCHDOG_KEYS]);
       throw new Error(
-        `${path}: unknown watchdogs key "${key}"${near === undefined ? '' : ` — did you mean "${near}"?`} (expected: ${[...WATCHDOG_KEYS].join(', ')})`,
+        `${path}: unknown watchdogs key "${shownKey(key)}"${near === undefined ? '' : ` — did you mean "${near}"?`} (expected: ${[...WATCHDOG_KEYS].join(', ')})`,
       );
     }
   }
@@ -159,6 +161,23 @@ function parseWatchdogs(raw: Record<string, unknown>, path: string): Watchdogs {
     if (!Array.isArray(allow) || allow.some((item) => typeof item !== 'string')) {
       throw new Error(`${path}: watchdogs.allow must be an array of strings`);
     }
+    // A fragment every entry holds tolerates every entry: the level above
+    // still reads "fail" and the watchdog can no longer fail. Same rule as the
+    // `allow` of a step's own check. The list is shared by both watchdogs and
+    // a level can change without the list being read again, so a piece of the
+    // scheme is refused whatever the levels are today.
+    (allow as string[]).forEach((fragment, index) => {
+      if (fragment.trim() === '') {
+        throw new Error(
+          `${path}: watchdogs.allow[${index}] is empty: every request and every message contains it, the watchdogs would pass on anything — remove it`,
+        );
+      }
+      if (universalFragment('noFailedRequests', fragment)) {
+        throw new Error(
+          `${path}: watchdogs.allow[${index}] holds "${fragment}", a piece of the scheme every http(s) address carries: requestFailures would pass on anything — name the path or the host it tolerates`,
+        );
+      }
+    });
     watchdogs.allow = allow as string[];
   }
 
@@ -255,7 +274,56 @@ function booleanOf(document: Record<string, unknown>, key: string, path: string)
   return value;
 }
 
+/**
+ * The first key written twice in one object of `text`, at any depth, with the
+ * key that holds that object (`''` at the top).
+ *
+ * `JSON.parse` keeps the last occurrence without a word, so `"strict": true`
+ * on line 3 is switched off by `"strict": false` on line 8, and the parsed
+ * document shows no trace of it. Two branches that each add the key on
+ * different lines merge without a conflict and produce exactly that.
+ *
+ * `text` has already been through `JSON.parse`: every string is closed and
+ * every escape is two characters or `\uXXXX`, which is all this relies on. A
+ * string followed by `:` is a key; it is decoded before comparing, so
+ * `"\u0073trict"` is `"strict"`.
+ */
+function duplicateKey(text: string): { key: string; within: string } | null {
+  const open: { keys: Set<string> | null; within: string }[] = [];
+  let last = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const character = text[i];
+    // The value of a key directly follows it; an item of an array belongs to
+    // the key that holds the array.
+    const parent = open.at(-1);
+    const within = parent !== undefined && parent.keys === null ? parent.within : last;
+    if (character === '{') open.push({ keys: new Set(), within });
+    else if (character === '[') open.push({ keys: null, within });
+    else if (character === '}' || character === ']') open.pop();
+    else if (character === '"') {
+      let end = i + 1;
+      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      const literal = text.slice(i, end + 1);
+      i = end;
+      let next = end + 1;
+      while (/\s/.test(text[next] ?? '')) next += 1;
+      const object = open.at(-1);
+      if (text[next] !== ':' || object === undefined || object.keys === null) continue;
+      const key = JSON.parse(literal) as string;
+      if (object.keys.has(key)) return { key, within: object.within };
+      object.keys.add(key);
+      last = key;
+    }
+  }
+  return null;
+}
+
 function parse(raw: string, path: string): QaiConfig {
+  // JSON does not take it for whitespace, and the parser's own message shows
+  // a character nobody can see.
+  if (raw.startsWith('\uFEFF')) {
+    throw new Error(`${path}: the file starts with a byte order mark — save it as UTF-8 without BOM`);
+  }
   let document: unknown;
   try {
     document = JSON.parse(raw);
@@ -264,12 +332,20 @@ function parse(raw: string, path: string): QaiConfig {
   }
   if (!isRecord(document)) throw new Error(`${path}: the document is not an object`);
 
+  // Before the keys are read: the parsed document only holds the last one.
+  const twice = duplicateKey(raw);
+  if (twice !== null) {
+    throw new Error(
+      `${path}: key "${shownKey(twice.key)}" is written twice${twice.within === '' ? '' : ` in ${shownKey(twice.within)}`}: JSON keeps the last one without a word — keep one`,
+    );
+  }
+
   // Before any value is read: a key that is not one of ours is a setting its
   // author believes in and that does nothing.
   const unknown = unknownKey(document, CONFIG_KEYS);
   if (unknown !== null) {
     throw new Error(
-      `${path}: unknown key "${unknown.key}"${unknown.near === undefined ? '' : ` — did you mean "${unknown.near}"?`} (allowed: ${CONFIG_KEYS.join(', ')})`,
+      `${path}: unknown key "${shownKey(unknown.key)}"${unknown.near === undefined ? '' : ` — did you mean "${unknown.near}"?`} (allowed: ${CONFIG_KEYS.join(', ')})`,
     );
   }
 
@@ -282,7 +358,16 @@ function parse(raw: string, path: string): QaiConfig {
 
   // Tags are not paths: they do not go through absolutize().
   const tags = listOf(document, 'tags', path);
-  if (tags !== undefined) config.tags = tags;
+  if (tags !== undefined) {
+    // An item is one tag or several, comma-separated, as `--tags` reads them.
+    // `","` is not blank and holds none: the filter it writes keeps everything.
+    tags.forEach((item, index) => {
+      if (parseTags(item).length > 0) return;
+      const where = Array.isArray(document['tags']) ? `tags[${index}]` : 'tags';
+      throw new Error(`${path}: ${where} holds no tag, only separators — name a tag or remove it`);
+    });
+    config.tags = tags;
+  }
 
   for (const key of ['baseUrl', 'states', 'provider', 'artifacts', 'app', 'device', 'appiumUrl', 'platformVersion'] as const) {
     const value = stringOf(document, key, path);
