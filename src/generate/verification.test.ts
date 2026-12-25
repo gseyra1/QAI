@@ -888,6 +888,20 @@ steps:
     assert.doesNotMatch(JSON.stringify(ios.responseSchema), /relative to its root|relative to the application root/);
   });
 
+  /**
+   * A search typed without Enter leaves the earlier screen, and phase B, which
+   * proposes no gestures, can only weaken the expectation or fail. The iOS
+   * driver plays Enter as the web one does: the rule holds on every platform.
+   */
+  it('says on every platform that typing is not submitting', async () => {
+    for (const platform of ['web', 'ios'] as const) {
+      const request = await requestFor(platform);
+      assert.match(request.system ?? '', /Typing is not submitting/);
+      assert.match(request.system ?? '', /\{ "kind": "press", "key": "Enter" \} right after the fill/);
+      assert.ok(kinds(request).includes('press'));
+    }
+  });
+
   it('propose swipe, que le pilote qui ne sait pas glisser refuse à la vérification', async () => {
     assert.ok(kinds(await requestFor('ios')).includes('swipe'));
 

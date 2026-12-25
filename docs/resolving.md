@@ -195,6 +195,11 @@ everything after would make a wrong action unrecoverable. A phase B failure
 therefore does not replay the actions: only the checks are retried, against the
 screen actually obtained.
 
+So a gesture left out in phase A cannot be added in phase B: a search typed but
+not submitted leaves the screen the expectation describes out of reach. The
+system prompt says typing is not submitting (end with the submit button the
+screen shows, otherwise Enter); that is an instruction, not a guarantee.
+
 ## What the model sees
 
 Not JSON. An indented tree, one line per element:

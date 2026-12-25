@@ -269,6 +269,16 @@ a stray key: regenerate them.
 
 ### Changed
 
+- **`qai resolve` typed a search without submitting it.** A step such as
+  `rechercher "chaise de bureau"` was resolved with a lone `fill`: the results
+  never came, and since gestures cannot be revised once they have run, the
+  step's expectation could only be weakened to fit the unchanged screen, or
+  fail, and the next step acted on the wrong screen. The system prompt now says
+  that typing is not submitting: when the intent searches, filters or sends
+  what it types, or its assertions describe what that produces (results, a
+  confirmation, another page), the gestures end with the submit button the
+  screen shows, otherwise `{ "kind": "press", "key": "Enter" }` right after the
+  fill, on every platform. The response and resolution formats are unchanged.
 - **`qai run --heal` writes a repair only when the journey ends healed.** A
   journey that fails leaves its resolution file untouched, whatever it
   repaired before failing: a repair made before a later step failed, or a

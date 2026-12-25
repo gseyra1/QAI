@@ -96,7 +96,13 @@ Rule for native confirmations:
 
 An intent often translates into several gestures: "fill in the address" or
 "sign in" are several actions, in order — but all on the screen you are
-shown: every target is verified against this screen before any execution.`;
+shown: every target is verified against this screen before any execution.
+
+Typing is not submitting: a "fill" only puts text in a field. When the intent
+searches, filters or sends what it types, or its assertions describe what that
+produces (results, a confirmation, another page), end with the gesture that
+submits it: the button this screen shows for it, otherwise
+{ "kind": "press", "key": "Enter" } right after the fill.`;
 
 /**
  * Ce qui diffère réellement d'une plateforme à l'autre : ce qu'est une
