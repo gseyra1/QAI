@@ -110,9 +110,9 @@ the look itself, so such a step can take longer than in 0.6.0.
 
 Positive checks do not look into zones: what is not seen fails anyway. One of
 them reads their marks: `countAtLeast` counts the anchor of a zone (a shadow
-host, a frame), as the tree shown to the model does (see
-[What a count counts](#what-a-count-counts)), which is why its step asks for
-them. The others read the same elements with or without zones. The failure
+host, a frame) that its target matches, as the tree shown to the model does
+(see [What a count counts](#what-a-count-counts)), which is why its step asks
+for them. The others read the same elements with or without zones. The failure
 reason of a positive check adds that the target may be inside an unobserved
 zone, when the step asked for zones. `noFailedRequests` and `noConsoleErrors` have no zone on the
 web: the page under test and every page the current step opened are listened
@@ -192,9 +192,18 @@ expected at least 2, observed 1; 1 more match but show nothing (no name, no valu
 A step holding a count asks the driver for zones on each of its looks, so the
 anchors carry their mark and the count does not depend on the other checks of
 its step. A list whose items are components rendering in their shadow root, or
-frames, is counted by its anchors, at replay as while resolving. An anchor
-counts whatever its zone holds: an empty shadow host or a blank frame left as
-a placeholder is still counted, as in 0.6.0.
+frames, is counted by the anchors its target matches, at replay as while
+resolving. A matched anchor counts whatever its zone holds: a host with a
+closed shadow root, a host whose open root holds only an element that shows
+nothing (an empty `<div>`), or a blank frame left as a placeholder is still
+counted, as in 0.6.0.
+
+A host is not always an anchor. An open shadow root left empty, one that holds
+only styles, or one that only slots the host's children is
+[not a zone](driver.md#what-the-web-driver-marks): its host is an element
+like any other, counted by its name or by what it holds. A component that has
+rendered nothing yet in an open root, left as a placeholder, was counted in
+0.6.0 and no longer is.
 
 The rule is the one the tree shown to the model is pruned by
 (`src/driver/prune.ts`, see
@@ -221,7 +230,14 @@ user sees are not counted:
 - on the web, a labelled `<svg>`, `<i>` or `<div role="img">` is a `group`: a
   count that targets it by its name counts none, since a group counts only by
   what it holds. The item around it takes that label as its name, and counts;
-  an `<img>` with `alt` is an `image`, and counts.
+  an `<img>` with `alt` is an `image`, and counts;
+- on the web, a shadow host with no box of its own and no light content
+  (`display: contents`, usual on a row or an item component that leaves the
+  layout to its parent) is kept in the tree only to mark its zone: no locator
+  matches it, with or without zones, although the tree shown to the model
+  lists it as `[unobserved]`. A count that targets such hosts observes 0, as
+  in 0.6.0, while resolving as at replay. Count the element that holds them,
+  or give the host a box.
 
 And some elements that display no item are counted:
 

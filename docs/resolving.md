@@ -74,23 +74,29 @@ It ends that way in two cases:
   of its own for that expectation found its element and was refused, while a
   value it guessed and the expectation does not state may be corrected. A refusal
   reporting a check false on the screen repeats it, once per message. A refused
-  check that shows nothing of its target (no element found, no number read, or
-  a check with no target, such as a URL check) is worded "matched nothing on
-  this screen" instead: its retry points to the step's gestures or the check's
-  target rather than to `contradicted`, once per message. The
+  check that shows nothing of its target (no element found, a count none of
+  whose matches [shows something](engine.md#what-a-count-counts), no number
+  read, or a check with no target, such as a URL check) is worded "matched
+  nothing on this screen" instead: its retry points to the step's gestures or
+  the check's target rather than to `contradicted`, once per message. The
   system prompt and the phase A format say nothing of it: phase A has not seen
   the screen the assertions bear on yet. A key the scenario does not hold, or
   a declaration that says nothing of what the screen shows (an empty value),
   is refused and costs a turn. So is a declaration without evidence: it stands
   only on the last check refused for that expectation earlier in the step,
   read again on the screen at that moment, still false there, with its target
-  found (a count with at least one match, a `numberEquals` that read a
-  number). A check that matched nothing says the step's gestures or the
-  locator produced nothing, not that the application is wrong: "nothing
-  matched your check", and the model must fix it first. A declaration with no
-  refused check before it (a verification-only step answering with one at
-  once) is sent back to propose a check, and a screen still filling after
-  settling sends it back too ("the check refused earlier now holds").
+  found (a count with at least one match that is counted, that is one that
+  shows something, a `numberEquals` that read a number). A check that matched
+  nothing says the step's gestures or the locator produced nothing, not that
+  the application is wrong: "nothing matched your check", and the model must
+  fix it first. A count whose matches all show nothing is one of them, with
+  the built-in drivers as with any other: on a list still made of skeleton
+  rows, three rows match, none is counted, and the reason reads `expected at
+  least 2, observed 0; 3 more match but show nothing (…)` under both
+  wordings. A declaration with no refused check before it (a
+  verification-only step answering with one at once) is sent back to propose
+  a check, and a screen still filling after settling sends it back too ("the
+  check refused earlier now holds").
 - **A revision follows the screen.** Within one step, every check found false
   on the screen is kept, per expectation, with what the screen showed. A later
   check for the same expectation is judged against them, whether or not it
@@ -325,9 +331,12 @@ web and on iOS, where an element XCUITest reports off screen counts as long as
 the source gives it a non-empty frame. A position still designates another
 element on each tree: a count whose target, or its container, carries `nth` is
 judged on both trees, and refused when the full tree contradicts it. A
-third-party driver's tree may keep elements that show nothing: a count leaves
-them out while resolving as at replay, and the reason the model reads says how
-many.
+third-party driver's tree may keep elements that show nothing, and the
+built-in web driver's keeps the rows named by a character nobody sees: a count
+leaves them out while resolving as at replay, and the reason the model reads
+says how many. When it leaves out every match, the refusal is worded "matched
+nothing on this screen" although elements match, and no declaration stands on
+it ([above](#when-the-screen-contradicts-an-expectation)).
 
 A check false on the model's tree gets the usual reason, read on that tree. A
 check true there that the full tree contradicts gets one fixed message, which

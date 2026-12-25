@@ -95,13 +95,13 @@ export function legible(text: string | undefined): boolean {
  *
  * So every node of the pruned tree is perceptible on the full one, under the
  * same id, with two exceptions: the root (kept whatever it shows) and a node
- * that stays only by a name no reader sees. And every node perceptible on the
- * pruned tree is perceptible on the full one: its own fields are the same on
- * both, and what it holds there is under it here. A count judged with this
- * rule on the tree shown to the model therefore holds on the full tree of the
- * same screen, read with the same zones; tests check it on every page and
- * source the pruning itself is checked on. A pruning rule changed without
- * this one breaks them.
+ * that stays only by a name no reader sees, its own or those of everything it
+ * holds. And every node perceptible on the pruned tree is perceptible on the
+ * full one: its own fields are the same on both, and what it holds there is
+ * under it here. A count judged with this rule on the tree shown to the model
+ * therefore holds on the full tree of the same screen, read with the same
+ * zones; tests check it on every page and source the pruning itself is checked
+ * on. A pruning rule changed without this one breaks them.
  *
  * The anchor clause reads `unobserved`, which a tree carries only when the
  * look asked for zones: whoever counts must read with them, as `qai resolve`

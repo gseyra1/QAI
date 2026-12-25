@@ -64,7 +64,11 @@ export interface Refusal {
   reason: string;
   /** The number the screen showed, for a number check whose target was found. */
   observed?: number;
-  /** The target matched at least one element, so the value itself was compared. */
+  /**
+   * The target was found, so the value itself was compared: it matched at
+   * least one element and, for `countAtLeast`, at least one match is counted
+   * (shows something). A count whose matches all show nothing found nothing.
+   */
   found: boolean;
 }
 
@@ -72,8 +76,11 @@ export interface Refusal {
  * Does a refusal show what the screen holds instead: its target found, and, for
  * `numberEquals`, a number read from it? Only then can the model declare the
  * expectation contradicted. A check that matched nothing (a search not
- * submitted, results not rendered yet, a wrong locator) or read a header with no
- * digit says the step or the check is wrong, not the application.
+ * submitted, results not rendered yet, a wrong locator), a count whose matches
+ * all show nothing (a list still made of skeleton rows, which the built-in web
+ * driver keeps in its tree as a third-party driver may keep empty elements) or
+ * a check that read a header with no digit says the step or the check is wrong,
+ * not the application.
  */
 export function showsEvidence(refusal: Refusal): boolean {
   return refusal.found && (refusal.check.check !== 'numberEquals' || refusal.observed !== undefined);
@@ -169,6 +176,7 @@ export function refusalOf(
   }
   if (check.check === 'countAtLeast') {
     // What the count counts, so the number judged here is the one the model read.
+    // Matches that all show nothing are no evidence: the target is not found.
     const shown = counted(matched).length;
     return shown === 0 ? { check, reason, found: false } : { check, reason, observed: shown, found: true };
   }

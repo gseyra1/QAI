@@ -1088,8 +1088,12 @@ describe('the pruned tree derived from the full one, with unobserved zones', () 
    * The property end to end, where it once broke: a count the model's tree
    * supports only by zone anchors (a frame, a shadow host) must be counted by
    * the look of a replay step, which carries their marks only when it asks
-   * for zones. Each anchor the pruned tree shows is counted as generation
-   * counts it, then replayed through `runScenario` on the same page.
+   * for zones. Each anchor that a locator of its own reaches without reaching
+   * the root is counted as generation counts it, then replayed through
+   * `runScenario` on the same page. An unnamed top-level anchor and one kept
+   * only to mark its zone are left out, so on these pages the counts that
+   * hold by the marks alone are counts of frames; a shadow host counted by
+   * its mark alone is replayed in src/generate/trees.test.ts.
    */
   async function replayAnchors(driver: Driver, url: string, pruned: UINode, where: string): Promise<Replayed> {
     const plain = await driver.observe();

@@ -857,14 +857,15 @@ describe('deux arbres, sur un vrai navigateur', () => {
     }
   });
 
+  // A loading skeleton as the usual library renders it: a line whose only
+  // text is a zero-width non-joiner. The driver trims white space, not that
+  // character, so the row is named by it and stays in the model's tree.
+  const SKELETON = '<span aria-live="polite" aria-busy="true"><span style="display:inline-flex;width:100%;background:#ebebeb">&zwnj;</span><br></span>';
+  const orders = (...rows: string[]): string => `<ul aria-label="Orders">${rows.map((row) => `<li>${row}</li>`).join('')}</ul>`;
+
   it('refuses a count that skeleton rows would reach, and replay fails on a list left with one row and skeletons', async () => {
-    // A loading skeleton as the usual library renders it: a line whose only
-    // text is a zero-width non-joiner. The driver trims white space, not that
-    // character, so the row is named by it and stays in the model's tree.
-    const SKELETON = '<span aria-live="polite" aria-busy="true"><span style="display:inline-flex;width:100%;background:#ebebeb">&zwnj;</span><br></span>';
-    const list = (...rows: string[]): string => `<ul aria-label="Orders">${rows.map((row) => `<li>${row}</li>`).join('')}</ul>`;
-    const { driver, url } = await open(list('Order 1042', 'Order 1043', 'Order 1044'));
-    const loading = await open(list('Order 1042', SKELETON, SKELETON));
+    const { driver, url } = await open(orders('Order 1042', 'Order 1043', 'Order 1044'));
+    const loading = await open(orders('Order 1042', SKELETON, SKELETON));
     try {
       const KEY = 'the list shows at least 3 orders';
       const scenario = expecting(KEY);
@@ -894,6 +895,36 @@ describe('deux arbres, sur un vrai navigateur', () => {
     } finally {
       await driver.dispose();
       await loading.driver.dispose();
+    }
+  });
+
+  it('words a count that only skeleton rows reach as matching nothing, refuses a declaration on it and writes nothing', async () => {
+    // The list is still loading: every row matches, none shows anything. The
+    // count found nothing, so it is no evidence that the application is wrong.
+    const { driver, url } = await open(orders(SKELETON, SKELETON, SKELETON));
+    try {
+      const KEY = 'the list shows at least 2 orders';
+      const check: Check = { check: 'countAtLeast', target: { role: 'listitem', within: { role: 'list', name: 'Orders' } }, value: 2 };
+      const none = 'expected at least 2, observed 0; 3 more match but show nothing (no name, no value, no named content, or hidden; a group counts only by its content)';
+
+      // The premise: the three rows are in the model's tree, and match.
+      const seen = await driver.observe({ interactiveOnly: true });
+      assert.deepEqual(matchNodes(seen.root, check.target).map((row) => row.name), ['\u200c', '\u200c', '\u200c']);
+
+      const provider = new ScriptedProvider([{ assertions: { [KEY]: check } }, { contradicted: { [KEY]: 'the list shows only loading rows' } }]);
+      const result = await generateResolution({ scenario: expecting(KEY), driver, provider, baseUrl: url, attemptsPerStep: 2 });
+
+      assert.equal(result.status, 'incomplete');
+      assert.deepEqual(result.steps[0]?.rejections, [
+        `assertion "${KEY}" matched nothing on this screen: ${none}`,
+        `contradicted "${KEY}": nothing matched your check (${none}) — fix its locator before declaring a contradiction: a check that finds nothing shows no contradiction`,
+      ]);
+      // The retry steers to the target and the gestures, not to a declaration.
+      assert.ok(JSON.stringify(provider.requests[1]).includes('first fix its target'));
+      assert.equal(result.steps[0]?.contradicted, undefined);
+      assert.deepEqual(result.resolution.steps, {});
+    } finally {
+      await driver.dispose();
     }
   });
 

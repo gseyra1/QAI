@@ -587,19 +587,27 @@ a stray key: regenerate them.
   pruned by, plus the value and minus those names, so a count `qai resolve`
   accepts stays green at replay on the same screen. For that, a replay step
   holding a count asks the driver for zones, as `qai resolve` does on every
-  look: a list of shadow-DOM components or of frames is counted by its
-  anchors by both commands, whatever else the step checks.
+  look: a list of shadow-DOM components or of frames is counted by the
+  anchors its target matches, by both commands, whatever else the step checks.
+  A component whose open shadow root holds nothing of its own (it has rendered
+  nothing yet, or only slots its children) is no anchor: it counts by its
+  name or by what it holds, so one left as a placeholder, which 0.6.0
+  counted, is left out like any empty element.
   The failure says how many matches were left out: `expected at least 2,
   observed 1; 1 more match but show nothing (no name, no value, no named
   content, or hidden; a group counts only by its content)`. `qai resolve`
   judges counts the same way: a count that only skeleton rows reach is
   refused; with a third-party driver whose tree keeps empty elements, a count
   only they reach is refused, and a count no longer passes for "already true
-  before the gesture" by a placeholder. Still counted: a placeholder that
-  carries a name or a value (a labelled loader, a dash, a progress bar at 0),
-  an element positioned off the page, and the anchor of an empty zone. These
-  and the other limits (a bare text of more than 120 characters, an image, an
-  icon or a medium with no name) are in
+  before the gesture" by a placeholder. A count none of whose matches shows
+  something (a list still made of skeleton rows, with the built-in web driver
+  too) is refused as "matched nothing on this screen", with the number of
+  matches left out, and cannot support a `contradicted` declaration. Still
+  counted: a placeholder that carries a name or a value (a labelled loader, a
+  dash, a progress bar at 0), an element positioned off the page, and the
+  anchor of an empty zone. These and the other limits (a bare text of more
+  than 120 characters, an image, an icon or a medium with no name, a shadow
+  host with no box of its own) are in
   [engine.md](docs/engine.md#what-a-count-counts).
 - **`settle(0)` on the web driver no longer waits forever** on a page that
   never reaches network idle: 0 was passed to Playwright, which reads it as
